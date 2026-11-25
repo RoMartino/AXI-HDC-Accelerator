@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // h. Sanity baseline: the "safe" usage (GPIO reset around every transfer and
 // before every compute instruction, one instruction at a time, waits) must
 // match the host reference. If this fails, the other verdicts are unreliable.

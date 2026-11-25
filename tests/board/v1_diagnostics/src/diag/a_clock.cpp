@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // a. PL clock: read the SLCR clock registers (read-only) and compute FCLK0.
 // Touches nothing in the PL.
 #include <math.h>

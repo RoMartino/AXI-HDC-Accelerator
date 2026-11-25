@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 #include "sim.hpp"
 
 #include <string.h>
@@ -41,7 +43,7 @@ struct Deferred {
 
 class Model {
  public:
-  Model(SimMode mode, const SimKnobs& k) : mode_(mode), k_(k), cycle_(0), pulse_(0), gpio_(1) {
+  Model(SimMode mode, const SimKnobs& k) : mode_(mode), k_(k), cycle_(0), pulse_(0), gpio_(1), mm2s_count_(0) {
     for (int s = 0; s < 4; ++s) spm_[s].assign(SPM_BYTES / 4, 0u);
     tx_.assign(BUF_WINDOW / 4, 0u);
     rx_.assign(BUF_WINDOW / 4, 0u);
@@ -238,7 +240,8 @@ class Model {
     for (uint32_t j = 0; j < nb / 4; ++j) b.w[j] = base + j < tx_.size() ? tx_[base + j] : 0;
     c.done += nb;
     b.last = c.done >= c.len;
-    fin_.push_back(b);
+    bool drop = k_.fault_drop_mm2s_every && !b.last && (++mm2s_count_ % k_.fault_drop_mm2s_every) == 0;
+    if (!drop) fin_.push_back(b);
     c.next = cycle_ + k_.mm2s_period;
     if (b.last) {
       c.active = false;
@@ -252,7 +255,7 @@ class Model {
     fout_.pop_front();
     uint32_t base = (c.addr - RX_PHYS) / 4 + c.done / 4;
     for (uint32_t j = 0; j < 16 && c.done + 4 * j < c.len; ++j)
-      if (base + j < rx_.size()) rx_[base + j] = b.w[j];
+      if (base + j < rx_.size()) rx_[base + j] = k_.fault_zero_s2mm ? 0u : b.w[j];
     c.done += 64;
     c.next = cycle_ + k_.s2mm_period;
     if (b.last) {
@@ -564,6 +567,7 @@ class Model {
   std::deque<RowWrite> pend_;
   std::deque<Deferred> deferred_;
   uint32_t best_sim_, best_idx_, class_base_;
+  unsigned long mm2s_count_;
 };
 
 class SimRegion : public Region {

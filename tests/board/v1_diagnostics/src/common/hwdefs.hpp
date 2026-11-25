@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // V9 hardware definitions (ZYNQ_HDC_HW_ACCL_V9.xsa, design_1.hwh).
 //
 // Every number here was checked against the hardware handoff of the deployed
@@ -16,6 +18,8 @@ const uint32_t ACCEL_PHYS = 0x40000000u;  // HDC accelerator AXI-Lite (4 KiB)
 const uint32_t DMA_PHYS = 0x40400000u;    // AXI DMA 7.1, direct register mode
 const uint32_t GPIO_PHYS = 0x41200000u;   // AXI GPIO, 1-bit output -> rst_ni
 const uint32_t SLCR_PHYS = 0xF8000000u;   // Zynq SLCR (read-only use: clocks)
+const uint32_t L2C_PHYS = 0xF8F02000u;    // L2C-310 (use: Cache Sync register only)
+const uint32_t L2C_CACHE_SYNC = 0x730u;   // write 0 = drain buffers; bit 0 = busy
 const uint32_t TX_PHYS = 0x30000000u;     // MM2S source buffer (reserved DDR)
 const uint32_t RX_PHYS = 0x34000000u;     // S2MM destination buffer (reserved DDR)
 

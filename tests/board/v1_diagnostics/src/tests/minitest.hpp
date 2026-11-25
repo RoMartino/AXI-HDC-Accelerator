@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Tiny assertion helpers for the host tests (no external framework).
 #ifndef V1DIAG_MINITEST_HPP
 #define V1DIAG_MINITEST_HPP

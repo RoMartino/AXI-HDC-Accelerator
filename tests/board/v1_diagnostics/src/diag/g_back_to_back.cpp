@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // g. Back-to-back instructions: hvbundle immediately followed by hvbind.
 //
 // The RTL has no busy/done handshake visible to software in V9 (done is not
@@ -42,11 +44,11 @@ VarResult run_variant(Ctx& ctx, Variant v, uint32_t hvsize, Json& out) {
   Words cregion(cwords, SENT);  // SPM_C [0, 16*hvsize): x then sentinel
   for (uint32_t i = 0; i < words; ++i) cregion[i] = x[i];
   acc.set_reg(R_HVSIZE, hvsize);
-  acc.safe_load(X_ADDR, cregion);
-  acc.safe_load(CNT_ADDR, cnt);
-  acc.safe_load(A_ADDR, a);
-  acc.safe_load(B_ADDR, b);
-  acc.safe_load(BIND_RD, Words(words, SENT));
+  acc.verified_load(X_ADDR, cregion);
+  acc.verified_load(CNT_ADDR, cnt);
+  acc.verified_load(A_ADDR, a);
+  acc.verified_load(B_ADDR, b);
+  acc.verified_load(BIND_RD, Words(words, SENT));
 
   acc.reset_pulse();
   uint64_t t0 = ctx.p.now_ns();
@@ -96,27 +98,35 @@ void body(Ctx& ctx, Result& r) {
   Accel& acc = ctx.acc;
   double wns = acc.axi_write_ns(200);
   Json j0 = Json::object(), j1 = Json::object(), j2 = Json::object(), j3 = Json::object();
+  Json j0l = Json::object();
   VarResult v0 = run_variant(ctx, CONTROL_WAIT, HV_BYTES, j0);
   VarResult v1 = run_variant(ctx, DRIVER_STYLE, HV_BYTES, j1);
   VarResult v2 = run_variant(ctx, BARE, HV_BYTES, j2);
+  // HVSIZE = 1024 is validated neither by h_baseline nor by g0: g3 counts only
+  // if the same operations with a settle in between are correct at 1024 B.
+  VarResult v0l = run_variant(ctx, CONTROL_WAIT, 1024, j0l);
   VarResult v3 = run_variant(ctx, BARE_LONG, 1024, j3);
+  bool ctl_long = v0l.bind_ok && v0l.bundle_ok && v0l.spm_c_intact;
   acc.set_reg(R_HVSIZE, HV_BYTES);
   r.details.set("axi_lite_write_ns", wns);
   r.details.set("bundle_cycles_estimate_32_rows", 32 + 8);
   r.details.set("bundle_ns_estimate_32_rows", (32 + 8) * 11.0);
   r.details.set("g0_control_settle_between", j0);
+  r.details.set("g0_control_settle_between_1024B", j0l);
+  r.details.set("g3_counted", ctl_long);
   r.details.set("g1_driver_style_32_rows", j1);
   r.details.set("g2_bare_32_rows", j2);
   r.details.set("g3_bare_256_rows", j3);
 
   std::ostringstream obs;
   obs << "control: " << brief(v0) << "; driver-style: " << brief(v1) << "; bare: " << brief(v2)
-      << "; bare, 256-row bundle: " << brief(v3) << " (AXI-Lite write " << static_cast<int>(wns) << " ns)";
+      << "; bare, 256-row bundle: " << brief(v3) << (ctl_long ? "" : " (not counted: 1024 B control failed)")
+      << " (AXI-Lite write " << static_cast<int>(wns) << " ns)";
   r.observed = obs.str();
   r.note(r.observed);
   bool ctl = v0.bind_ok && v0.bundle_ok && v0.spm_c_intact;
   bool bug = !(v1.bind_ok && v1.bundle_ok && v1.spm_c_intact) || !(v2.bind_ok && v2.bundle_ok && v2.spm_c_intact) ||
-             !(v3.bind_ok && v3.bundle_ok && v3.spm_c_intact);
+             (ctl_long && !(v3.bind_ok && v3.bundle_ok && v3.spm_c_intact));
   if (!ctl) {
     r.verdict = VERDICT_INCONCLUSIVE;
     r.note("the control (settle between the two instructions) already fails");

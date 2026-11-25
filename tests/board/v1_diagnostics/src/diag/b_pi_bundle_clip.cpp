@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // b. Bundle + clip bit mapping ("pi"): bundle one HV into zeroed 16-bit
 // counters, clip with N = 1 (threshold 0), store, and recover the bit
 // permutation with 10 index-coded vectors and their complements.
@@ -19,8 +21,8 @@ const unsigned NBITS = HV_WORDS * 32;  // 1024
 const unsigned INDEX_BITS = 10;
 
 Words bundle_clip(Accel& acc, const Words& x, Words* counters_out) {
-  acc.safe_load(CNT_ADDR, zeros(HV_WORDS * 16));
-  acc.safe_load(HV_ADDR, x);
+  acc.verified_load(CNT_ADDR, zeros(HV_WORDS * 16));
+  acc.verified_load(HV_ADDR, x);
   acc.reset_pulse();
   acc.issue(OP_BUNDLE, CNT_ADDR, CNT_ADDR, HV_ADDR, ISSUE_DRIVER);  // rd = rs1 = counters, rs2 = HV
   acc.settle();

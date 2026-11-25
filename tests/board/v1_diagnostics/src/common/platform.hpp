@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Register-level access to the board, with two backends:
 //   * DevMemPlatform: RAII mmap of /dev/mem, restricted to the V9 allow-list
 //     (accelerator, AXI DMA, AXI GPIO, the two reserved DDR buffers, and the
@@ -47,13 +49,23 @@ class Platform {
   virtual uint64_t os_fclk0_hz() { return 0; }
   // Free-form facts about the OS side (kernel DMA driver binding, ...).
   virtual std::string os_notes() { return std::string(); }
+  // Called right before the DMA LENGTH write (the doorbell): every CPU write to
+  // the DDR buffers must have reached memory. devmem: dsb sy, L2C-310 Cache
+  // Sync, dsb sy. Throws HwError if the cache sync does not complete.
+  virtual void doorbell_barrier() {}
+  // Memory type of the DDR buffer mapping, as observed (devmem, ARM only).
+  virtual std::string mapping_probe() { return "not probed (no /dev/mem)"; }
+  // Arms the emergency path (signal handlers, watchdog) for this platform.
+  // Only diagnostics that touch the accelerator arm it.
+  virtual void arm_emergency() {}
 };
 
 // Opens /dev/mem and maps the allow-listed windows. Throws HwError.
-Platform* open_devmem_platform();
+// l2_sync = false skips the L2C-310 Cache Sync in doorbell_barrier().
+Platform* open_devmem_platform(bool l2_sync);
 
-// Emergency path used by signal handlers / watchdog: pulses the accelerator
-// reset and resets the AXI DMA using raw pointers (async-signal-safe).
+// Emergency path used by signal handlers / watchdog, once armed: resets the
+// AXI DMA, then pulses the accelerator reset (async-signal-safe raw pointers).
 void emergency_safe_state();
 
 }  // namespace v1diag

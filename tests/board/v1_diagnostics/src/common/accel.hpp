@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Register-level driver for the V9 HDC accelerator, written for diagnostics:
 // nothing happens implicitly. Resets, DMA order and instruction issue style are
 // explicit parameters so each diagnostic controls exactly when they happen.
@@ -73,6 +75,9 @@ class Accel {
 
   // The "safe" usage of the driver: reset before and after each transfer.
   void safe_load(uint32_t spm_addr, const Words& words);
+  // safe_load + read back + compare. Throws HwError when the data path does
+  // not deliver the inputs a diagnostic relies on (verdict: inconclusive).
+  void verified_load(uint32_t spm_addr, const Words& words);
   Words safe_store(uint32_t spm_addr, uint32_t nbytes);
 
   // Stream hygiene. The GPIO reset does NOT reset the two AXI-Stream FIFOs,

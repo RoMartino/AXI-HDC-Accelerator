@@ -1,4 +1,7 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
 # Runs every V1 diagnostic on the board and collects one JSON line per test.
 # Runs ON THE BOARD as root (the diagnostics map /dev/mem). The rootfs has no
 # coreutils `timeout`, so a shell-level watchdog is implemented here as a
@@ -22,7 +25,19 @@ options:
   --only "a_clock h_baseline ..."   run only these diagnostics (same order)
   --diag-args "ARGS" extra arguments for every diagnostic (e.g. "--sim" on a host)
   --timeout-s N      shell watchdog per diagnostic (default 180)
+  --force            run although /sys/class/fpga_manager/fpga0/state is not
+                     exactly "operating" (passes --force to the diagnostics;
+                     the final safety writes to the PL are then skipped)
   -h, --help         this help
+
+Interlocks (board runs): the FPGA manager must report exactly "operating"
+(on Zynq "unknown" means PCFG_DONE is clear, i.e. the PL is NOT configured,
+and any PL access would hang the bus); then root is required. The EXIT safety
+net (AXI DMA reset, rst_ni released) is armed only after these checks and is
+disarmed when an identity check fails. If h_baseline does not report a
+healthy baseline, every later JSON line gets "baseline_ok":false in its details
+and its summary row is downgraded to inconclusive.
+V1DIAG_FPGA_STATE_FILE overrides the state file path (tests).
 
 Exit status: 0 every diagnostic produced a verdict, 1 at least one did not
 (crash, watchdog), 2 usage or environment error.
@@ -36,6 +51,7 @@ out=""
 only=""
 diag_args=""
 timeout_s=180
+force=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,6 +60,7 @@ while [ $# -gt 0 ]; do
     --only) only="${2:?}"; shift 2 ;;
     --diag-args) diag_args="${2-}"; shift 2 ;;
     --timeout-s) timeout_s="${2:?}"; shift 2 ;;
+    --force) force=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "run_all.sh: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
   esac
@@ -70,23 +87,38 @@ fi
 simulated=0
 case " $diag_args " in *" --sim"*) simulated=1 ;; esac
 
+fpga_state_file="${V1DIAG_FPGA_STATE_FILE:-/sys/class/fpga_manager/fpga0/state}"
+export V1DIAG_FPGA_STATE_FILE="$fpga_state_file"
+if [ -r "$fpga_state_file" ]; then fpga_state="$(head -n1 "$fpga_state_file")"; else fpga_state="<missing>"; fi
+pl_ok=0  # 1 = the PL is known to be configured: PL writes by this script are allowed
 if [ "$simulated" -eq 0 ]; then
+  if [ "$fpga_state" = "operating" ]; then
+    pl_ok=1
+  elif [ "$force" -eq 1 ]; then
+    echo "run_all.sh: WARNING: fpga_manager state is '$fpga_state', continuing because of --force" >&2
+  else
+    echo "run_all.sh: PL not known to be configured (fpga_manager state '$fpga_state' from $fpga_state_file," >&2
+    echo "  'unknown' means PCFG_DONE is clear); refusing to run (--force to override)" >&2
+    exit 2
+  fi
   if [ "$(id -u)" -ne 0 ]; then
     echo "run_all.sh: must run as root on the board (it maps /dev/mem); try: sudo $0 $*" >&2
     exit 2
   fi
-  fpga_state="$(cat /sys/class/fpga_manager/fpga0/state 2>/dev/null || echo unknown)"
-  if [ "$fpga_state" != "operating" ] && [ "$fpga_state" != "unknown" ]; then
-    echo "run_all.sh: PL not configured (fpga_manager state: $fpga_state); refusing to run" >&2
-    exit 2
-  fi
+  [ "$force" -eq 0 ] || diag_args="$diag_args --force"
 fi
 
-if [ "$simulated" -eq 0 ] && command -v devmem >/dev/null 2>&1; then
-  # Whatever happens to this script (killed, error): reset the AXI DMA (both
-  # channels) and leave the accelerator out of reset.
-  trap 'devmem 0x40400000 32 4 >/dev/null 2>&1 || true; devmem 0x41200000 32 1 >/dev/null 2>&1 || true' EXIT
-fi
+# Safety net, armed only once the PL is known to be configured: whatever
+# happens to this script, reset the AXI DMA (both channels) and leave the
+# accelerator out of reset. Disarmed (pl_ok=0) after an identity failure.
+# shellcheck disable=SC2317  # invoked through the EXIT trap
+safety_net() {
+  [ "$pl_ok" -eq 1 ] || return 0
+  command -v devmem >/dev/null 2>&1 || return 0
+  devmem 0x40400000 32 4 >/dev/null 2>&1 || true
+  devmem 0x41200000 32 1 >/dev/null 2>&1 || true
+}
+trap safety_net EXIT
 
 mkdir -p "$out/logs"
 results="$out/results.jsonl"
@@ -98,7 +130,7 @@ results="$out/results.jsonl"
   echo "uname: $(uname -a 2>/dev/null || true)"
   echo "uptime: $(cat /proc/uptime 2>/dev/null || true)"
   echo "cmdline: $(cat /proc/cmdline 2>/dev/null || true)"
-  echo "fpga_manager_state: $(cat /sys/class/fpga_manager/fpga0/state 2>/dev/null || echo n/a)"
+  echo "fpga_manager_state: $fpga_state ($fpga_state_file)"
   echo "axi_dma_driver: $(readlink /sys/bus/platform/devices/40400000.dma/driver 2>/dev/null || echo none)"
   echo "simulated: $simulated"
   echo "bin_dir: $bin_dir"
@@ -137,8 +169,14 @@ run_watchdog() {
   echo "$rc"
 }
 
+# Adds "baseline_ok":false to the details of a JSON line.
+mark_baseline_failed() {
+  printf '%s' "$1" | sed -e 's/"details":{}/"details":{"baseline_ok":false}/;t' -e 's/"details":{/"details":{"baseline_ok":false,/'
+}
+
 failed=0
 stop_reason=""
+baseline="not-run"  # not-run | ok | failed
 printf '%-24s %-20s %s\n' "test" "verdict" "observed" > "$out/summary.txt"
 for t in "${order[@]}"; do
   bin="$bin_dir/$t"
@@ -166,19 +204,32 @@ for t in "${order[@]}"; do
   elif [ "$rc" != "0" ]; then
     failed=1
   fi
-  echo "$line" >> "$results"
   verdict="$(printf '%s' "$line" | sed -n 's/.*"verdict":"\([a-z-]*\)".*/\1/p')"
   observed="$(printf '%s' "$line" | sed -n 's/.*"observed":"\(\([^"\\]\|\\.\)*\)".*/\1/p' | cut -c1-160)"
-  printf '%-24s %-20s %s\n' "$t" "${verdict:-?}" "$observed" >> "$out/summary.txt"
+  shown="${verdict:-?}"
+  if [ "$baseline" = "failed" ]; then
+    line="$(mark_baseline_failed "$line")"
+    shown="inconclusive*"
+    observed="[baseline failed; raw verdict ${verdict:-?}] $observed"
+  fi
+  if [ "$t" = "h_baseline" ]; then
+    if [ "$verdict" = "bug-not-reproduced" ]; then baseline="ok"; else baseline="failed"; fi
+  fi
+  echo "$line" >> "$results"
+  printf '%-24s %-20s %s\n' "$t" "$shown" "$observed" >> "$out/summary.txt"
   sed 's/^/   /' "$out/logs/$t.log" >&2 || true
   # A wrong bitstream makes every further access meaningless: stop.
   if printf '%s' "$line" | grep -q '"matches_v9":false'; then
     stop_reason="identity check failed in $t (not the V9 bitstream?)"
+    pl_ok=0  # never write to an unknown design
   fi
 done
+if [ "$baseline" = "failed" ]; then
+  echo "* downgraded: h_baseline did not report a healthy baseline (details.baseline_ok=false in results.jsonl)" >> "$out/summary.txt"
+fi
 
 # Belt and braces: leave rst_ni released even if a diagnostic was killed.
-if [ "$simulated" -eq 0 ] && command -v devmem >/dev/null 2>&1; then
+if [ "$pl_ok" -eq 1 ] && command -v devmem >/dev/null 2>&1; then
   devmem 0x41200000 32 1 || true
   echo "final_gpio_readback: $(devmem 0x41200000 32 2>/dev/null || echo n/a)" >> "$out/meta.txt"
 fi

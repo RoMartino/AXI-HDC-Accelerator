@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // c. hvsim with rd == rs1 (lib accl_inference: hvsim(SPM_C, SPM_C, AM + i*128)).
 #include <sstream>
 
@@ -29,10 +31,10 @@ void body(Ctx& ctx, Result& r) {
   Words q = random_words(rng, HV_WORDS), a0 = random_words(rng, HV_WORDS), a1 = random_words(rng, HV_WORDS);
   q[0] |= 0x80000000u;  // word 0 can never be mistaken for a distance (<= 1024)
   uint32_t d0 = hamming(q, a0), d1 = hamming(q, a1);
-  acc.safe_load(Q_ADDR, q);
-  acc.safe_load(AM0, a0);
-  acc.safe_load(AM1, a1);
-  acc.safe_load(CTRL_RD, fill_pattern(ROW_WORDS, 0xC0C0C0C0u));
+  acc.verified_load(Q_ADDR, q);
+  acc.verified_load(AM0, a0);
+  acc.verified_load(AM1, a1);
+  acc.verified_load(CTRL_RD, fill_pattern(ROW_WORDS, 0xC0C0C0C0u));
 
   // Control: distance written to a different SPM; the query must stay intact.
   uint32_t d_ctrl = sim_word(acc, CTRL_RD, Q_ADDR, AM0);

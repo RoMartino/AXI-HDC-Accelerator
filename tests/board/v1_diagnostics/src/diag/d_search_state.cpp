@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // d. hvsearch state across searches without an intermediate GPIO reset:
 // search_unit keeps temp_best_class_sim / _index and exec_ctrl keeps
 // class_index; both are cleared only by rst_ni.
@@ -41,32 +43,32 @@ void body(Ctx& ctx, Result& r) {
     dfar[c] = hamming(far, Words(am.begin() + c * HV_WORDS, am.begin() + (c + 1) * HV_WORDS));
   unsigned kfar = static_cast<unsigned>(argmin_first(dfar));
 
-  acc.safe_load(AM_ADDR, am);
+  acc.verified_load(AM_ADDR, am);
   Words sent(4 * ROW_WORDS, SENTINEL);
 
   // Controls (reset before each search: the safe usage).
-  acc.safe_load(RES_ADDR, sent);
-  acc.safe_load(Q1_ADDR, c2);
+  acc.verified_load(RES_ADDR, sent);
+  acc.verified_load(Q1_ADDR, c2);
   acc.reset_pulse();
   search(acc, RES_ADDR, Q1_ADDR);
-  acc.safe_load(Q1_ADDR, far);
+  acc.verified_load(Q1_ADDR, far);
   acc.reset_pulse();
   search(acc, RES_ADDR + 64, Q1_ADDR);
   Words ctl = results(acc);
   bool ctl_ok = ctl[0] == k2 && ctl[16] == kfar;
 
   // d1: exact match first (best distance 0), then another exact match.
-  acc.safe_load(RES_ADDR, sent);
-  acc.safe_load(Q1_ADDR, c1);
-  acc.safe_load(Q2_ADDR, c2);
+  acc.verified_load(RES_ADDR, sent);
+  acc.verified_load(Q1_ADDR, c1);
+  acc.verified_load(Q2_ADDR, c2);
   acc.reset_pulse();
   search(acc, RES_ADDR, Q1_ADDR);
   search(acc, RES_ADDR + 64, Q2_ADDR);  // no reset in between
   Words d1 = results(acc);
 
   // d2: far query first (best distance ~470), then an exact match.
-  acc.safe_load(RES_ADDR, sent);
-  acc.safe_load(Q1_ADDR, far);
+  acc.verified_load(RES_ADDR, sent);
+  acc.verified_load(Q1_ADDR, far);
   acc.reset_pulse();
   search(acc, RES_ADDR, Q1_ADDR);
   search(acc, RES_ADDR + 64, Q2_ADDR);  // no reset in between

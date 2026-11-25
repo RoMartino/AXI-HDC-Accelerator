@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2025-2026 Rocco Martino -->
 # V1 hardware diagnostics (deployed V9 bitstream)
 
 One-off diagnostics for the bitstream currently deployed on the Zybo Z7-20
@@ -18,7 +20,7 @@ instruction issue is explicit.
 ## Quick start
 
 ```sh
-make test                 # host: unit tests + every diagnostic against the behavioural model (~20 s)
+make test                 # host: unit + model tests, fault injection, run_all/collect self-tests (~1.5 min from clean, mostly compiling)
 ./collect.sh              # host: cross-build, push, run on the board as root, pull results/<UTC>/
 ./collect.sh --build-on-board      # same, compiling with the board's g++ 11.2
 ```
@@ -44,16 +46,27 @@ against the model instead of `/dev/mem`.
 
 * `/dev/mem` mappings are limited to: accelerator `0x40000000` (4 KiB), AXI DMA
   `0x40400000`, AXI GPIO `0x41200000`, the reserved DDR buffers `0x30000000`
-  (TX) and `0x34000000` (RX), and the SLCR page opened `O_RDONLY`/`PROT_READ`,
+  (TX) and `0x34000000` (RX), the SLCR page opened `O_RDONLY`/`PROT_READ`,
   where reads are further limited to the clock registers (`ARM/DDR/IO_PLL_CTRL`,
-  `PLL_STATUS`, `ARM_CLK_CTRL`, `FPGAn_CLK_CTRL`).
-* Before touching the PL: `/sys/class/fpga_manager/fpga0/state` must be
-  `operating`, and the identity registers must read SIMD=16, SPM_NUM=4 (plus a
-  TEST register round trip and a direct-mode DMA). Otherwise nothing else is
-  touched and `run_all.sh` stops.
-* Every poll has a timeout; every binary has a watchdog (`--watchdog-s`) and
-  handlers for SIGINT/SIGTERM/SIGHUP that pulse the accelerator reset and reset
-  the DMA; `run_all.sh` adds a shell watchdog and finally writes GPIO=1.
+  `PLL_STATUS`, `ARM_CLK_CTRL`, `FPGAn_CLK_CTRL`), and the L2C-310 page
+  (`0xF8F02000`), used only to write its Cache Sync register (`+0x730`) and
+  poll it back to 0 (see *DMA doorbell*); `--no-l2-sync` disables that.
+  Only ARM builds contain the `/dev/mem` backend: a host build refuses to open
+  it, so the tools can never map a PC's physical memory.
+* Before touching the PL, both `run_all.sh` and every PL diagnostic require
+  `/sys/class/fpga_manager/fpga0/state` to read exactly `operating` (on Zynq
+  `unknown` means PCFG_DONE is clear, i.e. the PL is not configured; a missing
+  file is refused too; `--force` overrides). Then the identity registers must
+  read SIMD=16, SPM_NUM=4 (plus a TEST register round trip and a direct-mode
+  DMA). Otherwise nothing else is touched and `run_all.sh` stops.
+  `V1DIAG_FPGA_STATE_FILE` overrides the state file path (self-tests).
+* Every poll has a timeout; every binary has a watchdog (`--watchdog-s`,
+  1..3600, 0 is rejected) and handlers for SIGINT/SIGTERM/SIGHUP/SIGBUS/SIGSEGV
+  that reset the DMA and then pulse the accelerator reset. These handlers are
+  armed only after the identity check of a diagnostic that touches the
+  accelerator (never for `a_clock`). `run_all.sh` adds a shell watchdog and an
+  EXIT safety net (DMA reset, GPIO=1) armed only once the PL is known to be
+  configured and disarmed after an identity failure.
 * Prologue and epilogue of every diagnostic: DMA reset, reset pulse, drain of
   the PL->PS FIFO, resynchronisation of the PS->PL FIFO (see *Stream hygiene*),
   reset pulse, HVSIZE restored. The accelerator is left reset-released and idle.
@@ -61,6 +74,31 @@ against the model instead of `/dev/mem`.
 * Compute instructions have no visible completion (done/busy are not wired in
   V9), so every instruction is followed by `--settle-us` (default 2 ms, the
   longest operation used here takes a few microseconds).
+* Every diagnostic reads back (verifies) the inputs it loads before
+  interpreting a result: a broken load/store path gives `inconclusive`, never
+  `bug-confirmed`. Diagnostics e and f return `bug-confirmed` only when the
+  data matches the failure pattern predicted from the RTL.
+* `h_baseline` is a gate: when it does not report a healthy baseline,
+  `run_all.sh` adds `"baseline_ok":false` to the details of every later JSON
+  line and downgrades its summary row to `inconclusive*` (the raw verdict is
+  kept in the JSON and shown in the row).
+
+## DMA doorbell and the DDR mapping type
+
+Before every DMA LENGTH write (the doorbell) the program executes `dsb sy`,
+writes 0 to the L2C-310 Cache Sync register, polls it until it reads 0
+(bounded) and executes `dsb sy` again. This matters if the reserved DDR is
+mapped by `/dev/mem` as Normal non-cacheable memory, whose writes may wait in
+the L2C-310 store buffer; it is unnecessary (but harmless) if the mapping is
+Device/Strongly-ordered. Each PL diagnostic records which case applies in
+`details.ddr_mapping_probe`: a child process performs one unaligned 32-bit
+load from the TX mapping; on Device/Strongly-ordered memory that takes an
+alignment fault (SIGBUS, or a kernel fix-up counted in `/proc/cpu/alignment`),
+on Normal memory it does not.
+
+ARM builds use `-mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard` (the Vitis
+wrapper compiler defaults to armv5t); the source refuses to build for an
+older ARM architecture.
 
 ## Corrections to the brief (from the V9 hardware handoff and the RTL)
 
@@ -127,7 +165,8 @@ index of the input bit it copies, so the full 1024-bit mapping is recovered
 (and any output bit not driven by exactly one input bit is detected). A random
 vector checks the recovered mapping; the counters after the first bundle are
 compared with `lib`'s `bundle()` model.
-*Verdict:* confirmed if the mapping is exactly pi, not reproduced if identity.
+*Verdict:* confirmed if the mapping is exactly pi, not reproduced if identity
+(the zeroed counters and the vectors are verified after loading).
 *Note:* `lib/src/hdc_class.cpp::bundle()`/`clip()` reproduce pi too (tested in
 `test_ref`), so the library's HW-vs-SW comparisons cannot see it. pi is an
 involution: a vector that goes through bundle+clip twice comes back in the
@@ -181,6 +220,9 @@ pre-filled FIFO) from mechanism 2 (does not). After the two loads a probe load
 into a scratch area catches whatever is left in the FIFO.
 *Predicted (RTL model):* e1: SPM_B untouched, B[0] in SPM_A row 2, B[1] left
 in the FIFO; e2: SPM_B untouched, SPM_A row 2 untouched, B[0..1] left.
+*Verdict:* not reproduced if both variants are fully correct; confirmed if
+every variant is either fully correct or exactly its predicted failure (and
+at least one fails); any other wrong pattern is inconclusive.
 The driver itself is safe because it resets after every load and the first
 load after a reset starts with the select cleared.
 
@@ -195,7 +237,12 @@ is replaced by k+1 and k+1 appears twice; with continuous one-slot stalls the
 whole tail is shifted by one row.
 *Method:* SPM_A and SPM_B filled with self-describing row tags (1023 rows),
 verified with back-pressure-free stores (C1); driver-order single stores of
-48 KiB (C2) and 65472 B (C3); stress: two 48 KiB stores queued before any S2MM.
+48 KiB (C2) and 65472 B (C3); stress: two 48 KiB stores queued before any S2MM
+(with a reset pulse between the two HVMEMSTR, so only back-pressure differs
+from C2). *Verdict:* confirmed only if every wrong beat is a well-formed tag
+of the same SPM carrying a later row (the signature of the address running
+ahead; the one beat past the 1023 tagged rows at the tail of C3 is allowed);
+other corruption is inconclusive.
 The analysis decodes every beat and reports mismatches, first wrong beat and a
 histogram of row deltas; the first wrong beat of packet 2 estimates the FIFO
 capacity (768 + first mismatch).
@@ -212,7 +259,9 @@ RD/RS1/RS2 redirects the one that is running. Software cannot wait for
 completion (done/busy not readable).
 *Method:* g0 control (settle in between), g1 driver style (bundle, INTERRUPT
 2/1, then bind), g2 bare writes, g3 bare with a 256-row bundle (HVSIZE = 1024)
-that certainly overlaps. Checks: bind result present, bundle counters correct
+that certainly overlaps. HVSIZE = 1024 is validated neither by h nor by g0, so
+a second control at 1024 B runs first and g3 counts only if it passes
+(`details.g3_counted`). Checks: bind result present, bundle counters correct
 (either bit mapping accepted, b owns that question), SPM_C (the bind's
 destination SPM) not overwritten. The AXI-Lite write time is measured to
 interpret g1/g2 (a 32-row bundle takes ~40 cycles = 0.44 us).
@@ -247,7 +296,12 @@ cycle by cycle as written in the RTL, and functional compute units with busy
 windows. `SIM_RTL` includes the behaviours above; `SIM_IDEAL` removes them.
 `test_sim` asserts the verdict of every diagnostic in both modes (RTL: a..g
 confirmed, h healthy; ideal: only c confirmed) and key predicted details (e.g.
-f's first wrong beat = 256, e's leftovers). The model is a test fixture, not
+f's first wrong beat = 256, e's leftovers). With fault injection
+(`--sim-fault=drop:N`: every Nth MM2S beat dropped; `--sim-fault=zero-s2mm`)
+h must flag the broken baseline and b, d, e, f, g must not confirm; c may
+legitimately confirm when its own verified inputs survived, which is why
+`run_all_selftest.sh` checks the end-to-end property instead: under both
+faults no summary row of b..g says `bug-confirmed`. The model is a test fixture, not
 evidence about the hardware: only the board results are.
 
 Unit tests (`test_ref`): pi formula against mappings.vhd, involution,

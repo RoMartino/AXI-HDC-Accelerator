@@ -1,12 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
+//
 // /dev/mem backend. Only the V9 allow-list can be mapped; the SLCR window is
 // opened O_RDONLY + PROT_READ and reads are further limited to the clock
 // registers listed in hwdefs.hpp, so a programming error cannot write it.
+// The L2C-310 page is mapped only to write its Cache Sync register (no Region
+// is exposed for it).
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -86,6 +93,29 @@ class SlcrRegion : public MappedRegion {
   }
 };
 
+#if defined(__arm__) && (!defined(__ARM_ARCH) || __ARM_ARCH < 7)
+#error "build for the Zynq Cortex-A9 (-mcpu=cortex-a9): dsb/ldr probes need ARMv7"
+#endif
+#if defined(__arm__)
+inline void dsb_sy() { __asm__ volatile("dsb sy" ::: "memory"); }
+#else
+inline void dsb_sy() { __sync_synchronize(); }
+#endif
+
+#if defined(__arm__)
+// "User:" counter of /proc/cpu/alignment (user-mode alignment faults the
+// kernel fixed up), -1 if unavailable.
+long alignment_user_faults() {
+  std::ifstream f("/proc/cpu/alignment");
+  std::string key;
+  long v;
+  while (f >> key) {
+    if (key == "User:" && (f >> v)) return v;
+  }
+  return -1;
+}
+#endif
+
 std::string read_first_line(const char* path) {
   std::ifstream f(path);
   std::string s;
@@ -95,7 +125,8 @@ std::string read_first_line(const char* path) {
 
 class DevMemPlatform : public Platform {
  public:
-  DevMemPlatform() : fd_rw_(-1), fd_ro_(-1), accel_(0), dma_(0), gpio_(0), slcr_(0), tx_(0), rx_(0) {
+  explicit DevMemPlatform(bool l2_sync)
+      : fd_rw_(-1), fd_ro_(-1), accel_(0), dma_(0), gpio_(0), slcr_(0), tx_(0), rx_(0), l2c_(0) {
     fd_rw_ = open("/dev/mem", O_RDWR | O_SYNC);
     if (fd_rw_ < 0) throw HwError(errno_str("open /dev/mem (are you root?)"));
     fd_ro_ = open("/dev/mem", O_RDONLY | O_SYNC);
@@ -114,8 +145,15 @@ class DevMemPlatform : public Platform {
       release();
       throw;
     }
-    g_emerg_gpio = gpio_->raw();
-    g_emerg_dma = dma_->raw();
+    if (l2_sync) {
+      void* q = mmap(0, v9::REG_WINDOW, PROT_READ | PROT_WRITE, MAP_SHARED, fd_rw_, static_cast<off_t>(v9::L2C_PHYS));
+      if (q == MAP_FAILED)
+        l2_note_ = std::string("L2C-310 page not mapped (") + strerror(errno) + "): doorbell barrier is dsb only";
+      else
+        l2c_ = static_cast<volatile uint32_t*>(q);
+    } else {
+      l2_note_ = "L2C-310 cache sync disabled (--no-l2-sync)";
+    }
   }
   ~DevMemPlatform() { release(); }
 
@@ -153,8 +191,66 @@ class DevMemPlatform : public Platform {
     std::string s = read_first_line("/sys/kernel/debug/clk/fclk0/clk_rate");
     return s.empty() ? 0 : static_cast<uint64_t>(strtoull(s.c_str(), 0, 10));
   }
+  void arm_emergency() {
+    g_emerg_gpio = gpio_->raw();
+    g_emerg_dma = dma_->raw();
+  }
+
+  void doorbell_barrier() {
+    dsb_sy();
+    if (l2c_) {
+      l2c_[v9::L2C_CACHE_SYNC / 4] = 0u;  // drain the L2C-310 store/eviction buffers
+      int i = 0;
+      while ((l2c_[v9::L2C_CACHE_SYNC / 4] & 1u) && i < 1000000) ++i;
+      if (i >= 1000000) throw HwError("L2C-310 Cache Sync did not complete");
+    }
+    dsb_sy();
+  }
+
+  std::string mapping_probe() {
+#if defined(__arm__)
+    // An unaligned LDR faults on Device / Strongly-ordered memory and not on
+    // Normal memory. ARMv7 kernels fix user alignment faults up (counted in
+    // /proc/cpu/alignment) or deliver SIGBUS: either way it is visible.
+    long before = alignment_user_faults();
+    pid_t pid = fork();
+    if (pid < 0) return errno_str("fork failed");
+    if (pid == 0) {
+      signal(SIGBUS, SIG_DFL);
+      signal(SIGSEGV, SIG_DFL);
+      signal(SIGALRM, SIG_DFL);
+      alarm(2);
+      volatile uint8_t* b = reinterpret_cast<volatile uint8_t*>(tx_->raw());
+      uint32_t v;
+      __asm__ volatile("ldr %0, [%1]" : "=r"(v) : "r"(b + 1) : "memory");
+      (void)v;
+      _exit(0);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    long after = alignment_user_faults();
+    std::ostringstream os;
+    if (WIFSIGNALED(status) && WTERMSIG(status) == SIGBUS) {
+      os << "device/strongly-ordered (unaligned LDR on the TX mapping raised SIGBUS)";
+    } else if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && before >= 0 && after > before) {
+      os << "device/strongly-ordered (unaligned LDR took an alignment fault, fixed up by the kernel; "
+         << "/proc/cpu/alignment User " << before << " -> " << after << ")";
+    } else if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && before >= 0) {
+      os << "normal memory, likely non-cacheable/bufferable (unaligned LDR did not fault): CPU writes "
+         << "can sit in buffers, the L2 cache sync before the doorbell matters";
+    } else {
+      os << "unknown (child status " << status << ", /proc/cpu/alignment " << (before >= 0 ? "read" : "unavailable") << ")";
+    }
+    return os.str();
+#else
+    return "not probed (not an ARM build)";
+#endif
+  }
+
   std::string os_notes() {
     std::ostringstream os;
+    if (!l2_note_.empty()) os << l2_note_ << "; ";
     char buf[256];
     ssize_t n = readlink("/sys/bus/platform/devices/40400000.dma/driver", buf, sizeof(buf) - 1);
     if (n > 0) {
@@ -189,6 +285,8 @@ class DevMemPlatform : public Platform {
     delete tx_;
     delete rx_;
     accel_ = dma_ = gpio_ = tx_ = rx_ = 0;
+    if (l2c_) munmap(const_cast<uint32_t*>(l2c_), v9::REG_WINDOW);
+    l2c_ = 0;
     slcr_ = 0;
     if (fd_rw_ >= 0) close(fd_rw_);
     if (fd_ro_ >= 0) close(fd_ro_);
@@ -198,22 +296,32 @@ class DevMemPlatform : public Platform {
   MappedRegion *accel_, *dma_, *gpio_;
   SlcrRegion* slcr_;
   MappedRegion *tx_, *rx_;
+  volatile uint32_t* l2c_;
+  std::string l2_note_;
 };
 
 }  // namespace
 
-Platform* open_devmem_platform() { return new DevMemPlatform(); }
+Platform* open_devmem_platform(bool l2_sync) {
+#if defined(__arm__)
+  return new DevMemPlatform(l2_sync);
+#else
+  // A host build must never map the physical memory of the PC it runs on.
+  (void)l2_sync;
+  throw HwError("the /dev/mem backend exists only in ARM (Zynq) builds; use --sim on a host");
+#endif
+}
 
 void emergency_safe_state() {
   volatile uint32_t* gpio = g_emerg_gpio;
   volatile uint32_t* dma = g_emerg_dma;
+  if (dma) dma[v9::MM2S_DMACR / 4] = v9::DMACR_RESET;  // first stop both DMA channels
   if (gpio) {
     gpio[v9::GPIO_DATA / 4] = 0u;  // assert rst_ni
     for (volatile int i = 0; i < 20000; ++i) {
     }
     gpio[v9::GPIO_DATA / 4] = 1u;  // release: idle, out of reset
   }
-  if (dma) dma[v9::MM2S_DMACR / 4] = v9::DMACR_RESET;  // resets both channels
 }
 
 }  // namespace v1diag

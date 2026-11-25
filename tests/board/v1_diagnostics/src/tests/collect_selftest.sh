@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # End-to-end host test of collect.sh: ssh/scp/sudo are replaced by stubs that
 # run the "board" side locally in a sandbox directory (standing for
 # /home/petalinux), with --build-on-board (host binaries) and --sim, so the
@@ -55,18 +57,24 @@ exec "$@"
 EOF
 chmod +x "$tmp/stub/"*
 
+# A manual run left results inside the old tree: they must survive the update.
+mkdir -p "$board/lab/v1_diagnostics/results/20261126T080000Z"
+echo '{"manual":true}' > "$board/lab/v1_diagnostics/results/20261126T080000Z/results.jsonl"
+
 echo "collect_selftest: collect.sh with a simulated board (sandbox + --sim)"
 rc=0
 PATH="$tmp/stub:$PATH" BOARD_TOOLS="$tmp/tools" BOARD_HOST=sim.board BOARD_SSH_KEY=/nonexistent \
   "$here/collect.sh" --build-on-board --diag-args "--sim" --timeout-s 60 > "$tmp/out.log" 2>&1 || rc=$?
 check "collect.sh exit 0" test "$rc" -eq 0
-res="$(ls -d "$here"/results/2*/ 2>/dev/null | tail -n1)"
+res="$(find "$here/results" -mindepth 1 -maxdepth 1 -type d -name '2*' 2>/dev/null | sort | tail -n1)"
+[ -z "$res" ] || res="$res/"
 check "results pulled into results/<timestamp>/" test -n "$res" -a -f "${res}results.jsonl"
 check "8 verdicts pulled" test "$(grep -c '"verdict"' "${res}results.jsonl" 2>/dev/null || echo 0)" -eq 8
 check "host.txt records the revision" grep -q "repo_revision:" "${res}host.txt"
 check "remote tree unpacked atomically" test -x "$board/lab/v1_diagnostics/run_all.sh" -a ! -e "$board/lab/v1diag.tgz"
 check "native build happened on the 'board'" test -x "$board/lab/v1_diagnostics/build/native/bin/h_baseline"
 check "run_all ran through sudo -n sh -c" grep -q "sudo -n sh -c" "$tmp/ssh.log"
+check "results of an earlier manual run were kept" grep -q manual "$board/lab/results/20261126T080000Z/results.jsonl"
 if [ "$fail" -ne 0 ]; then cat "$tmp/out.log"; fi
 # The pulled results of this self-test are not real board data.
 [ -z "$res" ] || rm -rf "$res"

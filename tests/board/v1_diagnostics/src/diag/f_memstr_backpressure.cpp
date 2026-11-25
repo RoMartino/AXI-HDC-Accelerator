@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // f. HVMEMSTR under back-pressure from the PL->PS FIFO.
 //
 // The read side of HDC_Scratchpad_Memory_Interface.vhd advances the RAM read
@@ -27,11 +29,20 @@ const unsigned ROWS_FULL = MAX_XFER_BYTES / ROW_BYTES;  // 1023
 const unsigned ROWS_STRESS = 768;                       // 48 KiB
 
 struct Analysis {
-  unsigned beats, mismatches, undecodable, wrong_spm;
+  unsigned beats, mismatches, undecodable, wrong_spm, tail_beyond;
   int first_mismatch, last_mismatch;
   std::map<int, unsigned> delta_hist;  // observed row - expected row
-  Analysis() : beats(0), mismatches(0), undecodable(0), wrong_spm(0), first_mismatch(-1), last_mismatch(-1) {}
+  Analysis() : beats(0), mismatches(0), undecodable(0), wrong_spm(0), tail_beyond(0), first_mismatch(-1), last_mismatch(-1) {}
   bool clean() const { return mismatches == 0; }
+  // The signature predicted from the RTL: every wrong beat is a well-formed
+  // tag of the same SPM carrying a LATER row (the address ran ahead).
+  bool backpressure_signature() const {
+    if (mismatches == 0 || undecodable || wrong_spm) return false;
+    // tail_beyond: the last beat carries the row after the tagged range (+1)
+    for (std::map<int, unsigned>::const_iterator it = delta_hist.begin(); it != delta_hist.end(); ++it)
+      if (it->first <= 0) return false;
+    return true;
+  }
 };
 
 Analysis analyse(const Words& got, unsigned spm_id, unsigned first_row, unsigned salt) {
@@ -45,7 +56,11 @@ Analysis analyse(const Words& got, unsigned spm_id, unsigned first_row, unsigned
     ++a.mismatches;
     if (a.first_mismatch < 0) a.first_mismatch = static_cast<int>(k);
     a.last_mismatch = static_cast<int>(k);
-    if (!ok) {
+    if (!ok && k + 1 == a.beats && expect + 1 >= ROWS_FULL && a.mismatches > 1) {
+      // last beat of a shifted packet: it carries row 1023, which is not tagged
+      ++a.tail_beyond;
+      ++a.delta_hist[1];
+    } else if (!ok) {
       ++a.undecodable;
     } else if (s != spm_id) {
       ++a.wrong_spm;
@@ -64,6 +79,7 @@ Json to_json(const Analysis& a) {
   j.set("last_mismatch_beat", a.last_mismatch);
   j.set("undecodable_beats", a.undecodable);
   j.set("beats_from_other_spm", a.wrong_spm);
+  j.set("last_beat_beyond_tagged_rows", a.tail_beyond);
   Json h = Json::object();
   for (std::map<int, unsigned>::const_iterator it = a.delta_hist.begin(); it != a.delta_hist.end(); ++it)
     h.set(std::to_string(it->first), it->second);
@@ -126,6 +142,7 @@ void body(Ctx& ctx, Result& r) {
   acc.reset_pulse();
   acc.store_issue_only(spm(SPM_A, 0), ROWS_STRESS * ROW_BYTES);
   acc.settle_us(1000);  // packet 1 (768 beats) fits: fully queued
+  acc.reset_pulse();    // store 2 starts from a clean engine (only back-pressure differs)
   acc.store_issue_only(spm(SPM_B, 0), ROWS_STRESS * ROW_BYTES);
   acc.settle_us(1000);  // packet 2 stalls once the FIFO is full
   Words p1, p2;
@@ -142,6 +159,7 @@ void body(Ctx& ctx, Result& r) {
   r.details.set("stress_s2mm_2", s2.describe());
   r.details.set("v9_fifo_depth_beats", FIFO_BEATS);
   bool driver_affected = !c2.clean() || !c3.clean();
+  bool driver_sig = (c2.clean() || c2.backpressure_signature()) && (c3.clean() || c3.backpressure_signature());
   r.details.set("driver_single_store_affected", driver_affected);
   std::ostringstream obs;
   obs << "driver order single store: 48 KiB " << brief(c2) << ", 65472 B " << brief(c3);
@@ -151,7 +169,7 @@ void body(Ctx& ctx, Result& r) {
     obs << "; stress did not complete (" << s1.describe() << " / " << s2.describe() << ")";
     r.observed = obs.str();
     r.note(r.observed);
-    r.verdict = driver_affected ? VERDICT_CONFIRMED : VERDICT_INCONCLUSIVE;
+    r.verdict = (driver_affected && driver_sig) ? VERDICT_CONFIRMED : VERDICT_INCONCLUSIVE;
     return;
   }
   Analysis a1 = analyse(p1, 0, 0, salt), a2 = analyse(p2, 1, 0, salt);
@@ -162,7 +180,13 @@ void body(Ctx& ctx, Result& r) {
   obs << "; stress (2 x 48 KiB queued): packet 1 " << brief(a1) << ", packet 2 " << brief(a2);
   r.observed = obs.str();
   r.note(r.observed);
-  if (!a2.clean() || !a1.clean() || driver_affected) {
+  bool any_wrong = !a2.clean() || !a1.clean() || driver_affected;
+  bool signature = a1.clean() && (a2.clean() || a2.backpressure_signature()) && driver_sig;
+  r.details.set("mismatches_match_backpressure_signature", any_wrong && signature);
+  if (any_wrong && !signature) {
+    r.verdict = VERDICT_INCONCLUSIVE;
+    r.note("data is wrong but not in the predicted way (later rows of the same SPM): another fault, see details");
+  } else if (any_wrong) {
     r.verdict = VERDICT_CONFIRMED;
     if (!driver_affected)
       r.note("mechanism confirmed under forced back-pressure; the driver's single store fits the 64 KiB V9 FIFO");

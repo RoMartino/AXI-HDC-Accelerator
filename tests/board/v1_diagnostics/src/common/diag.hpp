@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Common scaffolding of every diagnostic: options, result record, runner.
 #ifndef V1DIAG_DIAG_HPP
 #define V1DIAG_DIAG_HPP
@@ -24,9 +26,13 @@ struct Options {
   unsigned watchdog_s;      // whole-program watchdog
   bool verbose;
   bool force;               // skip the PL-configured interlock (devmem only)
+  bool l2_sync;             // L2C-310 Cache Sync before each DMA doorbell (devmem)
   std::string backend;      // "devmem", "sim-rtl", "sim-ideal"
+  unsigned sim_drop_mm2s_every;  // sim fault injection (tests): drop every Nth MM2S beat
+  bool sim_zero_s2mm;            // sim fault injection (tests): S2MM writes zeros
   Options() : seed(0x1DEA5EEDull), settle_us(2000), dma_timeout_us(200000), watchdog_s(120),
-              verbose(false), force(false), backend("devmem") {}
+              verbose(false), force(false), l2_sync(true), backend("devmem"), sim_drop_mm2s_every(0),
+              sim_zero_s2mm(false) {}
 };
 
 struct Result {

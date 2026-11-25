@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Minimal ordered JSON builder (C++11, no dependencies). Produces one line.
 #ifndef V1DIAG_JSON_HPP
 #define V1DIAG_JSON_HPP

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # Host side: build the V1 diagnostics, push them to the board, run them all
 # (as root through sudo -n) and pull the results into results/<timestamp>/.
 set -euo pipefail
@@ -76,8 +78,26 @@ items=(Makefile run_all.sh src)
 tar czf "$stage/v1diag.tgz" "${items[@]}"
 echo "== push ($(du -h "$stage/v1diag.tgz" | cut -f1)) to $BOARD_HOST:$remote_dir"
 "$tools/board_push" "$stage/v1diag.tgz" "$remote_root"
-"$tools/board_run" --raw "set -e; cd $(board_q "$remote_root"); rm -rf v1_diagnostics.new; mkdir v1_diagnostics.new; \
-tar xzf v1diag.tgz -C v1_diagnostics.new; rm -f v1diag.tgz; rm -rf v1_diagnostics; mv v1_diagnostics.new v1_diagnostics"
+# Results of manual runs (run_all.sh defaults to v1_diagnostics/results/) are
+# moved to BOARD_REMOTE_DIR/results/ before the old tree is replaced.
+# shellcheck disable=SC2016  # expanded by the board's shell, not here
+unpack='set -e
+rm -rf v1_diagnostics.new
+mkdir v1_diagnostics.new
+tar xzf v1diag.tgz -C v1_diagnostics.new
+rm -f v1diag.tgz
+if [ -d v1_diagnostics/results ]; then
+  mkdir -p results
+  for d in v1_diagnostics/results/*; do
+    [ -e "$d" ] || continue
+    b="$(basename "$d")"
+    if [ -e "results/$b" ]; then mv "$d" "results/$b.kept-$$"; else mv "$d" results/; fi
+    echo "kept earlier results: results/$b"
+  done
+fi
+rm -rf v1_diagnostics
+mv v1_diagnostics.new v1_diagnostics'
+"$tools/board_run" --raw "cd $(board_q "$remote_root") && $unpack"
 
 if [ "$build" = board ]; then
   echo "== native build on the board"

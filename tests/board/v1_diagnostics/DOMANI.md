@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2025-2026 Rocco Martino -->
 # Domani, 26/11/2026: prima sessione sulla Zybo Z7-20
 
 Guida passo passo: prima la parte fisica (tua), poi i comandi che lancio io.
@@ -33,11 +35,13 @@ programmabile attiva la sola USB può non bastare).
    l'inserimento, di solito `/dev/sdb` o `/dev/mmcblk0`, con `RM=1` o `TRAN=usb`):
    ```sh
    lsblk -o NAME,SIZE,MODEL,TRAN,RM,MOUNTPOINT
+   udisksctl unmount -b /dev/sdX1    # solo se Ubuntu ha montato da sé le partizioni della scheda (una per ciascuna)
    sudo scripts/board/sd_card_prepare.sh --device /dev/sdX          # prova a secco: non scrive nulla
    sudo scripts/board/sd_card_prepare.sh --device /dev/sdX --yes    # CANCELLA /dev/sdX: chiede di riscriverne il nome
    ```
-   Lo script rifiuta i dischi di sistema, gli NVMe, i dischi non rimovibili e
-   quelli oltre 128 GB. Crea la partizione FAT32 (`BOOT.BIN`, `boot.scr`,
+   Lo script rifiuta i dischi di sistema (anche dietro LVM/LUKS o swap), gli
+   NVMe, i dischi non rimovibili, quelli oltre 128 GB e le schede con una
+   partizione montata (non smonta nulla da sé: se lo segnala, smontala tu). Crea la partizione FAT32 (`BOOT.BIN`, `boot.scr`,
    `image.ub`) e la ext4 con il rootfs, e verifica le copie.
 
 3. **Jumper della Zybo** (scheda spenta): `JP5` (modalità di avvio) su **SD**;
@@ -48,7 +52,9 @@ programmabile attiva la sola USB può non bastare).
    - opzione A (consigliata): direttamente alla porta `enp44s0` del PC;
    - opzione B: al router di casa (stessa rete del Wi-Fi, 192.168.1.0/24).
 
-5. **Solo opzione A, una volta sola (modifica la rete del PC):**
+5. **Solo opzione A, una volta sola (modifica la rete del PC).** La porta è
+   già scritta in `scripts/board/board.env.local` (file locale, fuori da git):
+   `BOARD_NET_IF="enp44s0"`.
    ```sh
    scripts/board/host_net_shared.sh            # mostra i comandi, non cambia nulla
    scripts/board/host_net_shared.sh --apply    # crea e attiva la connessione "zybo-lab"
@@ -115,7 +121,7 @@ Nessuna programmazione della FPGA è prevista: il bitstream V9 è già nel
 
 | sintomo | causa probabile | cosa fare |
 |---|---|---|
-| console muta | porta sbagliata, scheda spenta, c'è ancora la Basys3 | `python3 scripts/board/board_uart.py ports`; controlla interruttore e JP6 |
+| console muta | porta sbagliata, scheda spenta, c'è ancora la Basys3 | `python3 scripts/board/board_uart.py ports`; controlla interruttore e JP6 (`board_uart.py state` ascolta soltanto; `--newline` invia un «a capo», che interrompe il conto alla rovescia di U-Boot) |
 | compare `Zynq>` | U-Boot non trova il boot su SD | JP5 su SD? microSD inserita bene? rifai il passo 2 |
 | si ferma dopo il kernel o riavvia | alimentazione USB insufficiente | alimentatore 5 V e JP6 su WALL |
 | nessun IP su eth0 | cavo, connessione `zybo-lab` non attiva | `scripts/board/host_net_shared.sh --status`; `nmcli connection up zybo-lab` |

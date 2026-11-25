@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // AXI DMA 7.1 in direct register mode (no scatter-gather), PG021.
 //
 // Differences from lib/src/hdc_class.cpp, on purpose:

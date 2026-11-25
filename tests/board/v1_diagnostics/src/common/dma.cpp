@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 #include "dma.hpp"
 
 #include <sstream>
@@ -69,8 +71,10 @@ void AxiDma::start(uint32_t cr, uint32_t sr, uint32_t addr_reg, uint32_t len_reg
     if (p_.now_ns() > deadline) throw HwError(std::string(tx ? "MM2S" : "S2MM") + " did not leave Halted after RS=1");
   }
   r.wr(sr, DMASR_IRQ_MASK);  // W1C stale IOC/Dly/Err interrupt flags
-  __sync_synchronize();      // buffer contents before the doorbell
   r.wr(addr_reg, phys);
+  // Every CPU write to the DDR buffers (TX data, RX sentinel) must have reached
+  // memory before the engine starts: dsb sy + L2C-310 Cache Sync + dsb sy.
+  p_.doorbell_barrier();
   t_start_[tx ? 0 : 1] = p_.now_ns();
   busy_[tx ? 0 : 1] = true;
   r.wr(len_reg, len);  // writing LENGTH starts the transfer

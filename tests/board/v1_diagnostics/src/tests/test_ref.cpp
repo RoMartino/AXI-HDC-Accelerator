@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Unit tests of the host reference computations, the JSON writer and the
 // DMA status decoder. No hardware, no model.
 #include <string.h>

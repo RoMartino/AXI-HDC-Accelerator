@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 #include "diag.hpp"
 
 #include <signal.h>
@@ -64,6 +66,8 @@ Result run_diag(const DiagInfo& info, Platform& p, const Options& opt) {
         return r;
       }
       touched = true;
+      p.arm_emergency();  // from here on a signal resets the DMA and pulses rst_ni
+      r.details.set("ddr_mapping_probe", p.mapping_probe());
       hvsize_saved = acc.reg(v9::R_HVSIZE);
       r.details.set("prologue", acc.clean_slate());
     }
@@ -144,11 +148,13 @@ void usage(const char* prog, const DiagInfo& info) {
           "Hypothesis: %s\n\n"
           "options:\n"
           "  --sim[=rtl|ideal]    run against the behavioural model instead of /dev/mem\n"
+          "  --sim-fault=drop:N|zero-s2mm   model fault injection (tests of the verdict logic)\n"
           "  --seed N             RNG seed (default 0x1DEA5EED)\n"
           "  --settle-us N        wait after each compute instruction (default 2000)\n"
           "  --dma-timeout-us N   per-transfer DMA timeout (default 200000)\n"
           "  --watchdog-s N       abort (and reset the accelerator) after N s (default 120)\n"
           "  --force              skip the 'PL is configured' interlock (devmem only)\n"
+          "  --no-l2-sync         no L2C-310 Cache Sync before DMA doorbells (dsb only)\n"
           "  --verbose            more human-readable output on stderr\n"
           "  -h, --help           this help\n"
           "Output: one JSON line on stdout, a human-readable summary on stderr.\n"
@@ -165,10 +171,16 @@ bool parse_u64(const char* s, uint64_t* out) {
   return true;
 }
 
-std::string read_fpga_state() {
-  std::ifstream f("/sys/class/fpga_manager/fpga0/state");
+// The FPGA manager state, or "<missing>". V1DIAG_FPGA_STATE_FILE overrides the
+// path (tests). On Zynq, "unknown" means PCFG_DONE is clear: PL not configured.
+std::string read_fpga_state(std::string* path_out) {
+  const char* env = getenv("V1DIAG_FPGA_STATE_FILE");
+  std::string path = (env && *env) ? env : "/sys/class/fpga_manager/fpga0/state";
+  *path_out = path;
+  std::ifstream f(path.c_str());
+  if (!f) return "<missing>";
   std::string s;
-  if (f) std::getline(f, s);
+  std::getline(f, s);
   return s;
 }
 
@@ -187,16 +199,28 @@ int diag_main(const DiagInfo& info, int argc, char** argv) {
       opt.backend = "sim-rtl";
     } else if (a == "--sim=ideal") {
       opt.backend = "sim-ideal";
+    } else if (a.compare(0, 17, "--sim-fault=drop:") == 0 && parse_u64(a.c_str() + 17, &v) && v > 0) {
+      opt.sim_drop_mm2s_every = static_cast<unsigned>(v);
+    } else if (a == "--sim-fault=zero-s2mm") {
+      opt.sim_zero_s2mm = true;
     } else if (a == "--verbose") {
       opt.verbose = true;
     } else if (a == "--force") {
       opt.force = true;
+    } else if (a == "--no-l2-sync") {
+      opt.l2_sync = false;
     } else if ((a == "--seed" || a == "--settle-us" || a == "--dma-timeout-us" || a == "--watchdog-s") &&
                parse_u64(val, &v)) {
       if (a == "--seed") opt.seed = v;
       if (a == "--settle-us") opt.settle_us = static_cast<uint32_t>(v);
       if (a == "--dma-timeout-us") opt.dma_timeout_us = static_cast<uint32_t>(v);
-      if (a == "--watchdog-s") opt.watchdog_s = static_cast<unsigned>(v);
+      if (a == "--watchdog-s") {
+        if (v == 0 || v > 3600) {
+          fprintf(stderr, "%s: --watchdog-s must be 1..3600 (0 would disable the watchdog)\n", argv[0]);
+          return 2;
+        }
+        opt.watchdog_s = static_cast<unsigned>(v);
+      }
       ++i;
     } else {
       fprintf(stderr, "%s: bad argument '%s'\n", argv[0], a.c_str());
@@ -205,6 +229,10 @@ int diag_main(const DiagInfo& info, int argc, char** argv) {
     }
   }
 
+  if ((opt.sim_drop_mm2s_every || opt.sim_zero_s2mm) && opt.backend == "devmem") {
+    fprintf(stderr, "%s: --sim-fault needs --sim\n", argv[0]);
+    return 2;
+  }
   prepare_abort_line(info);
   signal(SIGALRM, on_fatal_signal);
   signal(SIGINT, on_fatal_signal);
@@ -220,17 +248,22 @@ int diag_main(const DiagInfo& info, int argc, char** argv) {
   r.expected_if_bug = info.expected_if_bug;
   try {
     if (opt.backend == "devmem") {
-      std::string st = read_fpga_state();
-      if (!st.empty() && st != "operating" && !opt.force) {
-        r.observed = "PL not configured (fpga_manager state '" + st + "'); refusing to touch PL addresses";
+      std::string path;
+      std::string st = read_fpga_state(&path);
+      if (info.needs_accel && st != "operating" && !opt.force) {
+        r.observed = "PL not known to be configured (fpga_manager state '" + st + "' in " + path +
+                     "); refusing to touch PL addresses (--force to override)";
         r.details.set("fpga_manager_state", st);
         printf("%s\n", r.json_line().c_str());
         fprintf(stderr, "[%s] %s\n", info.name, r.observed.c_str());
         return 3;
       }
-      p = open_devmem_platform();
+      p = open_devmem_platform(opt.l2_sync);
     } else {
-      p = open_sim_platform(opt.backend == "sim-ideal" ? SIM_IDEAL : SIM_RTL);
+      SimKnobs knobs;
+      knobs.fault_drop_mm2s_every = opt.sim_drop_mm2s_every;
+      knobs.fault_zero_s2mm = opt.sim_zero_s2mm;
+      p = open_sim_platform(opt.backend == "sim-ideal" ? SIM_IDEAL : SIM_RTL, knobs);
     }
   } catch (const std::exception& e) {
     r.observed = std::string("cannot open platform: ") + e.what();

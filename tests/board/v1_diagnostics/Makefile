@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # V1 hardware diagnostics for the deployed V9 bitstream.
 #
 #   make cross     cross-build on the host with the Vitis 2022.1 toolchain
@@ -9,8 +11,14 @@
 # goes to build/<cross|native>/bin/<diagnostic>.
 
 SHELL := /bin/sh
+# No built-in rules: they would try to "remake" the included .d files through
+# %: %.o and the main_%.o pattern below.
+MAKEFLAGS += --no-builtin-rules
+.SUFFIXES:
 
-VITIS ?= /home/rocco/Programmi/Xilinx/Vitis/2022.1
+# Vitis 2022.1: XILINX_VITIS (exported by its settings64.sh) or the default path.
+XILINX_VITIS ?= /tools/Xilinx/Vitis/2022.1
+VITIS ?= $(XILINX_VITIS)
 VITIS_CROSS ?= $(VITIS)/gnu/aarch32/lin/gcc-arm-linux-gnueabi/bin/arm-linux-gnueabihf-
 CROSS_COMPILE ?=
 
@@ -18,7 +26,12 @@ CXX := $(CROSS_COMPILE)g++
 VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 CXXFLAGS ?= -O2 -g
 WARNFLAGS := -Wall -Wextra
-override CXXFLAGS += -std=c++11 $(WARNFLAGS) -DV1DIAG_VERSION='"$(VERSION)"'
+# The Vitis wrapper (and possibly the board compiler) defaults to armv5t:
+# target the Zynq-7000 Cortex-A9 explicitly on ARM.
+ifneq ($(findstring arm,$(shell $(CXX) -dumpmachine 2>/dev/null)),)
+ARCHFLAGS ?= -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -Wno-psabi
+endif
+override CXXFLAGS += -std=c++11 $(WARNFLAGS) $(ARCHFLAGS) -DV1DIAG_VERSION='"$(VERSION)"'
 LDFLAGS ?=
 
 ifeq ($(strip $(CROSS_COMPILE)),)
@@ -46,6 +59,19 @@ LIB_OBJ := $(patsubst src/%.cpp,$(BUILD)/obj/%.o,$(COMMON_SRC) $(DIAG_SRC))
 BINS := $(addprefix $(BUILD)/bin/,$(DIAGS))
 
 .PHONY: all cross native test clean help check-sources
+# Objects are built through pattern rules only: keep them (no intermediate deletion).
+.SECONDARY:
+
+# Rebuild everything when the compiler or the flags change (make does not
+# track flags): the objects depend on a stamp holding the compile line.
+FLAGS_STAMP := $(BUILD)/flags.txt
+ifeq ($(filter cross native clean test help,$(MAKECMDGOALS)),)
+FLAGS_LINE := $(CXX) $(CXXFLAGS)
+ifneq ($(FLAGS_LINE),$(file <$(FLAGS_STAMP)))
+$(shell mkdir -p $(BUILD))
+$(file >$(FLAGS_STAMP),$(FLAGS_LINE))
+endif
+endif
 
 all: $(BINS)
 	@echo "built $(words $(BINS)) diagnostics in $(BUILD)/bin ($(CXX))"
@@ -57,11 +83,11 @@ cross:
 native:
 	$(MAKE) CROSS_COMPILE= all
 
-$(BUILD)/obj/%.o: src/%.cpp
+$(BUILD)/obj/%.o: src/%.cpp $(FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/obj/main_%.o: src/diag/main.cpp
+$(BUILD)/obj/main_%.o: src/diag/main.cpp $(FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -DDIAG_INFO=$(info_$*) -c $< -o $@
 
@@ -93,6 +119,8 @@ clean:
 	rm -rf build
 
 help:
-	@sed -n '2,10p' Makefile
+	@sed -n '4,12p' Makefile
+
+%.d: ;
 
 -include $(shell find build -name '*.d' 2>/dev/null)

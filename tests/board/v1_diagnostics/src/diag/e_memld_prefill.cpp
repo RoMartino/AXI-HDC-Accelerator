@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // e. Two HVMEMLD in a row without a GPIO reset (HDC_Scratchpad_Memory_Interface
 // .vhd ~l.277-308).
 //
@@ -42,9 +44,9 @@ int row_index(const Words& rows, unsigned nrows, const Words& v, size_t off) {
 Outcome run_variant(Accel& acc, LoadOrder second_order, const Words& A, const Words& B, Json& out) {
   Words sentA = fill_pattern(4 * ROW_WORDS, 0x5A000000u), sentB = fill_pattern(2 * ROW_WORDS, 0x5B000000u);
   Words sentD = fill_pattern(2 * ROW_WORDS, 0x5D000000u);
-  acc.safe_load(A_ADDR, sentA);
-  acc.safe_load(B_ADDR, sentB);
-  acc.safe_load(PROBE_ADDR, sentD);
+  acc.verified_load(A_ADDR, sentA);
+  acc.verified_load(B_ADDR, sentB);
+  acc.verified_load(PROBE_ADDR, sentD);
 
   acc.reset_pulse();
   acc.load(A_ADDR, A, LOAD_DRIVER_ORDER);
@@ -95,6 +97,18 @@ Outcome run_variant(Accel& acc, LoadOrder second_order, const Words& A, const Wo
   return o;
 }
 
+bool fully_correct(const Outcome& o) {
+  return o.second_ok && !o.beat0_in_prev_spm && o.a_row3_untouched && o.leftover_rows == 0;
+}
+
+// The exact outcome predicted from the RTL for each variant (README, e).
+bool predicted_e1(const Outcome& o) {
+  return o.second_untouched && o.beat0_in_prev_spm && o.a_row3_untouched && o.leftover_rows == 1;
+}
+bool predicted_e2(const Outcome& o) {
+  return o.second_untouched && !o.beat0_in_prev_spm && o.a_row3_untouched && o.leftover_rows == 2;
+}
+
 std::string describe(const Outcome& o) {
   std::ostringstream os;
   if (o.second_ok && !o.beat0_in_prev_spm && o.leftover_rows == 0) return "second load correct";
@@ -118,18 +132,24 @@ void body(Ctx& ctx, Result& r) {
   r.details.set("rtl_prediction_e1", "SPM_B untouched, B[0] in SPM_A row 2, B[1] left in FIFO");
   r.details.set("rtl_prediction_e2", "SPM_B untouched, SPM_A row 2 untouched, B[0..1] left in FIFO");
 
+  bool p1 = predicted_e1(o1), p2 = predicted_e2(o2), c1 = fully_correct(o1), c2 = fully_correct(o2);
+  r.details.set("e1_matches_rtl_prediction", p1);
+  r.details.set("e2_matches_rtl_prediction", p2);
   r.observed = "e1 (pre-filled FIFO): " + describe(o1) + "; e2 (FIFO empty at start): " + describe(o2);
   r.note(r.observed);
   if (!o1.load1_ok || !o2.load1_ok) {
     r.verdict = VERDICT_INCONCLUSIVE;
     r.note("the first load (right after a reset) is already wrong: check h_baseline");
-  } else if (!o1.second_ok || !o2.second_ok || o1.beat0_in_prev_spm || o2.beat0_in_prev_spm ||
-             o1.leftover_rows != 0 || o2.leftover_rows != 0) {
+  } else if (c1 && c2) {
+    r.verdict = VERDICT_NOT_REPRODUCED;
+  } else if ((p1 || p2) && (p1 || c1) && (p2 || c2)) {
+    // every variant is either the predicted failure or fully correct
     r.verdict = VERDICT_CONFIRMED;
-    if (!o2.second_ok)
+    if (p2)
       r.note("e2 fails too: the root cause is the counter left at its final value after TLAST, not only the pre-filled FIFO");
   } else {
-    r.verdict = VERDICT_NOT_REPRODUCED;
+    r.verdict = VERDICT_INCONCLUSIVE;
+    r.note("wrong data, but not the pattern predicted from the RTL: another fault (see details, h_baseline)");
   }
 }
 

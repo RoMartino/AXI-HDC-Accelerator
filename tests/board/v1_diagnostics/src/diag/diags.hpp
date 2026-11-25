@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Registry of the V1 diagnostics. Each one is also built as its own binary
 // (src/diag/main.cpp with -DDIAG_INFO=<function>).
 #ifndef V1DIAG_DIAGS_HPP

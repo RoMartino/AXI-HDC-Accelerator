@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Runs every diagnostic against the behavioural model and checks that the
 // verdicts and key details are those predicted from the RTL (SIM_RTL) and
 // that a defect-free system is not flagged (SIM_IDEAL).
@@ -139,6 +141,30 @@ int main() {
   slow.s2mm_period = 40;
   Result fslow = run(diag_f_memstr_backpressure(), SIM_IDEAL, slow);
   CHECK_EQ(fslow.verdict, std::string(VERDICT_NOT_REPRODUCED));
+
+  // Fault injection: a broken data path must never yield a confirmed
+  // accelerator bug from a diagnostic whose own inputs/controls are affected.
+  // h must flag the broken baseline; a_clock (SLCR only) is unaffected. c may
+  // legitimately confirm when its own (verified) inputs survived the fault: the
+  // run_all.sh baseline gate downgrades it (run_all_selftest checks that).
+  {
+    SimKnobs drop, zero;
+    drop.fault_drop_mm2s_every = 7;
+    zero.fault_zero_s2mm = true;
+    const SimKnobs* faults[] = {&drop, &zero};
+    const char* names[] = {"drop every 7th MM2S beat", "S2MM writes zeros"};
+    for (int f = 0; f < 2; ++f) {
+      fprintf(stderr, "test_sim: fault injection: %s\n", names[f]);
+      for (int i = 1; i < 8; ++i) {
+        Result r = run(*all[i], SIM_RTL, *faults[f]);
+        if (r.test == "h_baseline") {
+          CHECK(r.verdict != std::string(VERDICT_NOT_REPRODUCED));
+        } else if (r.test != "c_sim_rd_eq_rs1") {
+          CHECK(r.verdict != std::string(VERDICT_CONFIRMED));
+        }
+      }
+    }
+  }
 
   // DMA helper guards (review findings): a second start on a pending channel
   // and a wrapping buffer address are refused; a reset frees the channel.

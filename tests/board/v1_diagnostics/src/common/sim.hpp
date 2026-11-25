@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Behavioural model of the V9 design, for host-side testing of the diagnostics.
 //
 // SIM_RTL models the behaviours read in the RTL (hdl/), cycle by cycle where it
@@ -23,7 +25,14 @@ struct SimKnobs {
   unsigned s2mm_period;       // cycles between beats accepted by S2MM
   unsigned mm2s_period;       // cycles between beats produced by MM2S
   unsigned fifo_beats;        // depth of each AXI-Stream FIFO
-  SimKnobs() : axi_write_cycles(20), axi_read_cycles(25), s2mm_period(8), mm2s_period(2), fifo_beats(1024) {}
+  // Fault injection (tests that a broken data path is never reported as a
+  // confirmed accelerator bug): drop every Nth non-TLAST MM2S beat, or make
+  // S2MM write zeros instead of the data.
+  unsigned fault_drop_mm2s_every;
+  bool fault_zero_s2mm;
+  SimKnobs()
+      : axi_write_cycles(20), axi_read_cycles(25), s2mm_period(8), mm2s_period(2), fifo_beats(1024),
+        fault_drop_mm2s_every(0), fault_zero_s2mm(false) {}
 };
 
 Platform* open_sim_platform(SimMode mode);

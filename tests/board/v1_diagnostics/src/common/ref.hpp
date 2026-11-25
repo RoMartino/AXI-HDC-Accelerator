@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 // Host-side reference computations used to judge the hardware results.
 // Pure functions, no hardware access: unit-tested on the host (src/tests).
 #ifndef V1DIAG_REF_HPP

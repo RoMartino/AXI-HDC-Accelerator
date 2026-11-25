@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Rocco Martino
 #include "accel.hpp"
 
 #include <sstream>
@@ -166,6 +168,19 @@ void Accel::safe_load(uint32_t spm_addr, const Words& words) {
   reset_pulse();
   load(spm_addr, words, LOAD_INSTR_FIRST);
   reset_pulse();
+}
+
+void Accel::verified_load(uint32_t spm_addr, const Words& words) {
+  safe_load(spm_addr, words);
+  Words back = safe_store(spm_addr, static_cast<uint32_t>(words.size() * 4));
+  if (back != words) {
+    size_t i = 0;
+    while (i < words.size() && back[i] == words[i]) ++i;
+    std::ostringstream os;
+    os << "input load verification failed at " << hex32(spm_addr) << " (first wrong word " << i
+       << "): the load/store path is not delivering correct data, see h_baseline";
+    throw HwError(os.str());
+  }
 }
 
 Words Accel::safe_store(uint32_t spm_addr, uint32_t nbytes) {
