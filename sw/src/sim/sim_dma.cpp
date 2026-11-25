@@ -117,7 +117,7 @@ void SimDma::start(DmaChannel ch, std::uint32_t bytes) {
       return;
     }
     std::vector<std::uint32_t> words(bytes / 4);
-    m.read_words(c.addr - m.phys_addr(), words);
+    m.read_words(static_cast<std::size_t>(c.addr - m.phys_addr()), words);  // range checked above
     stream_.push(words, true);
   }
 }
@@ -156,7 +156,8 @@ std::uint32_t SimDma::read_sr(DmaChannel ch) {
       fail(c, kSrDecErr);
       return c.sr;
     }
-    m.write_words(c.addr - m.phys_addr(), c.received);
+    m.write_words(static_cast<std::size_t>(c.addr - m.phys_addr()),
+                  c.received);  // range checked above
     c.length_readback =
         c.faults.s2mm_bytes ? *c.faults.s2mm_bytes : static_cast<std::uint32_t>(bytes);
   }
