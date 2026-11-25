@@ -39,7 +39,7 @@ proc hdc_config {argv} {
   source $profile_file
   set cfg [dict merge $hdc_profile $args]
   foreach key {RTL SIMD CB AW SPM_NUM PERF DMA_LEN_WIDTH ACCEL_IRQ FIFO_DEPTH
-               DMA_BURST FCLK0_MHZ IP_VLNV OUT IP_REPO THREADS} {
+               DMA_BURST FCLK0_MHZ IP_VLNV OUT IP_REPO THREADS IMPL_STRATEGY STREAM_RESET} {
     if {![dict exists $cfg $key]} { error "configuration key $key is not set" }
   }
   return $cfg

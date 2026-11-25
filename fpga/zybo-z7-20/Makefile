@@ -30,9 +30,12 @@ AW      ?= 16
 PROFILE ?= $(if $(filter hdl,$(RTL)),v9,v2)
 CONFIG  ?= $(RTL)-simd$(SIMD)-cb$(CB)-aw$(AW)
 THREADS ?= 4
+# Vivado implementation strategy of impl_1 ("default": Vivado Implementation
+# Defaults); post-route phys_opt_design is always enabled.
+IMPL_STRATEGY ?= default
 
 # Profile keys (configs/$(PROFILE).tcl) that may be overridden: KEY=VALUE.
-OVERRIDABLE := SPM_NUM PERF DMA_LEN_WIDTH ACCEL_IRQ FIFO_DEPTH DMA_BURST FCLK0_MHZ IP_VLNV
+OVERRIDABLE := SPM_NUM PERF DMA_LEN_WIDTH ACCEL_IRQ FIFO_DEPTH DMA_BURST FCLK0_MHZ IP_VLNV STREAM_RESET
 
 OUT     := $(BUILD)/fpga/$(CONFIG)
 IP_REPO := $(BUILD)/ip/$(RTL)
@@ -46,7 +49,7 @@ V9_XSA     ?= $(REPO)/petalinux/hw/ZYNQ_HDC_HW_ACCL_V9.xsa
 V9_BOOTBIN ?= $(REPO)/petalinux/boot/BOOT.BIN
 
 TCLARGS := PROFILE=$(PROFILE) RTL=$(RTL) SIMD=$(SIMD) CB=$(CB) AW=$(AW) \
-           OUT=$(OUT) IP_REPO=$(IP_REPO) THREADS=$(THREADS) \
+           OUT=$(OUT) IP_REPO=$(IP_REPO) THREADS=$(THREADS) IMPL_STRATEGY=$(IMPL_STRATEGY) \
            $(foreach k,$(OVERRIDABLE),$(if $($(k)),$(k)=$($(k))))
 
 RTL_SOURCES := $(shell find $(REPO)/$(RTL) -name '*.vhd' 2>/dev/null)
@@ -95,7 +98,7 @@ $(OUT)/.project.done: $(IP_REPO)/component.xml $(OUT)/config.args $(FLOW_FILES)
 	@touch $@
 
 synth: $(OUT)/.synth.done
-$(OUT)/.synth.done: $(OUT)/.project.done $(BOARD_DIR)/tcl/run.tcl
+$(OUT)/.synth.done: $(OUT)/.project.done
 	$(call vivado,$(OUT),$(LOGS)/synth.log,$(BOARD_DIR)/tcl/run.tcl,STEP=synth $(TCLARGS))
 	@touch $@
 

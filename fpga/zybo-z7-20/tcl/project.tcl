@@ -10,6 +10,7 @@ source [file join [file dirname [info script]] common.tcl]
 set cfg [hdc_config $argv]
 set out [file normalize [dict get $cfg OUT]]
 file mkdir $out
+set_param general.maxThreads [dict get $cfg THREADS]
 
 hdc_time_step $out project {
   set proj_dir [file join $out vivado]
@@ -38,6 +39,12 @@ hdc_time_step $out project {
   puts $fh "set_param general.maxThreads [dict get $cfg THREADS]"
   close $fh
   add_files -fileset utils_1 -norecurse $hook
+  # Implementation: default strategy unless IMPL_STRATEGY names another one,
+  # plus post-route physical optimisation, which closes the few tens of ps the
+  # legacy RTL misses at 90.909 MHz with the default placement.
+  set strategy [dict get $cfg IMPL_STRATEGY]
+  if {$strategy ne "default"} { set_property strategy $strategy [get_runs impl_1] }
+  set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
   set_property STEPS.SYNTH_DESIGN.TCL.PRE $hook [get_runs synth_1]
   set_property STEPS.OPT_DESIGN.TCL.PRE $hook [get_runs impl_1]
   set_property STEPS.WRITE_BITSTREAM.TCL.PRE $hook [get_runs impl_1]

@@ -5,7 +5,7 @@
 #
 # Usage: vivado -mode batch -source tcl/run.tcl -tclargs STEP=<step> PROFILE=... KEY=VALUE...
 #   STEP=synth      synthesis (synth_1, global mode, one job)
-#   STEP=impl       implementation up to route_design (impl_1)
+#   STEP=impl       implementation up to route_design / post-route phys_opt (impl_1)
 #   STEP=bitstream  write_bitstream; copies OUT/hdc_zybo.bit
 #   STEP=xsa        OUT/hdc_zybo.xsa (fixed platform, bitstream included)
 #   STEP=reports    OUT/reports/: utilization, timing, power, DRC, summary.tsv
@@ -20,6 +20,7 @@ set cfg [hdc_config $argv2]
 set out [file normalize [dict get $cfg OUT]]
 set xpr [file join $out vivado $hdc_project.xpr]
 if {![file exists $xpr]} { error "project $xpr not found: run 'make project' first" }
+set_param general.maxThreads [dict get $cfg THREADS]
 
 proc run_and_check {run to_step expected} {
   set r [get_runs $run]
@@ -52,18 +53,26 @@ proc write_summary {out} {
     }
     dict set vals $key $v
   }
-  set ts [report_timing_summary -no_detailed_paths -return_string]
-  if {![regexp {WNS\(ns\)\s+TNS\(ns\).*?\n\s*-+.*?\n\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)} \
-          $ts -> wns tns tns_fail tns_tot whs ths ths_fail]} {
-    error "cannot parse the design timing summary"
+  # Design Timing Summary: header line, dashes, then the values.
+  set lines [split [report_timing_summary -no_detailed_paths -return_string] \n]
+  set row -1
+  for {set i 0} {$i < [llength $lines]} {incr i} {
+    if {[regexp {^\s*WNS\(ns\)\s+TNS\(ns\)} [lindex $lines $i]]} { set row [expr {$i + 2}]; break }
   }
+  set fields [regexp -all -inline {\S+} [lindex $lines $row]]
+  if {$row < 0 || [llength $fields] < 8} { error "cannot parse the design timing summary" }
+  lassign $fields wns tns tns_fail tns_tot whs ths ths_fail
   foreach k {wns tns tns_fail whs ths ths_fail} { dict set vals [string toupper $k] [set $k] }
+  # Cross-check with the worst setup and hold paths.
+  dict set vals WNS_PATH [get_property SLACK [get_timing_paths -delay_type max -max_paths 1]]
+  dict set vals WHS_PATH [get_property SLACK [get_timing_paths -delay_type min -max_paths 1]]
   report_drc -quiet -file [file join $out reports drc.rpt]
   foreach sev {Error {Critical Warning} Warning Advisory} {
     set n [llength [get_drc_violations -quiet -filter "SEVERITY == \"$sev\""]]
     dict set vals "DRC_[string map {{ } _} [string toupper $sev]]" $n
   }
-  set clk [get_clocks -quiet -of_objects [get_pins -hier -filter {NAME =~ */PS7_i/FCLKCLK[0]}]]
+  # clk_fpga_0: FCLK_CLK0, created by the processing_system7 constraints.
+  set clk [get_clocks -quiet clk_fpga_0]
   if {$clk ne ""} { dict set vals FCLK0_PERIOD_NS [get_property PERIOD $clk] }
   set fh [open [file join $out reports summary.tsv] w]
   dict for {k v} $vals { puts $fh "$k\t$v" }
@@ -100,9 +109,15 @@ switch -- $step {
     copy_run_log $out synth_1 synth_1.log
   }
   impl {
+    # Up to the last step before write_bitstream ("-to_step" takes the
+    # displayed step name in 2022.1).
+    set last route_design
+    if {[get_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED [get_runs impl_1]]} {
+      set last "phys_opt_design (Post-Route)"
+    }
     hdc_time_step $out impl {
       reset_run impl_1
-      run_and_check impl_1 route_design "route_design Complete"
+      run_and_check impl_1 $last "Complete"
     }
     copy_run_log $out impl_1 impl_1.log
   }
@@ -117,6 +132,8 @@ switch -- $step {
   }
   xsa {
     hdc_time_step $out xsa {
+      # With the implemented design open, sysdef.xml records the used resources.
+      open_run impl_1
       write_hw_platform -fixed -include_bit -force -file [file join $out $hdc_project.xsa]
     }
     puts "HDC-FLOW: wrote [file join $out $hdc_project.xsa]"

@@ -17,6 +17,9 @@
 #   IRQ_F2P[0] = mm2s_introut, IRQ_F2P[1] = s2mm_introut, IRQ_F2P[2] = optional
 #     accelerator interrupt (ACCEL_IRQ, not present in V9)
 #   axi_gpio_0 gpio_io_o[0] -> accelerator rst_ni and external port rst_status_0
+#     (STREAM_RESET=system, V9); with STREAM_RESET=gpio (v2) it resets the whole
+#     stream path: both FIFOs and the accelerator, through stream_rst_and
+#     (gpio_io_o[0] AND peripheral_aresetn)
 #   Single clock FCLK_CLK0 (90.909 MHz), single reset rst_ps7_0_50M.
 #
 # Entry point: hdc_create_bd <design name> <configuration dict>
@@ -32,7 +35,7 @@ proc hdc_bd_pin {path} {
 
 proc hdc_create_bd {name cfg} {
   foreach key {SIMD CB AW SPM_NUM PERF DMA_LEN_WIDTH ACCEL_IRQ FIFO_DEPTH DMA_BURST
-               FCLK0_MHZ IP_VLNV} {
+               FCLK0_MHZ IP_VLNV STREAM_RESET} {
     set $key [dict get $cfg $key]
   }
   if {$SIMD < 1 || $SIMD > 32 || ($SIMD & ($SIMD - 1)) != 0} {
@@ -40,6 +43,9 @@ proc hdc_create_bd {name cfg} {
   }
   if {$DMA_LEN_WIDTH < 8 || $DMA_LEN_WIDTH > 26} {
     error "DMA_LEN_WIDTH must be in 8..26 (got $DMA_LEN_WIDTH)"
+  }
+  if {$STREAM_RESET ni {system gpio}} {
+    error "STREAM_RESET must be system or gpio (got $STREAM_RESET)"
   }
   # The stream is SIMD 32-bit words wide; the DMA needs at least 32 bits.
   set stream_bits  [expr {$SIMD * 32}]
@@ -193,17 +199,42 @@ proc hdc_create_bd {name cfg} {
     $periph/M01_ARESETN $periph/M02_ARESETN \
     $memic/ARESETN $memic/S00_ARESETN $memic/S01_ARESETN \
     $memic/M00_ARESETN $memic/M01_ARESETN $memic/M02_ARESETN $memic/M03_ARESETN \
-    $gpio/s_axi_aresetn $dma/axi_resetn \
-    AXI_STREAM_PS_TO_PL/s_axis_aresetn AXI_STREAM_PL_TO_PS/s_axis_aresetn \
-    $hdc/s00_axi_aresetn]
+    $gpio/s_axi_aresetn $dma/axi_resetn]
+  set stream_pins [list AXI_STREAM_PS_TO_PL/s_axis_aresetn AXI_STREAM_PL_TO_PS/s_axis_aresetn]
+  # Core reset of the accelerator: rst_ni (legacy IP) or, for an IP with a
+  # single reset, s00_axi_aresetn.
+  set has_rst_ni [expr {[get_bd_pins -quiet $hdc/rst_ni] ne ""}]
+  set gpio_targets [list rst_status_0]
+  if {$STREAM_RESET eq "system"} {
+    # V9: the FIFOs follow the system reset only; GPIO bit 0 is the
+    # accelerator's software reset (also exported on rst_status_0).
+    lappend rst_pins {*}$stream_pins $hdc/s00_axi_aresetn
+    if {$has_rst_ni} { lappend gpio_targets $hdc/rst_ni }
+  } else {
+    # v2: GPIO bit 0 low (or the system reset) resets both FIFOs and the
+    # accelerator, so that software can drain stale stream data after an
+    # aborted transfer.
+    set sand [create_bd_cell -type ip -vlnv xilinx.com:ip:util_vector_logic:2.0 stream_rst_and]
+    set_property -dict [list CONFIG.C_OPERATION {and} CONFIG.C_SIZE {1}] $sand
+    lappend rst_pins $sand/Op1
+    lappend gpio_targets $sand/Op2
+    set stream_targets $stream_pins
+    if {$has_rst_ni} {
+      lappend rst_pins $hdc/s00_axi_aresetn
+      lappend stream_targets $hdc/rst_ni
+    } else {
+      lappend stream_targets $hdc/s00_axi_aresetn
+    }
+    set objs {}
+    foreach p $stream_targets { lappend objs [hdc_bd_pin $p] }
+    connect_bd_net [hdc_bd_pin $sand/Res] {*}$objs
+  }
   set rst_objs {}
   foreach p $rst_pins { lappend rst_objs [hdc_bd_pin $p] }
   connect_bd_net [hdc_bd_pin $rst/peripheral_aresetn] {*}$rst_objs
-
-  # V9: GPIO bit 0 is the accelerator's software reset, also exported.
-  set gpio_targets [list [get_bd_ports rst_status_0]]
-  if {[get_bd_pins -quiet $hdc/rst_ni] ne ""} { lappend gpio_targets [hdc_bd_pin $hdc/rst_ni] }
-  connect_bd_net [hdc_bd_pin $gpio/gpio_io_o] {*}$gpio_targets
+  set objs [list [get_bd_ports rst_status_0]]
+  foreach p [lrange $gpio_targets 1 end] { lappend objs [hdc_bd_pin $p] }
+  connect_bd_net [hdc_bd_pin $gpio/gpio_io_o] {*}$objs
 
   # ---- Interrupts -----------------------------------------------------------
   connect_bd_net [hdc_bd_pin $dma/mm2s_introut] [hdc_bd_pin $irq/In0]

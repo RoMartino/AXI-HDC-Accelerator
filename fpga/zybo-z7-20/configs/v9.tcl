@@ -16,6 +16,10 @@
 #   DMA_BURST      AXI DMA MM2S/S2MM maximum burst length (beats)
 #   FCLK0_MHZ      "v9" (keep the V9 PS7 clock request) or a frequency in MHz
 #   IP_VLNV        VLNV of the packaged accelerator IP
+#   STREAM_RESET   system: the stream FIFOs follow the system reset only and
+#                  GPIO bit 0 resets the accelerator core (V9);
+#                  gpio: GPIO bit 0, ANDed with the system reset, resets both
+#                  FIFOs and the accelerator (v2)
 set hdc_profile [dict create \
   RTL           hdl \
   SIMD          16 \
@@ -28,5 +32,6 @@ set hdc_profile [dict create \
   FIFO_DEPTH    1024 \
   DMA_BURST     32 \
   FCLK0_MHZ     v9 \
+  STREAM_RESET  system \
   IP_VLNV       user.org:user:HDC_HW_Accelerator_v1_0_wrapper:1.0 \
 ]
