@@ -28,9 +28,11 @@ add_executable(hdc_unit_tests
   unit/test_encoder.cpp
   unit/test_model_file.cpp
   unit/test_dataset.cpp
+  unit/test_classifier.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
   golden/golden_encoder.cpp
+  golden/golden_classifier.cpp
 )
 target_link_libraries(hdc_unit_tests PRIVATE hdc_testsupport hdc_sim)
 hdc_target_flags(hdc_unit_tests)
@@ -66,6 +68,7 @@ hdc_add_suite(spm_layout)
 hdc_add_suite(encoder)
 hdc_add_suite(model_file)
 hdc_add_suite(dataset)
+hdc_add_suite(classifier)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()

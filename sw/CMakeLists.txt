@@ -34,6 +34,7 @@ include(cmake/HdcSanitizers.cmake)
 
 # --- library ------------------------------------------------------------------------------------
 add_library(hdc
+  src/classifier.cpp
   src/crc32.cpp
   src/dataset.cpp
   src/encoder.cpp
@@ -42,6 +43,7 @@ add_library(hdc
   src/model_file.cpp
   src/hypervector.cpp
   src/ops.cpp
+  src/ref_backend.cpp
   src/rng.cpp
   src/spm_layout.cpp
   src/version.cpp
