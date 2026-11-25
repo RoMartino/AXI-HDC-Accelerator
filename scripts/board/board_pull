@@ -1,0 +1,47 @@
+#!/bin/bash
+# Copies board files to the host with scp.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+. "$(dirname "$(readlink -f "$0")")/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: board_pull [options] REMOTE... LOCAL_DIR
+
+Copies REMOTE files/directories from the board into LOCAL_DIR (created if
+missing). Relative REMOTE paths are taken under BOARD_REMOTE_DIR.
+
+options:
+  -r             recursive (directories)
+  --host HOST    override BOARD_HOST
+  -n, --dry-run  print the commands instead of running them
+  -h, --help     this help
+EOF
+}
+
+board_load_config
+recursive=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -r) recursive=(-r); shift ;;
+    --host) BOARD_HOST="${2:?}"; shift 2 ;;
+    -n|--dry-run) BOARD_DRY_RUN=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "board_pull: unknown option '$1'" >&2; usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 2 ] || { usage >&2; exit 2; }
+board_require_host
+dest="${!#}"
+remotes=()
+for r in "${@:1:$#-1}"; do
+  remotes+=("$BOARD_USER@$BOARD_HOST:$(board_remote_path "$r")")
+done
+
+board_ssh_opts
+board_scp_legacy
+board_exec mkdir -p "$dest"
+board_exec scp "${BOARD_SCP_LEGACY[@]}" "${BOARD_SSH_OPTS[@]}" -P "$BOARD_SSH_PORT" -p "${recursive[@]}" \
+  "${remotes[@]}" "$dest/"

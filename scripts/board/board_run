@@ -1,0 +1,69 @@
+#!/bin/bash
+# Runs a command on the board over ssh and propagates its exit status.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+. "$(dirname "$(readlink -f "$0")")/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: board_run [options] [--] COMMAND [ARG...]
+
+Runs COMMAND on the board (ssh, dropbear) and exits with its exit status
+(255 = ssh itself failed). Each ARG is quoted for the remote shell, so
+  board_run ls -l "/home/petalinux/my dir"
+does what it says. Use --raw for pipes and redirections:
+  board_run --raw 'dmesg | tail -n 20'
+
+options:
+  --sudo         run through `sudo -n` (no password prompt: needs the NOPASSWD
+                 rule described in docs/board-lab.md; fails fast otherwise)
+  --raw          pass COMMAND as one string to the remote shell
+  -t, --tty      allocate a terminal (interactive programs)
+  --host HOST    override BOARD_HOST
+  --user USER    override BOARD_USER
+  -n, --dry-run  print the ssh command instead of running it
+  -h, --help     this help
+
+Configuration: scripts/board/board.env (+ board.env.local, environment).
+EOF
+}
+
+board_load_config
+sudo=0 raw=0 tty=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sudo) sudo=1; shift ;;
+    --raw) raw=1; shift ;;
+    -t|--tty) tty=1; shift ;;
+    --host) BOARD_HOST="${2:?}"; shift 2 ;;
+    --user) BOARD_USER="${2:?}"; shift 2 ;;
+    -n|--dry-run) BOARD_DRY_RUN=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "board_run: unknown option '$1'" >&2; usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -gt 0 ] || { usage >&2; exit 2; }
+board_require_host
+
+if [ "$raw" -eq 1 ]; then
+  remote="$*"
+  [ "$sudo" -eq 1 ] && remote="sudo -n sh -c $(board_q "$remote")"
+else
+  remote="$(board_join_q "$@")"
+  [ "$sudo" -eq 1 ] && remote="sudo -n -- $remote"
+fi
+
+board_ssh_opts
+cmd=(ssh "${BOARD_SSH_OPTS[@]}" -p "$BOARD_SSH_PORT")
+[ "$tty" -eq 1 ] && cmd+=(-t)
+cmd+=("$BOARD_USER@$BOARD_HOST" -- "$remote")
+rc=0
+board_exec "${cmd[@]}" || rc=$?
+if [ "$rc" -eq 255 ]; then
+  board_warn "ssh to $BOARD_USER@$BOARD_HOST:$BOARD_SSH_PORT failed (board up? key installed? see board_ssh_setup)"
+elif [ "$rc" -eq 1 ] && [ "$sudo" -eq 1 ]; then
+  board_warn "command failed under sudo -n (if it said 'a password is required', add the NOPASSWD rule: docs/board-lab.md)"
+fi
+exit "$rc"

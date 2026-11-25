@@ -1,0 +1,49 @@
+#!/bin/bash
+# Copies host files to the board with scp (the rootfs has no rsync/sftp-server).
+set -euo pipefail
+# shellcheck source=lib/common.sh
+. "$(dirname "$(readlink -f "$0")")/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: board_push [options] LOCAL... REMOTE_DIR
+
+Copies LOCAL files/directories into REMOTE_DIR on the board (created if
+missing). A relative REMOTE_DIR is taken under BOARD_REMOTE_DIR
+(default /home/petalinux/lab).
+
+options:
+  -r             recursive (directories)
+  --host HOST    override BOARD_HOST
+  -n, --dry-run  print the commands instead of running them
+  -h, --help     this help
+EOF
+}
+
+board_load_config
+recursive=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -r) recursive=(-r); shift ;;
+    --host) BOARD_HOST="${2:?}"; shift 2 ;;
+    -n|--dry-run) BOARD_DRY_RUN=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "board_push: unknown option '$1'" >&2; usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 2 ] || { usage >&2; exit 2; }
+board_require_host
+dest="$(board_remote_path "${!#}")"
+srcs=("${@:1:$#-1}")
+for s in "${srcs[@]}"; do
+  [ -e "$s" ] || board_die "no such local file: $s"
+  if [ -d "$s" ] && [ ${#recursive[@]} -eq 0 ]; then board_die "$s is a directory: use -r"; fi
+done
+
+board_ssh_opts
+board_scp_legacy
+board_exec ssh "${BOARD_SSH_OPTS[@]}" -p "$BOARD_SSH_PORT" "$BOARD_USER@$BOARD_HOST" -- "mkdir -p $(board_q "$dest")"
+board_exec scp "${BOARD_SCP_LEGACY[@]}" "${BOARD_SSH_OPTS[@]}" -P "$BOARD_SSH_PORT" -p "${recursive[@]}" \
+  "${srcs[@]}" "$BOARD_USER@$BOARD_HOST:$dest/"
