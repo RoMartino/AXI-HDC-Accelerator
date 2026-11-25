@@ -14,48 +14,49 @@ from hdcref.encoder import Quantizer, encode, make_base_vectors, make_level_vect
 from hdcref.rng import Xoshiro128ss
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# The only place that knows where the Iris CSV files are. It points to the legacy v1 copy until
-# datasets/iris/ is on this branch (orchestrator ruling for P1.4 / P7); then set it to
-# REPO_ROOT / "datasets" / "iris". Both file layouts are understood by iris_files/load_csv.
-IRIS_DIR = REPO_ROOT / "lib" / "example" / "Classification" / "Dataset" / "iris"
-
-
-def iris_files(directory):
-    """Return (train, test) paths: datasets/iris (P7) or the legacy v1 names."""
-    for train_name, test_name in (("train.csv", "test.csv"),
-                                  ("train_preprocessed.csv", "test_preprocessed.csv")):
-        if (directory / train_name).is_file() and (directory / test_name).is_file():
-            return directory / train_name, directory / test_name
-    raise FileNotFoundError(f"no Iris train/test CSV in {directory}")
+# The only place that knows where the Iris CSV files are (datasets package, P7).
+IRIS_DIR = REPO_ROOT / "datasets" / "iris"
 
 
 def load_csv(path):
-    """Read a preprocessed CSV in either layout, return (features, labels).
+    """Read a datasets/ CSV and return (features, labels, n_classes).
 
-    * datasets/ (P7): ``#`` comment lines, no header, label first;
-    * legacy v1: one header line ending with ``class``, label last.
+    Format (datasets/README.md): a first line ``# features=<n> classes=<k>``, then one sample per
+    line, ``label,f0,...,f<n-1>`` with 0-based labels and features already scaled to [0, 1].
+    The header is checked against every row.
     """
     with open(path, newline="") as handle:
-        rows = [row for row in csv.reader(handle) if row and not row[0].startswith("#")]
-    if rows[0][-1] == "class":
-        body = rows[1:]
-        x = np.array([[float(v) for v in row[:-1]] for row in body], dtype=np.float64)
-        y = np.array([int(row[-1]) for row in body], dtype=np.int64)
-    else:
-        x = np.array([[float(v) for v in row[1:]] for row in rows], dtype=np.float64)
-        y = np.array([int(row[0]) for row in rows], dtype=np.int64)
-    return x, y
+        lines = handle.read().splitlines()
+    header = dict(item.split("=", 1) for item in lines[0].lstrip("# ").split())
+    n_features, n_classes = int(header["features"]), int(header["classes"])
+    rows = list(csv.reader(line for line in lines[1:] if line and not line.startswith("#")))
+    for number, row in enumerate(rows, start=2):
+        if len(row) != n_features + 1:
+            raise ValueError(f"{path}, line {number}: {len(row) - 1} features, "
+                             f"header says {n_features}")
+    x = np.array([[float(v) for v in row[1:]] for row in rows], dtype=np.float64)
+    y = np.array([int(row[0]) for row in rows], dtype=np.int64)
+    if np.any((y < 0) | (y >= n_classes)):
+        raise ValueError(f"{path}: label outside [0, {n_classes})")
+    return x, y, n_classes
 
 
-def test_load_csv_understands_both_layouts(tmp_path):
-    legacy = tmp_path / "legacy.csv"
-    legacy.write_text("a,b,class\n0.5,0.25,2\n0.0,1.0,0\n")
-    p7 = tmp_path / "p7.csv"
-    p7.write_text("# features=2 classes=3\n2,0.5,0.25\n0,0.0,1.0\n")
-    for path in (legacy, p7):
-        x, y = load_csv(path)
-        np.testing.assert_array_equal(x, [[0.5, 0.25], [0.0, 1.0]])
-        assert y.tolist() == [2, 0]
+def test_load_csv_reads_the_datasets_format(tmp_path):
+    path = tmp_path / "train.csv"
+    path.write_text("# features=2 classes=3\n2,0.5,0.25\n0,0.0,1.0\n")
+    x, y, n_classes = load_csv(path)
+    np.testing.assert_array_equal(x, [[0.5, 0.25], [0.0, 1.0]])
+    assert y.tolist() == [2, 0] and n_classes == 3
+
+
+def test_load_csv_checks_the_header(tmp_path):
+    path = tmp_path / "bad.csv"
+    path.write_text("# features=3 classes=3\n2,0.5,0.25\n")
+    with pytest.raises(ValueError, match="line 2"):
+        load_csv(path)
+    path.write_text("# features=2 classes=2\n2,0.5,0.25\n")
+    with pytest.raises(ValueError, match="label"):
+        load_csv(path)
 
 
 def random_hvs(rng, n, d):
@@ -143,25 +144,28 @@ def test_predict_ties_go_to_the_lowest_class():
 
 
 def run_iris(seed, d=1024, levels=10, cb=16):
-    train_csv, test_csv = iris_files(IRIS_DIR)
-    x_train, y_train = load_csv(train_csv)
-    x_test, y_test = load_csv(test_csv)
-    quant = Quantizer.fit(levels, x_train)
+    x_train, y_train, n_classes = load_csv(IRIS_DIR / "train.csv")
+    x_test, y_test, _ = load_csv(IRIS_DIR / "test.csv")
+    # Features are already in [0, 1] (min-max fitted on the training split, test values clipped).
+    n_features = x_train.shape[1]
+    quant = Quantizer(levels, np.zeros(n_features), np.ones(n_features))
     rng = Xoshiro128ss(seed)
-    bv = make_base_vectors(rng, x_train.shape[1], d)
+    bv = make_base_vectors(rng, n_features, d)
     lv = make_level_vectors(rng, levels, d)
     enc_train = np.stack([encode(q, bv, lv, cb) for q in quant(x_train)])
-    prototypes, _ = train(enc_train, y_train, 3, cb)
+    prototypes, _ = train(enc_train, y_train, n_classes, cb)
     predictions = [predict(prototypes, encode(q, bv, lv, cb))[0] for q in quant(x_test)]
     return float(np.mean(np.array(predictions) == y_test)), prototypes
 
 
 def test_iris_csv_is_present_and_well_formed():
-    train_csv, test_csv = iris_files(IRIS_DIR)
-    x_train, y_train = load_csv(train_csv)
-    x_test, y_test = load_csv(test_csv)
+    x_train, y_train, n_classes = load_csv(IRIS_DIR / "train.csv")
+    x_test, y_test, _ = load_csv(IRIS_DIR / "test.csv")
+    assert n_classes == 3
     assert x_train.shape == (120, 4) and x_test.shape == (30, 4)
     assert set(y_train.tolist()) == {0, 1, 2} and set(y_test.tolist()) <= {0, 1, 2}
+    for x in (x_train, x_test):
+        assert x.min() >= 0.0 and x.max() <= 1.0
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
