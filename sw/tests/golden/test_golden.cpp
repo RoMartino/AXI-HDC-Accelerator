@@ -38,9 +38,7 @@ const GoldenHandler* golden_handler(const std::string& op) {
   return it == registry().end() ? nullptr : &it->second;
 }
 
-std::set<std::string> golden_deferred_ops() {
-  return {"encode", "quantize", "base_vectors", "level_vectors", "train", "predict"};
-}
+std::set<std::string> golden_deferred_ops() { return {"train", "predict"}; }
 
 const std::vector<std::uint32_t>& words_of(
     const HdcvecCase& c, const std::map<std::string, std::vector<std::uint32_t>>& m,
@@ -171,8 +169,7 @@ TEST_SUITE("golden") {
   }
 
   TEST_CASE("golden_v2_covers_every_file") {
-    // Ops whose handlers come with later tasks of the plan (6.4.2: encode, quantize, base_vectors,
-    // level_vectors; 6.4.5: train, predict). Each task removes its ops from this list.
+    // Ops whose handlers come with later tasks of the plan (6.4.5: train, predict).
     const std::set<std::string> deferred = hdc::testing::golden_deferred_ops();
     std::size_t v1_files = 0, handled = 0, deferred_cases = 0;
     for (const auto& file : golden_files()) {
@@ -206,4 +203,8 @@ TEST_SUITE("golden") {
   TEST_CASE("golden_v2_search") { hdc::testing::run_golden("search"); }
   TEST_CASE("golden_rng") { hdc::testing::run_golden("rng"); }
   TEST_CASE("golden_next_below") { hdc::testing::run_golden("next_below"); }
+  TEST_CASE("golden_v2_encode") { hdc::testing::run_golden("encode"); }
+  TEST_CASE("golden_quantize") { hdc::testing::run_golden("quantize"); }
+  TEST_CASE("golden_base_vectors") { hdc::testing::run_golden("base_vectors"); }
+  TEST_CASE("golden_level_vectors") { hdc::testing::run_golden("level_vectors"); }
 }

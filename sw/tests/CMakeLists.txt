@@ -25,8 +25,10 @@ add_executable(hdc_unit_tests
   unit/test_mmio.cpp
   unit/test_axi_dma.cpp
   unit/test_spm_layout.cpp
+  unit/test_encoder.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
+  golden/golden_encoder.cpp
 )
 target_link_libraries(hdc_unit_tests PRIVATE hdc_testsupport hdc_sim)
 hdc_target_flags(hdc_unit_tests)
@@ -59,6 +61,7 @@ hdc_add_suite(memory_clock)
 hdc_add_suite(mmio)
 hdc_add_suite(axi_dma)
 hdc_add_suite(spm_layout)
+hdc_add_suite(encoder)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()

@@ -35,6 +35,7 @@ include(cmake/HdcSanitizers.cmake)
 # --- library ------------------------------------------------------------------------------------
 add_library(hdc
   src/crc32.cpp
+  src/encoder.cpp
   src/error.cpp
   src/hardware.cpp
   src/hypervector.cpp
