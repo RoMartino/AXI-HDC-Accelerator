@@ -100,6 +100,21 @@ class CompareTest(unittest.TestCase):
             code, out = run_tool("compare", hwh, V9_XSA)
         self.assertEqual(code, 0, out)
 
+    def test_ps7_init_files_are_compared(self):
+        code, out = run_tool("compare", V9_XSA, V9_XSA)
+        self.assertIn("ps7_init: 5 files identical", out)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = os.path.join(tmp, "doctored.xsa")
+            with zipfile.ZipFile(V9_XSA) as zin, zipfile.ZipFile(bad, "w") as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "ps7_init.tcl":
+                        data = data.replace(b"mask_write", b"mask_writE", 1)
+                    zout.writestr(item, data)
+            code, out = run_tool("compare", V9_XSA, bad)
+        self.assertEqual(code, 1, out)
+        self.assertIn("ps7_init.tcl differs", out)
+
     def test_unreadable_input_is_a_usage_error(self):
         code, out = run_tool("compare", V9_XSA, "/nonexistent.xsa")
         self.assertEqual(code, 2, out)

@@ -11,6 +11,7 @@ reference export, and generates ``ps7_v9.tcl`` from that export.
 Usage:
   check_ps7.py compare REF DUT [--ignore PCW_NAME ...]
       REF, DUT: a Vivado .xsa (the hardware handoff inside is read) or a .hwh.
+      With two .xsa, the generated ps7_init files are compared byte for byte too.
       Exit status: 0 identical, 1 differences found, 2 unreadable input.
   check_ps7.py extract REF --defaults DEFAULTS.tsv -o ps7_v9.tcl
       DEFAULTS.tsv: "<PCW_NAME>\\t<value>" lines with the default values of a
@@ -106,6 +107,28 @@ def compare(ref, dut, ignore=()):
     return diffs, ignored
 
 
+PS7_INIT_FILES = ("ps7_init.c", "ps7_init.h", "ps7_init.tcl",
+                  "ps7_init_gpl.c", "ps7_init_gpl.h")
+
+
+def ps7_init_diffs(ref, dut):
+    """Compare the PS initialisation files of two .xsa (None if not both .xsa).
+
+    These files (register writes for clocks, DDR, MIO) are generated from the
+    PS7 configuration; the FSBL is built from them.
+    """
+    if not (zipfile.is_zipfile(ref) and zipfile.is_zipfile(dut)):
+        return None
+    diffs = []
+    with zipfile.ZipFile(ref) as za, zipfile.ZipFile(dut) as zb:
+        for name in PS7_INIT_FILES:
+            a = za.read(name) if name in za.namelist() else None
+            b = zb.read(name) if name in zb.namelist() else None
+            if a != b:
+                diffs.append(name)
+    return diffs
+
+
 def tcl_brace(value):
     if "{" in value or "}" in value or "\\" in value:
         raise ValueError("value cannot be braced safely: %r" % value)
@@ -164,7 +187,15 @@ def cmd_compare(args):
         print("  DIFF    %s: reference=%s design=%s" % (name, show(a), show(b)))
     for name, a, b in ignored:
         print("  ignored %s: reference=%s design=%s" % (name, show(a), show(b)))
-    return 1 if diffs else 0
+    init = ps7_init_diffs(args.ref, args.dut)
+    if init is None:
+        print("check_ps7: ps7_init: not compared (needs two .xsa)")
+    elif init:
+        for name in init:
+            print("  DIFF    %s differs" % name)
+    else:
+        print("check_ps7: ps7_init: %d files identical" % len(PS7_INIT_FILES))
+    return 1 if diffs or init else 0
 
 
 def cmd_extract(args):
