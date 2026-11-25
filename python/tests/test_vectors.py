@@ -263,3 +263,12 @@ def test_tracked_vectors_verify(key):
     assert sum(1 for case in vf.cases if not case.id.startswith("edge-")) >= 50
     assert any(case.id.startswith("edge-") for case in vf.cases)
     vectors.verify(vf)
+
+
+def test_tracked_vectors_carry_the_license_header():
+    for path in TRACKED_DIR.glob("*.hdcvec"):
+        head = path.read_text(encoding="ascii").split("\n", 5)[:5]
+        assert head[0] == "hdcvec 1"
+        assert head[1].startswith("config ")
+        assert head[2] == "# SPDX-License-Identifier: Apache-2.0"
+        assert head[3] == "# Copyright (c) 2025-2026 Rocco Martino"
