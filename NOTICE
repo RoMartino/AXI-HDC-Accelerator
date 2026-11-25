@@ -1,0 +1,48 @@
+AXI-HDC-Accelerator
+Copyright (c) 2025-2026 Rocco Martino
+
+This product includes software developed by Rocco Martino and is licensed under the
+Apache License, Version 2.0 (see the LICENSE file). Source files carry the header
+"SPDX-License-Identifier: Apache-2.0".
+
+Third-party notices
+===================
+
+Datasets (UCI Machine Learning Repository)
+------------------------------------------
+The example datasets Iris, ISOLET and Human Activity Recognition Using Smartphones (UCI HAR)
+are distributed by the UCI Machine Learning Repository (https://archive.ics.uci.edu) under the
+Creative Commons Attribution 4.0 International licence (CC BY 4.0,
+https://creativecommons.org/licenses/by/4.0/). The repository contains a derived work of the
+Iris data set in datasets/iris/ (stratified split, min-max rescaling, 0-based labels). The
+other two datasets are downloaded on demand by datasets/prepare.py and are not redistributed.
+Original sources, DOIs and citations are listed in datasets/README.md.
+
+  Iris        R. A. Fisher               https://doi.org/10.24432/C56C76
+  ISOLET      R. Cole and M. Fanty       https://doi.org/10.24432/C51G69
+  UCI HAR     J. Reyes-Ortiz, D. Anguita, A. Ghio, L. Oneto, X. Parra
+                                         https://doi.org/10.24432/C54S4K
+
+Pre-built Linux boot images (release assets only)
+-------------------------------------------------
+The release assets of this project may include SD-card boot images (BOOT.BIN, image.ub, root
+file system) built with AMD/Xilinx PetaLinux 2022.1 for the Zynq-7000 platform. These images
+are not part of the source tree and are not covered by the Apache-2.0 licence of this
+repository. They contain third-party software under other licences, notably the GNU General
+Public License (the Linux kernel, U-Boot, BusyBox, the GNU C library and other GNU/open-source
+packages). The corresponding source code is available from the upstream projects:
+
+  Linux kernel (Xilinx fork)  https://github.com/Xilinx/linux-xlnx   tag xilinx-v2022.1
+  U-Boot (Xilinx fork)        https://github.com/Xilinx/u-boot-xlnx  tag xilinx-v2022.1
+  PetaLinux 2022.1 tools, meta-layers and package sources are available from AMD/Xilinx
+  (https://www.xilinx.com / https://github.com/Xilinx).
+
+The licence texts of the individual packages are contained in the root file system of the
+images (/usr/share/licenses or equivalent). If you need the complete corresponding source
+for a specific image, open an issue in the project repository and it will be provided.
+
+Trademarks
+----------
+Xilinx, Zynq, Vivado, Vitis and PetaLinux are trademarks of Advanced Micro Devices, Inc.
+Digilent and Zybo are trademarks of Digilent Inc. They are used here only to identify
+compatible products; this project is not affiliated with or endorsed by them.

@@ -1,0 +1,26 @@
+{
+  "dataset": "iris",
+  "method": "minmax",
+  "fit_on": "train",
+  "features": 4,
+  "classes": 3,
+  "train_rows": 120,
+  "test_rows": 30,
+  "split": "stratified 80/20 split of iris.data, numpy RandomState seed 42",
+  "clipped_test_values": 3,
+  "constant_features": [],
+  "min": [
+    4.4,
+    2.2,
+    1.0,
+    0.1
+  ],
+  "max": [
+    7.9,
+    4.4,
+    6.7,
+    2.5
+  ],
+  "source_archive": "53/iris.zip",
+  "source_sha256": "d11fe30213d36434a0879aab7cb00ce3c812eb7ba2495874438abff7b7b762e9"
+}

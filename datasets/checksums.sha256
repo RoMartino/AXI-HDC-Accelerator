@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+# SHA-256 of the official UCI archives (computed 2026-11-25), saved in the cache as <name>.zip.
+# Sources: https://archive.ics.uci.edu/static/public/{53/iris.zip, 54/isolet.zip,
+#          240/human+activity+recognition+using+smartphones.zip}
+d11fe30213d36434a0879aab7cb00ce3c812eb7ba2495874438abff7b7b762e9  iris.zip
+fe2e0d45f1057d112e051d309070992fc178e7f6922cc7b4e8b2bd310303a053  isolet.zip
+c00b803081a5c797cd5e4b83700a9810b38d53d9d84e01917e090e1fdbc81031  ucihar.zip
