@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # Interactive serial console on the board UART, with everything logged.
 set -euo pipefail
 # shellcheck source=lib/common.sh

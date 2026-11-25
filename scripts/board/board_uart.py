@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 """Non-interactive access to the board UART console (115200 8N1).
 
 Useful before the network works: discover the board IP, run a command and get
@@ -7,8 +9,10 @@ its output and exit status, install an ssh key, or just listen.
 Commands
   ports                 list candidate serial ports (Digilent FTDI, interface 1)
   listen  [--seconds N] capture output passively (sends nothing)
-  state   [--no-newline] send one carriage return and classify the console
-                        (login / password / shell / u-boot / booting / silent)
+  state   [--newline]   classify the console (login / password / shell / u-boot /
+                        booting / silent). Listens only by default; --newline
+                        sends one carriage return first (that STOPS a U-Boot
+                        autoboot countdown, so it is opt-in)
   login   --user U (--password-env VAR | --password-file F)
                         log in at a login prompt (refuses the forced password
                         change of the first login: do that with board_console)
@@ -21,8 +25,16 @@ Commands
                         logged-in user (dropbear reads that file)
   console [--minicom]   interactive terminal with logging (exit: Ctrl-])
 
-Every byte sent and received is appended to the log file (--log, default
-scripts/board/logs/uart-YYYYMMDD.log).
+Commands that must reach a shell prompt (run, ip, install-key, login,
+logout) first listen passively and refuse to send anything while U-Boot is
+counting down to autoboot.
+
+Logging: every byte received is appended to the log file (--log, default
+scripts/board/logs/uart-YYYYMMDD.log), which therefore contains the board's
+echo of whatever is typed (passwords are not echoed by the board). Bytes sent
+by the non-interactive commands are logged too, except passwords, which are
+logged as "<redacted N bytes>"; the interactive console does not log its
+keystrokes separately (their echo is in the received stream).
 
 Exit codes: 0 ok (run: remote status), 2 usage, 3 console not at a shell
 prompt, 4 serial port error, 5 login refused / password change required,
@@ -64,6 +76,7 @@ RE_PWCHANGE = re.compile(rb"(You are required to change your password|New passwo
                          rb"Current password: ?$|password has expired)")
 RE_LOGIN_BAD = re.compile(rb"Login incorrect")
 RE_UBOOT = re.compile(rb"(Zynq> ?$|Hit any key to stop autoboot)")
+RE_AUTOBOOT = re.compile(rb"Hit any key to stop autoboot")
 RE_KERNEL = re.compile(rb"\[\s*\d+\.\d+\]")
 RE_ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
@@ -185,9 +198,11 @@ class Console(object):
         self._rx(data)
         return data
 
-    def send(self, data):
-        self.log.write(("\n[TX +%.3fs] %r\n" % (time.time() - self.t0, data)).encode())
-        self.log.flush()
+    def send(self, data, secret=False, log=True):
+        if log:
+            shown = "<redacted %d bytes>" % len(data) if secret else repr(data)
+            self.log.write(("\n[TX +%.3fs] %s\n" % (time.time() - self.t0, shown)).encode())
+            self.log.flush()
         try:
             self.s.write(data)
             self.s.flush()
@@ -224,9 +239,15 @@ class Console(object):
                 return -1, None
             self.read_some()
 
-    def probe(self, send_newline=True, wait_s=2.0):
+    def probe(self, send_newline=False, wait_s=2.0, passive_s=1.0):
+        """Classify the console. With send_newline, first listen passively
+        for passive_s and do not send while U-Boot is counting down."""
         mark = len(self.buf)
         if send_newline:
+            self.listen(passive_s)
+            if RE_AUTOBOOT.search(self.buf[mark:]):
+                return "u-boot-autoboot", self.buf[mark:]
+            mark = len(self.buf)
             self.send(b"\r")
         end = time.time() + wait_s
         while time.time() < end:
@@ -255,6 +276,7 @@ def ensure_shell(con, args):
         "password": "the console is waiting for a password: finish the login with board_console",
         "password-change": "the board requires a password change: do it interactively with board_console",
         "u-boot": "the board is in U-Boot, not Linux (boot mode jumper? SD card?)",
+        "u-boot-autoboot": "U-Boot is counting down to autoboot: nothing was sent (a key would stop it); retry in a few seconds",
         "booting": "the board is still booting; retry in a few seconds",
         "silent": "no answer on the UART (board off, wrong port, or console on another device)",
     }.get(state, "the console is not at a shell prompt (state: %s)" % state)
@@ -317,7 +339,7 @@ def do_login(con, user, password, timeout):
         print("board_uart: no password prompt after the user name", file=sys.stderr)
         return EXIT_TIMEOUT
     mark = len(con.buf)
-    con.send(password.encode() + b"\r")
+    con.send(password.encode() + b"\r", secret=True)
     i, _ = con.expect([RE_PWCHANGE, RE_LOGIN_BAD, RE_LOGIN, RE_SHELL], timeout, since=mark)
     if i == 0:
         print("board_uart: password change required: do it interactively with board_console", file=sys.stderr)
@@ -358,7 +380,7 @@ def interactive(con):  # pragma: no cover - needs a real terminal
                 data = os.read(fd, 1024)
                 if b"\x1d" in data:
                     break
-                con.send(data)
+                con.send(data, log=False)  # the board's echo is logged as RX
             if con.s.fileno() in r:
                 data = con.read_some()
                 if data:
@@ -386,7 +408,8 @@ def build_parser():
     sp.add_argument("--seconds", type=float, default=5.0)
     sp.add_argument("--quiet", action="store_true", help="only write the log")
     sp = sub.add_parser("state", help="classify the console")
-    sp.add_argument("--no-newline", action="store_true", help="do not send anything, only listen")
+    sp.add_argument("--newline", action="store_true",
+                    help="send one carriage return first (stops a U-Boot autoboot countdown!)")
     sp = sub.add_parser("login", help="log in at the login prompt")
     sp.add_argument("--user", required=True)
     g = sp.add_mutually_exclusive_group(required=True)
@@ -452,7 +475,7 @@ def dispatch(con, args):
         print("board_uart: %d bytes in %.1f s (log: %s)" % (len(data), args.seconds, con.log.name), file=sys.stderr)
         return EXIT_OK
     if args.cmd == "state":
-        state, data = con.probe(send_newline=not args.no_newline, wait_s=args.probe_timeout)
+        state, data = con.probe(send_newline=args.newline, wait_s=args.probe_timeout)
         tail = clean_text(data).strip().splitlines()[-3:]
         print(state)
         for t in tail:
@@ -460,6 +483,9 @@ def dispatch(con, args):
         return EXIT_OK
     if args.cmd == "login":
         state, _ = con.probe(send_newline=True, wait_s=args.probe_timeout)
+        if state == "u-boot-autoboot":
+            print("board_uart: U-Boot is counting down to autoboot; nothing was sent", file=sys.stderr)
+            return EXIT_NOT_SHELL
         if state.startswith("shell"):
             print("board_uart: already logged in", file=sys.stderr)
             return EXIT_OK

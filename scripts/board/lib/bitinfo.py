@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 """Inspect and validate a Xilinx 7-series bitstream (.bit or bootgen .bit.bin).
 
 Reads the .bit header (design, part, date) and, for both formats, the device
 IDCODE written by the bitstream itself (type-1 write to the IDCODE register),
 so a file built for another FPGA is refused before it gets near the board.
 
-usage: bitinfo.py FILE [--expect-part xc7z020] [--json]
-exit:  0 valid (and matches --expect-part), 1 not a bitstream, 3 wrong part
+usage: bitinfo.py FILE [--expect-part xc7z020] [--fpga-manager] [--json]
+exit:  0 valid (and matches --expect-part), 1 not a bitstream, 3 wrong part,
+       4 --fpga-manager given and the file is a raw .bin that is not byte-swapped
+         (the Zynq FPGA manager only accepts .bit or bootgen's .bit.bin)
 """
 from __future__ import print_function
 
@@ -120,6 +124,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("file")
     p.add_argument("--expect-part", default=None, help="e.g. xc7z020")
+    p.add_argument("--fpga-manager", action="store_true",
+                   help="refuse raw .bin files that are not byte-swapped (exit 4)")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     try:
@@ -135,6 +141,10 @@ def main(argv=None):
         if not ok:
             print("bitinfo: %s is not for %s (%s)" % (a.file, a.expect_part, why), file=sys.stderr)
             rc = 3
+    if a.fpga_manager and info.get("format") not in ("bit", "bit.bin"):
+        print("bitinfo: %s is a raw bitstream that is not byte-swapped; the Zynq FPGA manager needs the "
+              "bootgen -process_bitstream bin output (.bit.bin)" % a.file, file=sys.stderr)
+        rc = 4
     if a.json:
         print(json.dumps(info, sort_keys=True))
     else:

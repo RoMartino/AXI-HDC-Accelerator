@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 """Tests of board_uart.py against a fake PetaLinux console on a pseudo-terminal.
 
 The fake board sits on the master side of a pty and emulates: echo of typed
@@ -49,6 +51,9 @@ class FakeBoard(threading.Thread):
             if self.banner and time.time() - t0 > 0.3:
                 self.out(self.banner)
                 self.banner = b""
+            if self.state == "uboot" and time.time() - t0 > 0.4:  # countdown keeps printing
+                self.out(b"\rHit any key to stop autoboot:  2 ")
+                t0 = time.time()
             r, _, _ = select.select([self.fd], [], [], 0.05)
             if not r:
                 continue
@@ -173,16 +178,38 @@ class UartTest(unittest.TestCase):
 
     def test_state_login(self):
         self.start()
-        rc, out, _ = self.cli("state")
+        rc, out, _ = self.cli("state", "--newline")
         self.assertEqual(rc, 0)
         self.assertEqual(out.splitlines()[0], "login")
         self.assertEqual(self.board.received, b"\r")  # exactly one carriage return
 
-    def test_state_silent_without_newline(self):
+    def test_state_is_listen_only_by_default(self):
         self.start()
-        rc, out, _ = self.cli("state", "--no-newline")
+        rc, out, _ = self.cli("state")
         self.assertEqual(out.splitlines()[0], "silent")
         self.assertEqual(self.board.received, b"")
+
+    def test_never_interrupts_uboot_autoboot(self):
+        self.start(state="uboot", banner=b"U-Boot 2022.01\r\nHit any key to stop autoboot:  3 ")
+        for args in (["run", "--", "echo hello"], ["ip"], ["state", "--newline"]):
+            rc, out, err = self.cli(*args)
+            if args[0] == "state":
+                self.assertEqual(out.splitlines()[0], "u-boot-autoboot")
+            else:
+                self.assertEqual(rc, board_uart.EXIT_NOT_SHELL)
+                self.assertIn("autoboot", err)
+        self.assertEqual(self.board.received, b"")  # not a single byte sent
+
+    def test_password_is_not_logged(self):
+        self.start()
+        os.environ["UART_TEST_PW"] = "s3cret"
+        rc, _, err = self.cli("login", "--user", "petalinux", "--password-env", "UART_TEST_PW")
+        self.assertEqual(rc, 0, err)
+        with open(self.log, "rb") as f:
+            log = f.read()
+        self.assertNotIn(b"s3cret", log)
+        self.assertIn(b"<redacted 7 bytes>", log)
+        self.assertIn(b"petalinux", log)
 
     def test_run_refuses_at_login_prompt(self):
         self.start()

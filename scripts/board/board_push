@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # Copies host files to the board with scp (the rootfs has no rsync/sftp-server).
 set -euo pipefail
 # shellcheck source=lib/common.sh

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # Loads a full PL bitstream on the running board with fpgautil (FPGA manager).
 set -euo pipefail
 # shellcheck source=lib/common.sh
@@ -57,8 +59,8 @@ for c in "${checks[@]}"; do
   [[ "$c" =~ ^0x[0-9a-fA-F]{8}=(0x[0-9a-fA-F]+|[0-9]+)$ ]] || board_die "--check-reg wants 0xADDRESS=VALUE, got '$c'"
 done
 
-python3 "$BOARD_TOOLS_DIR/lib/bitinfo.py" "$file" --expect-part "$part" >/dev/null ||
-  board_die "refusing $file: not a valid bitstream for $part (run lib/bitinfo.py $file for details)"
+python3 "$BOARD_TOOLS_DIR/lib/bitinfo.py" "$file" --expect-part "$part" --fpga-manager >/dev/null ||
+  board_die "refusing $file: not a valid .bit/.bit.bin for $part (run lib/bitinfo.py --fpga-manager $file for details)"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

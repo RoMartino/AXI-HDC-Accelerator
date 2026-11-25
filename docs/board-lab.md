@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2025-2026 Rocco Martino -->
 # Board lab: Zybo Z7-20 attached to the development PC
 
 How the Digilent Zybo Z7-20 (Zynq-7000 `xc7z020clg400-1`) is set up next to
@@ -39,7 +41,7 @@ depth, interrupts).
   (`/dev/serial/by-id/usb-Digilent_*-if01-port0`, usually `/dev/ttyUSB1`).
   When `hw_server` runs it detaches the kernel driver from interface 0 and
   `/dev/ttyUSB0` disappears: expected, the UART is unaffected.
-* **Ethernet**: to the PC port `enp44s0` (option A) or to the LAN (option B).
+* **Ethernet**: to a PC Ethernet port (option A) or to the LAN (option B).
 * **microSD** in the slot under the board.
 * Power switch: POWER. The DONE LED lights when the PL is configured (FSBL
   loads the V9 bitstream from `BOOT.BIN` before U-Boot).
@@ -57,15 +59,18 @@ sudo scripts/board/sd_card_prepare.sh --device /dev/sdX         # dry run: check
 sudo scripts/board/sd_card_prepare.sh --device /dev/sdX --yes   # ERASES /dev/sdX after you type its name
 ```
 
-The script refuses non-block devices, partitions, NVMe disks, disks holding
-`/`, `/boot`, `/home`, `/usr`, `/var`, disks above 128 GiB (`--max-gib`) and
-disks that are neither removable nor USB/MMC (`--allow-fixed`). What it does,
+The script refuses non-block devices, partitions, NVMe disks, any disk
+underneath `/`, `/boot`, `/boot/efi`, `/home`, `/usr`, `/var` or an active swap
+(full `lsblk -s` ancestry, so LVM and LUKS stacks are covered), a card with a
+mounted partition (unmount it yourself; nothing is unmounted automatically),
+disks above 128 GiB (`--max-gib`) and disks that are neither removable nor
+USB/MMC (`--allow-fixed`). What it does,
 should you prefer to type it yourself (**every command destroys data on the
 device given**):
 
 ```sh
 DEV=/dev/sdX                       # the card, NOT a partition; P1/P2 = ${DEV}1/${DEV}2 (mmcblk: ${DEV}p1/p2)
-sudo umount ${DEV}?* 2>/dev/null
+lsblk -o NAME,MOUNTPOINT $DEV      # nothing may be mounted (desktops auto-mount cards): udisksctl unmount -b <partition>
 sudo wipefs -a $DEV
 printf 'label: dos\nunit: sectors\n\nstart=2048, size=1048576, type=c, bootable\nstart=1050624, type=83\n' | sudo sfdisk --wipe always $DEV
 sudo mkfs.vfat -F 32 -n BOOT ${DEV}1
@@ -103,44 +108,60 @@ Non-interactive UART access (works before the network does):
 ```sh
 python3 scripts/board/board_uart.py ports                 # candidate ports
 python3 scripts/board/board_uart.py listen --seconds 10   # passive capture
-python3 scripts/board/board_uart.py state                 # login / shell / u-boot / booting / silent
+python3 scripts/board/board_uart.py state                 # listen only: login / shell / u-boot / booting / silent
+python3 scripts/board/board_uart.py state --newline       # send one CR first (stops a U-Boot autoboot countdown!)
 python3 scripts/board/board_uart.py run -- uname -a       # output + remote exit status (shell must be logged in)
 python3 scripts/board/board_uart.py ip                    # IPv4 of eth0
 ```
 
 `run` refuses to act at a login prompt and `login` refuses the forced password
-change, so a script can never lock you out.
+change, so a script can never lock you out. Commands that need a prompt
+(`run`, `ip`, `install-key`, `login`) listen first and send nothing while U-Boot
+counts down to autoboot.
+
+Logs (`scripts/board/logs/`) contain everything the board prints, including
+its echo of what is typed in the console (passwords are not echoed by the
+board); the non-interactive tools log what they send, except passwords, which
+appear as `<redacted N bytes>`. Treat the logs as private.
 
 ## 5. Network
 
 Configuration: `scripts/board/board.env` (committed defaults) <
 `scripts/board/board.env.local` (per machine, gitignored) < environment.
+Machine-specific values belong in `board.env.local`, e.g.:
 
-### Option A: direct cable to enp44s0 (recommended)
+```sh
+BOARD_NET_IF="<the PC Ethernet port wired to the board>"   # ip -br link
+XILINX_VITIS="/path/to/Xilinx/Vitis/2022.1"                 # if settings64.sh is not sourced
+BOARD_UART_SERIAL="<FTDI serial>"                           # only with several Digilent boards attached
+```
 
-NetworkManager "shared" mode: the PC takes `10.42.0.1/24` on `enp44s0`, serves
-DHCP with its own dnsmasq and NATs the board to the PC's uplink. One-time
-setup, run by you:
+### Option A: direct cable to the PC (recommended)
+
+NetworkManager "shared" mode: the PC takes `10.42.0.1/24` on `$BOARD_NET_IF`,
+serves DHCP with its own dnsmasq and NATs the board to the PC's uplink.
+One-time setup, run by you:
 
 ```sh
 scripts/board/host_net_shared.sh            # prints the commands
 scripts/board/host_net_shared.sh --apply    # = the two commands below
-nmcli connection add type ethernet ifname enp44s0 con-name zybo-lab ipv4.method shared \
+nmcli connection add type ethernet ifname "$BOARD_NET_IF" con-name zybo-lab ipv4.method shared \
       ipv6.method ignore connection.autoconnect yes connection.autoconnect-priority 100
 nmcli connection up zybo-lab
 ```
 
-Notes: the priority beats the existing interface-less Ethernet profile
-("Briar", manual IPv4) that NetworkManager might otherwise activate on the
-port. The system `dnsmasq` service is enabled but failed on this host; if it
-ever runs bound to all interfaces it conflicts with the shared-mode dnsmasq
-(check `systemctl status dnsmasq`). Undo with `host_net_shared.sh --remove`.
+Notes: the priority makes NetworkManager prefer `zybo-lab` over any existing
+Ethernet profile without an interface binding (`nmcli -f NAME,TYPE,DEVICE
+connection show`), which it might otherwise activate on the port. A system
+`dnsmasq` service bound to all interfaces conflicts with the shared-mode
+dnsmasq (check `systemctl status dnsmasq`). Undo with
+`host_net_shared.sh --remove`.
 
 ### Option B: board on the LAN
 
-Plug the board into the router: it gets an address on 192.168.1.0/24 from the
-router's DHCP. Find it with `board_discover --scan --iface wlp0s20f3` (one
-ping per address of the /24) or `board_discover --uart`.
+Plug the board into the router: it gets an address from the router's DHCP.
+Find it with `board_discover --scan --iface <the PC interface on that LAN>`
+(one ping per address of its /24) or `board_discover --uart`.
 
 ### Discovery
 
@@ -212,6 +233,11 @@ tests/board/v1_diagnostics/collect.sh --only "a_clock h_baseline"
 tests/board/v1_diagnostics/collect.sh --build-on-board   # compile with the board's g++ 11.2
 ```
 
+`run_all.sh` requires `fpga0/state` to be exactly `operating` (`--force`
+overrides) and root; `collect.sh` moves results of earlier manual runs
+(`v1_diagnostics/results/`) to `BOARD_REMOTE_DIR/results/` before replacing
+the remote tree.
+
 Results: `tests/board/v1_diagnostics/results/<UTC>/` with `results.jsonl`
 (one JSON line per diagnostic), `summary.txt`, `meta.txt` (kernel, FPGA
 manager state, DMA driver binding), `logs/` and `host.txt` (git revision).
@@ -227,8 +253,9 @@ scripts/board/tests/run_tests.sh            # every scripts/board tool with stub
 ## 9. Safety rules of the lab
 
 * Diagnostics access, through `/dev/mem`, only: the accelerator registers,
-  the AXI DMA, the AXI GPIO, the reserved DDR buffers, and the SLCR clock
-  registers read-only. Every poll has a timeout and every program leaves the
+  the AXI DMA, the AXI GPIO, the reserved DDR buffers, the SLCR clock
+  registers read-only, and the L2C-310 Cache Sync register (write 0, poll;
+  `--no-l2-sync` disables it). Every poll has a timeout and every program leaves the
   accelerator reset-released and idle (watchdog and signal handlers included).
 * Nothing programs the FPGA, reboots the board, sets passwords or writes the
   SD card without an explicit `--yes` from a person.

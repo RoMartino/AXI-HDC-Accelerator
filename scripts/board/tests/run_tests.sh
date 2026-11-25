@@ -1,7 +1,10 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # Host tests of scripts/board (no board needed). External programs (ssh, scp,
 # ip, nmcli, xsct, lsblk, findmnt) are replaced by stubs on PATH; bootgen and
 # tclsh are used when installed. Runs in well under a minute.
+# shellcheck disable=SC2016  # bash -c '...' checks receive their values as $1, $2
 set -euo pipefail
 
 tests_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,14 +35,14 @@ mkstub() {  # mkstub NAME EXIT_CODE [STDOUT]
 }
 P="$stub:$PATH"
 bash_tools=(board_run board_push board_pull board_discover board_fpga_load board_jtag_program board_console
-  board_ssh_setup host_net_shared.sh sd_card_prepare.sh lib/common.sh)
+  board_ssh_setup host_net_shared.sh sd_card_prepare.sh lib/common.sh tests/run_tests.sh)
 
 echo "scripts/board tests"
 echo "-- static checks"
 for f in "${bash_tools[@]}"; do check "bash -n $f" bash -n "$T/$f"; done
 for f in board_uart.py lib/bitinfo.py tests/test_board_uart.py; do check "py_compile $f" python3 -m py_compile "$T/$f"; done
 if command -v shellcheck >/dev/null; then
-  for f in "${bash_tools[@]}"; do check "shellcheck $f" shellcheck -x -P "$T" "$T/$f"; done
+  for f in "${bash_tools[@]}"; do check "shellcheck $f" shellcheck -x -P SCRIPTDIR "$T/$f"; done
 else
   echo "  skip shellcheck (not installed)"
 fi
@@ -120,9 +123,9 @@ sleep 0.5
 cat > "$stub/ip" <<'EOF'
 #!/bin/bash
 if [ "$1 $2 $3" = "-4 neigh show" ]; then
-  echo "192.168.1.1 dev wlp0s20f3 lladdr 14:14:59:ee:a1:70 REACHABLE"
-  echo "127.0.0.1 dev enp44s0 lladdr 00:0A:35:00:1E:53 STALE"
-  echo "10.9.9.9 dev enp44s0  FAILED"
+  echo "192.0.2.1 dev wlan9 lladdr 02:00:00:00:00:01 REACHABLE"
+  echo "127.0.0.1 dev lab0 lladdr 00:0A:35:00:1E:53 STALE"
+  echo "10.9.9.9 dev lab0  FAILED"
 fi
 EOF
 chmod +x "$stub/ip"
@@ -132,9 +135,9 @@ check "prints BOARD_HOST" grep -q "^BOARD_HOST=127.0.0.1$" <<< "$out"
 check "--write updates board.env.local" grep -qx 'BOARD_HOST="127.0.0.1"' "$T/board.env.local"
 check "--write keeps one BOARD_HOST line" test "$(grep -c '^BOARD_HOST=' "$T/board.env.local")" -eq 1
 printf '#!/bin/bash\nexit 0\n' > "$stub/ip"
-printf '1735000000 00:0a:35:00:1e:53 127.0.0.1 ZYNQ_HDC_HW_ACCL_V2 *\n' > "$tmp/dnsmasq-enp44s0.leases"
+printf '1735000000 00:0a:35:00:1e:53 127.0.0.1 ZYNQ_HDC_HW_ACCL_V2 *\n' > "$tmp/dnsmasq-lab0.leases"
 out="$(PATH="$P" BOARD_SSH_PORT="$port" BOARD_NM_LEASES="$tmp/dnsmasq-*.leases" "$T/board_discover" 2>&1)"
-check "board found in NetworkManager leases" grep -q "lease:dnsmasq-enp44s0.leases" <<< "$out"
+check "board found in NetworkManager leases" grep -q "lease:dnsmasq-lab0.leases" <<< "$out"
 rc=0; PATH="$P" BOARD_NM_LEASES="$tmp/none*" "$T/board_discover" >/dev/null 2>&1 || rc=$?
 check "no board: exit 1" test "$rc" -eq 1
 echo 'BOARD_HOST="10.1.1.1"' > "$T/board.env.local"
@@ -155,7 +158,7 @@ check "garbage refused (exit 1)" test "$rc" -eq 1
 check "idcode read from the bitstream" bash -c 'python3 "$1" "$2" --json | grep -q "\"idcode\": \"0x03727093\""' _ "$T/lib/bitinfo.py" "$tmp/v9.bit"
 rc=0; PATH="$P" "$T/board_fpga_load" "$tmp/garbage.bit" >/dev/null 2>&1 || rc=$?
 check "board_fpga_load refuses garbage" test "$rc" -ne 0
-if [ -x "$(. "$T/board.env"; echo "$XILINX_VITIS/bin/bootgen")" ]; then
+if [ -x "${XILINX_VITIS:-/tools/Xilinx/Vitis/2022.1}/bin/bootgen" ]; then
   : > "$STUB_LOG"
   out="$(PATH="$P" "$T/board_fpga_load" --check-reg 0x4000002C=16 "$tmp/v9.bit" 2>&1)"
   check "dry run converts with bootgen and validates" grep -q "validated .* for xc7z020 (4045568 bytes as .bit.bin)" <<< "$out"
@@ -164,6 +167,18 @@ if [ -x "$(. "$T/board.env"; echo "$XILINX_VITIS/bin/bootgen")" ]; then
 else
   echo "  skip bootgen conversion (Vitis not installed)"
 fi
+python3 - "$T/lib" "$tmp/v9.bit" "$tmp/raw.bin" <<'PYEOF2'
+import sys
+sys.path.insert(0, sys.argv[1])
+import bitinfo
+d = open(sys.argv[2], "rb").read()
+info = bitinfo.parse_bit(d)  # the raw payload of a .bit is not byte-swapped
+open(sys.argv[3], "wb").write(d[info["data_offset"]:info["data_offset"] + info["data_length"]])
+PYEOF2
+rc=0; python3 "$T/lib/bitinfo.py" "$tmp/raw.bin" --expect-part xc7z020 --fpga-manager >/dev/null 2>&1 || rc=$?
+check "raw non-swapped .bin refused for the FPGA manager (exit 4)" test "$rc" -eq 4
+rc=0; PATH="$P" "$T/board_fpga_load" "$tmp/raw.bin" >/dev/null 2>&1 || rc=$?
+check "board_fpga_load refuses a non-swapped .bin" test "$rc" -ne 0
 rc=0; PATH="$P" "$T/board_fpga_load" --check-reg 1234 "$tmp/v9.bit" >/dev/null 2>&1 || rc=$?
 check "malformed --check-reg refused" test "$rc" -ne 0
 
@@ -182,7 +197,7 @@ proc exit {{c 0}} { puts "EXIT $c"; return -code return }
 proc targets {args} {
   global scenario
   if {[lindex $args 0] eq "-set"} { puts "SET [lindex $args 1]"; return }
-  set basys {target_id 1 name xc7a35t jtag_cable_serial 210183BEA1F2A}
+  set basys {target_id 1 name xc7a35t jtag_cable_serial 2100000BA5E3A}
   set zybo1 {target_id 2 name APU jtag_cable_serial 210351A1B2C3A}
   set zybo2 {target_id 5 name xc7z020 jtag_cable_serial 210351A1B2C3A}
   set zybo3 {target_id 9 name xc7z020 jtag_cable_serial 210351FFFFFFA}
@@ -195,6 +210,7 @@ proc targets {args} {
 EOF
       echo "set scenario $1"
       echo "proc main {} {"
+      # shellcheck disable=SC2001  # a sed on a multi-line script is clearer here
       sed "s/^set want \"\"/set want \"$2\"/" <<< "$tcl"
       echo "}"
       echo "main"
@@ -217,8 +233,8 @@ cat > "$stub/xsct" <<'EOF'
 #!/bin/bash
 grep -q "read-only listing" "$1" || { echo "unexpected script" >&2; exit 9; }
 grep -q "fpga" "$1" && { echo "listing script must not program" >&2; exit 9; }
-echo "CABLE|Digilent Basys3 210183BEA1F2A|210183BEA1F2A"
-echo "DEVICE|xc7a35t|0362d093|210183BEA1F2A"
+echo "CABLE|Digilent Basys3 2100000BA5E3A|2100000BA5E3A"
+echo "DEVICE|xc7a35t|0362d093|2100000BA5E3A"
 if [ -n "${XSCT_WITH_ZYBO:-}" ]; then
   echo "CABLE|Digilent Zybo Z7 210351A1B2C3A|210351A1B2C3A"
   echo "DEVICE|arm_dap|4ba00477|210351A1B2C3A"
@@ -235,9 +251,11 @@ check "--list: reuses a listening hw_server" grep -q "using the hw_server alread
 echo "-- host_net_shared.sh / sd_card_prepare.sh"
 printf '#!/bin/bash\necho "nmcli must not run in print mode" >&2\nexit 9\n' > "$stub/nmcli"
 chmod +x "$stub/nmcli"
-out="$(PATH="$P" "$T/host_net_shared.sh")"
-check "net: print mode shows the shared connection command" grep -q "nmcli connection add type ethernet ifname enp44s0 con-name zybo-lab ipv4.method shared" <<< "$out"
+out="$(PATH="$P" BOARD_NET_IF=lab0 "$T/host_net_shared.sh")"
+check "net: print mode shows the shared connection command" grep -q "nmcli connection add type ethernet ifname lab0 con-name zybo-lab ipv4.method shared" <<< "$out"
 check "net: print mode adds autoconnect priority" grep -q "connection.autoconnect-priority 100" <<< "$out"
+rc=0; BOARD_NET_IF='' "$T/host_net_shared.sh" >/dev/null 2>&1 || rc=$?
+check "net: no interface configured -> clear error" test "$rc" -ne 0
 rc=0; "$T/sd_card_prepare.sh" --device "$tmp/f1" >/dev/null 2>&1 || rc=$?
 check "sd: non-block device refused" test "$rc" -eq 1
 if command -v sfdisk >/dev/null; then
@@ -259,22 +277,29 @@ case "\$*" in
   *"-bdno SIZE"*) echo 8053063680 ;;
   *"-dno RM"*) echo 1 ;;
   *"-dno TRAN"*) echo usb ;;
-  *"-no PKNAME"*) echo nvme1n1 ;;
-  *"-lno NAME,MOUNTPOINT"*) printf '%s\n%s /media/x\n' "$(basename "$blk")" "$(basename "$blk")p1" ;;
+  *"-nrso NAME /dev/sys0p2"*) printf 'sys0p2\nsys0\n' ;;
+  *"-nrso NAME /dev/lvsys"*) printf 'lvsys\ncrypt0\n%sp3\n%s\n' "$(basename "$blk")" "$(basename "$blk")" ;;
+  *"-nrso NAME /dev/swapdev"*) printf 'swapdev\n%sp9\n%s\n' "$(basename "$blk")" "$(basename "$blk")" ;;
+  *"-nrso NAME"*) echo other ;;
+  *"-lno NAME,MOUNTPOINT"*) if [ -n "\${FAKE_MOUNTED:-}" ]; then printf '%s\n%s /media/x\n' "$(basename "$blk")" "$(basename "$blk")p1"; else printf '%s\n' "$(basename "$blk")"; fi ;;
   *) echo "fake lsblk \$*" ;;
 esac
 EOF
-  printf '#!/bin/bash\necho /dev/nvme1n1p1\n' > "$stub/findmnt"
-  chmod +x "$stub/lsblk" "$stub/findmnt"
+  printf '#!/bin/bash\necho "${FAKE_ROOT_SRC:-/dev/sys0p2}"\n' > "$stub/findmnt"
+  printf '#!/bin/bash\n[ -n "${FAKE_SWAP:-}" ] && echo "$FAKE_SWAP"\nexit 0\n' > "$stub/swapon"
+  chmod +x "$stub/lsblk" "$stub/findmnt" "$stub/swapon"
   imgs=(--images "$repo/petalinux/boot" --rootfs "$repo/petalinux/rootfs/rootfs.tar.gz")
   out="$(PATH="$P" "$T/sd_card_prepare.sh" --device "$blk" "${imgs[@]}" 2>&1 || true)"
   check "sd: dry run says so" grep -q "DRY RUN: nothing will be written" <<< "$out"
-  check "sd: plan unmounts, wipes, partitions" bash -c 'grep -q "+ umount /dev/$(basename "$2")p1" <<< "$1" && grep -q "+ wipefs -a $2" <<< "$1" && grep -q "sfdisk --wipe always" <<< "$1"' _ "$out" "$blk"
+  check "sd: plan wipes and partitions, never unmounts" bash -c 'grep -q "+ wipefs -a $2" <<< "$1" && grep -q "sfdisk --wipe always" <<< "$1" && ! grep -q "umount /dev" <<< "$1"' _ "$out" "$blk"
   check "sd: plan formats FAT32 BOOT and ext4 rootfs" bash -c 'grep -q "mkfs.vfat -F 32 -n BOOT ${2}p1" <<< "$1" && grep -q "mkfs.ext4 -F -q -L rootfs ${2}p2" <<< "$1"' _ "$out" "$blk"
   check "sd: plan copies the 3 boot files and extracts the rootfs" bash -c 'grep -q "BOOT.BIN .*boot.scr .*image.ub" <<< "$1" && grep -q "tar -xzpf .*rootfs.tar.gz --numeric-owner" <<< "$1"' _ "$out"
-  printf '#!/bin/bash\necho /dev/%s\n' "$(basename "$blk")" > "$stub/findmnt"
-  rc=0; PATH="$P" "$T/sd_card_prepare.sh" --device "$blk" "${imgs[@]}" >/dev/null 2>&1 || rc=$?
-  check "sd: disk holding / refused" test "$rc" -eq 1
+  rc=0; err="$(PATH="$P" FAKE_ROOT_SRC=/dev/lvsys "$T/sd_card_prepare.sh" --device "$blk" "${imgs[@]}" 2>&1)" || rc=$?
+  check "sd: disk underneath / through LVM+LUKS refused" bash -c '[ "$1" -eq 1 ] && grep -q "underneath /" <<< "$2"' _ "$rc" "$err"
+  rc=0; err="$(PATH="$P" FAKE_SWAP=/dev/swapdev "$T/sd_card_prepare.sh" --device "$blk" "${imgs[@]}" 2>&1)" || rc=$?
+  check "sd: disk with active swap refused" bash -c '[ "$1" -eq 1 ] && grep -q "active swap" <<< "$2"' _ "$rc" "$err"
+  rc=0; err="$(PATH="$P" FAKE_MOUNTED=1 "$T/sd_card_prepare.sh" --device "$blk" "${imgs[@]}" 2>&1)" || rc=$?
+  check "sd: mounted partition refused, not unmounted" bash -c '[ "$1" -eq 1 ] && grep -q "unmount them yourself" <<< "$2"' _ "$rc" "$err"
 fi
 
 echo "-- board_uart.py (fake console on a pty)"

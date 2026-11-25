@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # shellcheck shell=bash
 # Common helpers for the scripts/board tools. Source it, do not execute it.
 #
@@ -85,6 +87,7 @@ board_ssh_opts() {
 
 # OpenSSH >= 9 uses SFTP for scp by default; dropbear has no sftp-server, so
 # force the legacy protocol where the flag exists.
+# shellcheck disable=SC2034  # BOARD_SCP_LEGACY is read by the callers
 board_scp_legacy() {
   local out
   out="$(scp -O 2>&1 || true)"

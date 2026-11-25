@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # JTAG access through xsct/hw_server: read-only chain listing, and (with --yes)
 # PL programming for recovery when the board cannot load a bitstream itself.
 set -euo pipefail
@@ -57,6 +59,7 @@ hs_started=0 hs_wrapper=""
 host_port="${url#*:}"
 hs_host="${host_port%%:*}" hs_port="${host_port##*:}"
 
+# shellcheck disable=SC2317  # invoked through the EXIT trap
 cleanup() {
   if [ "$hs_started" -eq 1 ]; then
     [ -z "$hs_wrapper" ] || kill "$hs_wrapper" 2>/dev/null || true
@@ -80,8 +83,7 @@ ensure_hw_server() {
   "$hw_server" -s "tcp:$hs_host:$hs_port" -I 45 > "$work/hw_server.log" 2>&1 &
   hs_wrapper=$!
   hs_started=1
-  local i
-  for i in $(seq 1 40); do
+  for _ in $(seq 1 40); do
     port_open "$hs_host" "$hs_port" && return
     sleep 0.5
   done
@@ -113,7 +115,7 @@ EOF
   ensure_hw_server
   out="$(run_xsct "$work/list.tcl" 2>&1)" || { echo "$out" >&2; board_die "xsct failed"; }
   ncab=0 nzynq=0
-  while IFS='|' read -r kind a b c; do
+  while IFS='|' read -r kind a b _; do
     case "$kind" in
       CABLE)
         ncab=$((ncab + 1))

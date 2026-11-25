@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
 # FOR THE USER TO RUN WITH SUDO.  DESTRUCTIVE: ERASES THE SELECTED DEVICE.
 #
 # Prepares a microSD card for the Zybo Z7-20 from the prebuilt PetaLinux 2022.1
@@ -30,7 +32,9 @@ asks you to type the device name, then ERASES IT and writes the card.
   --print-sfdisk      print the partition table script and exit
   -h, --help          this help
 
-Refuses: non-block devices, partitions, the disk holding / or /boot, NVMe
+Refuses: non-block devices, partitions, any disk underneath / /boot /boot/efi
+/home /usr /var or an active swap (full lsblk ancestry, so LVM/LUKS stacks are
+covered), a card with a mounted partition (unmount it yourself first), NVMe
 disks, devices larger than --max-gib, and (without --allow-fixed) disks that
 are not removable/USB/MMC.
 EOF
@@ -97,15 +101,25 @@ tran="$(lsblk -dno TRAN "$dev" | tr -d ' ')"
 if [ "$rm_flag" != "1" ] && [ "$tran" != "usb" ] && [ "$tran" != "mmc" ] && [[ "$name" != mmcblk* ]]; then
   [ "$allow_fixed" -eq 1 ] || die "$dev is not removable (RM=$rm_flag, TRAN=${tran:-none}): refusing (--allow-fixed to override)"
 fi
+# Every block device underneath $1 (itself, partitions, LVM/LUKS layers...).
+ancestry() { lsblk -nrso NAME "$1" 2>/dev/null || true; }
 for mp in / /boot /boot/efi /home /usr /var; do
   src="$(findmnt -no SOURCE "$mp" 2>/dev/null | head -n1 || true)"
   src="${src%%\[*}"  # btrfs: /dev/x[/subvol]
-  [ -n "$src" ] || continue
-  parent="$(lsblk -no PKNAME "$src" 2>/dev/null | head -n1 || true)"
-  if [ "$(basename "$src")" = "$name" ] || [ "$parent" = "$name" ]; then
-    die "$dev holds $mp: this is a system disk, refusing"
+  case "$src" in /dev/*) ;; *) continue ;; esac
+  if ancestry "$src" | grep -qx "$name"; then
+    die "$dev is underneath $mp ($src): this is a system disk, refusing"
   fi
 done
+while read -r sw; do
+  case "$sw" in /dev/*) ;; *) continue ;; esac
+  if ancestry "$sw" | grep -qx "$name"; then die "$dev carries the active swap $sw: refusing"; fi
+done < <(swapon --show=NAME --noheadings 2>/dev/null || true)
+mounted="$(lsblk -lno NAME,MOUNTPOINT "$dev" | awk 'NF >= 2 { print "/dev/" $1 " on " $2 }')"
+if [ -n "$mounted" ]; then
+  die "partitions of $dev are mounted; unmount them yourself first (nothing is unmounted automatically):
+$mounted"
+fi
 case "$name" in
   mmcblk*|loop*) p1="${dev}p1" p2="${dev}p2" ;;
   *) p1="${dev}1" p2="${dev}2" ;;
@@ -128,9 +142,6 @@ else
 fi
 
 # --------------------------------------------------------------- actions ----
-while read -r part mountp; do
-  if [ -n "${mountp:-}" ]; then run umount "/dev/$part"; fi
-done < <(lsblk -lno NAME,MOUNTPOINT "$dev" | tail -n +2)
 run wipefs -a "$dev"
 if [ "$yes" -eq 1 ]; then
   echo "+ sfdisk $dev <<EOF"; sfdisk_script; echo "EOF"
