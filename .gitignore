@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+
+# Build outputs
+build/
+dist/
+*.o
+*.obj
+*.a
+*.so
+*.elf
+*.bit
+*.bin
+*.xsa
+*.hwh
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake-build-*/
+compile_commands.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Vivado / xsim / GHDL artefacts
+*.jou
+*.log
+*.wdb
+.Xil/
+xsim.dir/
+.hbs/
+.cache/
+*.cache/
+*.ip_user_files/
+*.sim/
+*.runs/
+*.gen/
+*.hw/
+*.srcs/
+vivado*.backup.*
+webtalk*
+*.vcd
+*.ghw
+work-obj*.cf
+
+# cocotb
+results.xml
+sim_build/
+sim_*/
+*.fst
+
+# Prepared datasets (only datasets/iris/ is committed; the raw archives are cached
+# outside the repository in ~/.cache/axi-hdc-datasets/)
+datasets/isolet/
+datasets/ucihar/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Golden test vectors are tracked even when they match a pattern above
+!tests/vectors/
+!tests/vectors/**
