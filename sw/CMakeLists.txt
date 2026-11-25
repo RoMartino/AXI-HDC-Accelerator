@@ -42,13 +42,18 @@ add_library(hdc
   src/version.cpp
   src/hw/barrier.cpp
   src/hw/clock.cpp
+  src/hw/devmem_platform.cpp
   src/hw/memory.cpp
+  src/hw/mmio_bus.cpp
   src/hw/register_bus.cpp
 )
 add_library(hdc::hdc ALIAS hdc)
 target_include_directories(hdc PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
+target_include_directories(hdc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+# 64-bit off_t on 32-bit ARM: mmap offsets above 2 GiB (L2C at 0xF8F02000).
+target_compile_definitions(hdc PRIVATE _FILE_OFFSET_BITS=64)
 hdc_target_flags(hdc)
 hdc_target_tidy(hdc)
 

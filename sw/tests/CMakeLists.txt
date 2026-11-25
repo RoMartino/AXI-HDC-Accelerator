@@ -21,6 +21,7 @@ add_executable(hdc_unit_tests
   unit/test_hdcvec.cpp
   unit/test_register_bus.cpp
   unit/test_memory_clock.cpp
+  unit/test_mmio.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
 )
@@ -52,6 +53,7 @@ hdc_add_suite(rng)
 hdc_add_suite(hdcvec)
 hdc_add_suite(register_bus)
 hdc_add_suite(memory_clock)
+hdc_add_suite(mmio)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()

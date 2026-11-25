@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace hdc::hw {
@@ -70,6 +72,36 @@ class FakeBus final : public RegisterBus {
   std::map<std::uint32_t, std::vector<ReadHook>> read_hooks_;
   std::map<std::uint32_t, std::vector<WriteHook>> write_hooks_;
   std::vector<Access> trace_;
+};
+
+namespace detail {
+class Mapping;  // RAII mmap of /dev/mem (src/hw/mapping.hpp)
+}
+
+/// Registers mapped from /dev/mem (or another device or file) with RAII: the mapping and the
+/// file descriptor are released by the destructor. Not copyable; movable.
+class MmioBus final : public RegisterBus {
+ public:
+  /// Maps `size` bytes at physical address `phys_addr` (any alignment: the mapping is extended to
+  /// whole pages). @throws hdc::Error (InvalidArgument) for a size that is 0 or not a multiple of
+  /// 4, (SystemError) if open or mmap fail (the message names device, address and errno).
+  MmioBus(std::uint64_t phys_addr, std::uint32_t size, const std::string& device = "/dev/mem");
+  ~MmioBus() override;
+  MmioBus(MmioBus&& other) noexcept;
+  MmioBus& operator=(MmioBus&& other) noexcept;
+  MmioBus(const MmioBus&) = delete;
+  MmioBus& operator=(const MmioBus&) = delete;
+
+  std::uint32_t read32(std::uint32_t offset) override;
+  void write32(std::uint32_t offset, std::uint32_t value) override;
+  std::uint32_t size() const noexcept override { return size_; }
+  std::uint64_t phys_addr() const noexcept { return phys_; }
+
+ private:
+  volatile std::uint32_t* reg(std::uint32_t offset) const;
+  std::unique_ptr<detail::Mapping> map_;
+  std::uint64_t phys_ = 0;
+  std::uint32_t size_ = 0;
 };
 
 }  // namespace hdc::hw

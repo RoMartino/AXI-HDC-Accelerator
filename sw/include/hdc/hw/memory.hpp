@@ -9,6 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -94,6 +96,36 @@ class HostMemory final : public MemoryWindow {
   std::vector<std::uint32_t> words_;
   std::size_t syncs_device_ = 0, syncs_cpu_ = 0;
   std::function<void(bool)> hook_;
+};
+
+/// Buffer mapped from /dev/mem with `O_SYNC` (never cacheable). Accessed only with aligned 32-bit
+/// volatile loads and stores, valid for any memory type of the mapping (plan D10, C3).
+/// sync_for_device: dsb st, outer-cache sync (if `outer`), dsb sy. sync_for_cpu: dsb sy.
+class MmioMemory final : public MemoryWindow {
+ public:
+  /// @param outer outer-cache maintenance (Pl310CacheSync on the board) or nullptr.
+  /// @throws hdc::Error (InvalidArgument, SystemError) as MmioBus.
+  MmioMemory(std::uint64_t phys_addr, std::size_t size, OuterCache* outer,
+             const std::string& device = "/dev/mem");
+  ~MmioMemory() override;
+  MmioMemory(MmioMemory&& other) noexcept;
+  MmioMemory& operator=(MmioMemory&& other) noexcept;
+  MmioMemory(const MmioMemory&) = delete;
+  MmioMemory& operator=(const MmioMemory&) = delete;
+
+  std::uint64_t phys_addr() const noexcept override { return phys_; }
+  std::size_t size() const noexcept override { return size_; }
+  void write_words(std::size_t byte_offset, Span<const std::uint32_t> words) override;
+  void read_words(std::size_t byte_offset, Span<std::uint32_t> words) override;
+  void sync_for_device() override;
+  void sync_for_cpu() override;
+
+ private:
+  volatile std::uint32_t* at(std::size_t byte_offset, std::size_t words) const;
+  std::unique_ptr<detail::Mapping> map_;
+  OuterCache* outer_ = nullptr;
+  std::uint64_t phys_ = 0;
+  std::size_t size_ = 0;
 };
 
 }  // namespace hdc::hw
