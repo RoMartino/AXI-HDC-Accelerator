@@ -40,7 +40,9 @@ row structure is needed). No dimension limit is built in (v1 hard-coded 8192 in 
 
 All functions validate their inputs and raise :class:`TypeError` (not a ``uint32`` ndarray) or
 :class:`ValueError` (wrong shape or out-of-range scalar) instead of guessing. Inputs are never
-modified; every result is a new array.
+modified; every result is a new array. The functions are pure: where the result lands in the
+scratchpad, and which overlaps of RD with a source are allowed (design section 4, "aliasing"),
+is the business of the caller that models the memory (cocotb scoreboard, C++ simulator).
 """
 
 from __future__ import annotations
@@ -66,20 +68,6 @@ OPERAND_MAX = 2**32 - 1
 
 _U32 = np.uint32
 _BIT_INDEX = np.arange(WORD_BITS, dtype=np.uint32)
-
-
-def pi_v1_index(cb: int) -> np.ndarray:
-    """Return the v1 bit-group reversal pi as an index table ``t`` of 32 entries.
-
-    Bit ``b`` of a word moves to bit ``t[b] = G * (cb - 1 - b // G) + b % G`` with
-    ``G = 32 // cb`` (``hdl/Controllers/mappings.vhd:179-183``). For ``cb = 16`` this is
-    ``t[p] = 30 - p`` for even ``p`` and ``32 - p`` for odd ``p``; for ``cb = 8`` it reverses the
-    nibbles of the word, for ``cb = 4`` it swaps the bytes, for ``cb = 32`` it reverses the bits.
-    pi is an involution (``t[t[b]] == b``).
-    """
-    group = _check_cb(cb)   # G = 32 // cb bits per group, cb groups per word
-    b = np.arange(WORD_BITS, dtype=np.int64)
-    return group * (int(cb) - 1 - b // group) + b % group
 
 
 # --- validation helpers ------------------------------------------------------------------------
@@ -137,6 +125,20 @@ def _check_counters(acc: np.ndarray, d: int, cb: int) -> None:
         raise ValueError(
             f"a counter block for d={d}, cb={cb} has shape {expected}, got {acc.shape}"
         )
+
+
+def pi_v1_index(cb: int) -> np.ndarray:
+    """Return the v1 bit-group reversal pi as an index table ``t`` of 32 entries.
+
+    Bit ``b`` of a word moves to bit ``t[b] = G * (cb - 1 - b // G) + b % G`` with
+    ``G = 32 // cb`` (``hdl/Controllers/mappings.vhd:179-183``). For ``cb = 16`` this is
+    ``t[p] = 30 - p`` for even ``p`` and ``32 - p`` for odd ``p``; for ``cb = 8`` it reverses the
+    nibbles of the word, for ``cb = 4`` it swaps the bytes, for ``cb = 32`` it reverses the bits.
+    pi is an involution (``t[t[b]] == b``).
+    """
+    group = _check_cb(cb)   # G = 32 // cb bits per group, cb groups per word
+    b = np.arange(WORD_BITS, dtype=np.int64)
+    return group * (int(cb) - 1 - b // group) + b % group
 
 
 # --- representation helpers --------------------------------------------------------------------
@@ -397,8 +399,9 @@ def permute(hv: np.ndarray, k: int, simd: int) -> np.ndarray:
 def hamming(a: np.ndarray, b: np.ndarray) -> int:
     """Hamming distance: number of dimensions in which ``a`` and ``b`` differ.
 
-    This is the value SIM writes (one 32-bit word, ``rd = sum over the lanes of
-    popcount(rs1 XOR rs2)`` over all ``d`` bits) and the distance SEARCH minimises.
+    This is the value SIM writes (``rd = sum over the lanes of popcount(rs1 XOR rs2)`` over all
+    ``d`` bits) and the distance SEARCH minimises. SIM stores it as one 32-bit word at RD; the
+    rest of RD's row is left unchanged (design section 4).
     """
     da, db = _check_hv(a, "a"), _check_hv(b, "b")
     if da != db:

@@ -479,3 +479,33 @@ def test_v1_model_matches_transliterated_rtl(gen, cb, simd):
     for n in (0, 1, 2, 7, 2**cb - 1, 2**cb + 6, 2**32 - 1):
         np.testing.assert_array_equal(rtl_v1_clip(acc, n, simd, cb),
                                       ops.clip(acc, n, cb, layout="v1"))
+
+
+# --- package-level properties (plan item P1.6) -------------------------------------------------
+
+
+def test_results_do_not_alias_inputs(gen):
+    d, cb = 1024, 8
+    x, y = random_hv(gen, d), random_hv(gen, d)
+    acc, _ = random_counters(gen, d, cb)
+    snapshot = (x.copy(), y.copy(), acc.copy())
+    results = [ops.bind(x, y), ops.bundle(acc, x, cb)[0], ops.clip(acc, 3, cb),
+               ops.permute(x, 0, 4), ops.permute(x, 8, 4), ops.permute(x, 3, 4), ops.pi_v1(x, cb)]
+    for result in results:
+        assert not np.shares_memory(result, x)
+        assert not np.shares_memory(result, acc)
+    for before, after in zip(snapshot, (x, y, acc)):
+        np.testing.assert_array_equal(before, after)
+
+
+def test_package_imports_its_modules():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = ("import hdcref; hdcref.ops.bind; hdcref.rng.Xoshiro128ss; hdcref.encoder.encode; "
+            "hdcref.classifier.train; print(hdcref.__version__)")
+    env = {"PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    out = subprocess.run([sys.executable, "-c", code], env=env, check=True,
+                         capture_output=True, text=True)
+    assert out.stdout.strip() == "2.0.0.dev0"

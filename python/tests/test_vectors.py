@@ -215,6 +215,21 @@ def test_permute_edge_cases():
     np.testing.assert_array_equal(identity.outputs["rd"], identity.inputs["hv"])
 
 
+def test_generate_rejects_negative_case_count():
+    with pytest.raises(ValueError):
+        vectors.generate("bind", 256, 16, 16, "v2", cases=-1)
+
+
+def test_module_runs_without_runpy_warning(tmp_path):
+    # hdcref/__init__.py must not import hdcref.vectors, or "python -m hdcref.vectors" warns.
+    cmd = [sys.executable, "-W", "error", "-m", "hdcref.vectors", "export", "--out",
+           str(tmp_path), "--cases", "0"]
+    out = subprocess.run(cmd, env={"PYTHONPATH": str(REPO_ROOT / "python")},
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert "Warning" not in out.stderr
+
+
 def test_cli_export_and_check(tmp_path):
     env_path = str(REPO_ROOT / "python")
     cmd = [sys.executable, "-m", "hdcref.vectors", "export", "--out", str(tmp_path),

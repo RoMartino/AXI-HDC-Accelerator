@@ -20,4 +20,10 @@ Modules: :mod:`hdcref.ops` (operations), :mod:`hdcref.rng` (specified PRNG),
 prediction), :mod:`hdcref.vectors` (``hdcvec`` golden-vector format and exporter).
 """
 
+from . import classifier, encoder, ops, rng
+
 __version__ = "2.0.0.dev0"
+
+# hdcref.vectors is deliberately not imported here: it is also run as "python -m hdcref.vectors"
+# and importing it from the package would make runpy warn about a module imported twice.
+__all__ = ["classifier", "encoder", "ops", "rng", "__version__"]

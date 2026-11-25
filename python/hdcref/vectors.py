@@ -25,8 +25,9 @@ ASCII text, LF line ends, one entry per line, tokens separated by single spaces:
 
 where ``<op>`` is one of ``bind bundle clip permute sim search encode train predict``.
 
-* Blank lines and lines whose first non-blank character is ``#`` are ignored; readers also
-  tolerate trailing white space (including CR). Writers emit neither.
+* Blank lines and lines whose first non-blank character is ``#`` are ignored. Readers split
+  lines on any run of white space, so trailing white space (including CR) is tolerated;
+  writers emit single spaces and LF only.
 * ``hdcvec 1`` must be the first entry and ``config`` the second; ``config`` carries exactly the
   keys ``d``, ``simd``, ``cb``, ``layout`` (``v1`` or ``v2``) and ``seed`` (decimal integers).
 * ``<id>`` is a token of ``[A-Za-z0-9_.:+-]`` characters, unique in the file. Random cases are
@@ -680,6 +681,8 @@ def generate(op: str, d: int, simd: int, cb: int, layout: str, seed: int = DEFAU
     """
     if op not in OPS:
         raise ValueError(f"unknown op {op!r}")
+    if isinstance(cases, bool) or not isinstance(cases, int) or cases < 0:
+        raise ValueError(f"cases must be a non-negative integer, got {cases!r}")
     if layout not in LAYOUTS:
         raise ValueError(f"layout must be one of {LAYOUTS}, got {layout!r}")
     if layout == "v1" and "layout" not in AXES[op]:
