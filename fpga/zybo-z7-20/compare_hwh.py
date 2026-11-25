@@ -10,6 +10,7 @@ resources recorded by Vivado (LUT, FF, BRAM, DSP) within a tolerance.
 
 Usage:
   compare_hwh.py REF DUT [--tolerance PCT] [--ignore-param CELL.PARAM ...]
+                 [--ignore-port CELL.PORT ...]
 Exit status: 0 equivalent, 1 differences, 2 unreadable input.
 """
 from __future__ import print_function
@@ -25,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_ps7 import InputError, load_hwh  # noqa: E402
 
 EXTERNAL = "<external>"
+UNCONNECTED = "<unconnected>"
 IGNORED_PARAMS = ("*.Component_Name", "processing_system7_0.PCW_*")
 
 
@@ -59,11 +61,11 @@ def port_connectivity(root, mods):
         for p in (ports if ports is not None else []):
             peers = sorted("%s.%s" % (peer_name(c.get("INSTANCE"), names), c.get("PORT"))
                            for c in p.iter("CONNECTION"))
-            out["%s.%s" % (inst, p.get("NAME"))] = ", ".join(peers) or "<unconnected>"
+            out["%s.%s" % (inst, p.get("NAME"))] = ", ".join(peers) or UNCONNECTED
     ext = root.find("EXTERNALPORTS")
     for p in (ext if ext is not None else []):
         peers = sorted("%s.%s" % (c.get("INSTANCE"), c.get("PORT")) for c in p.iter("CONNECTION"))
-        out["%s.%s" % (EXTERNAL, p.get("NAME"))] = ", ".join(peers) or "<unconnected>"
+        out["%s.%s" % (EXTERNAL, p.get("NAME"))] = ", ".join(peers) or UNCONNECTED
     return out
 
 
@@ -80,7 +82,7 @@ def bus_connectivity(mods):
     out = {}
     for key, bus, typ, vlnv in ifs:
         peers = sorted(k for k in members.get(bus, []) if k != key)
-        out[key] = "%s %s -> %s" % (typ, vlnv, ", ".join(peers) or "<unconnected>")
+        out[key] = "%s %s -> %s" % (typ, vlnv, ", ".join(peers) or UNCONNECTED)
     return out
 
 
@@ -117,18 +119,30 @@ def diff_maps(ref, dut, ignore=()):
     return diffs
 
 
+def diff_ports(ref, dut):
+    """diff_maps for port connectivity: a port missing on one side and
+    unconnected on the other is equivalent (an IP revision may expose extra
+    ports, e.g. AXI4 signals of an AXI4-Lite master that stay unconnected)."""
+    return [(k, a, b) for k, a, b in diff_maps(ref, dut)
+            if {a, b} != {None, UNCONNECTED}]
+
+
 def show(v):
     return "<missing>" if v is None else repr(v)
 
 
-def report(title, diffs, total):
-    if diffs:
-        print("[%s] %d differences (of %d)" % (title, len(diffs), total))
-        for key, a, b in diffs:
-            print("   DIFF %s: reference=%s design=%s" % (key, show(a), show(b)))
-    else:
-        print("[%s] OK (%d compared)" % (title, total))
-    return bool(diffs)
+def report(title, diffs, total, ignore=()):
+    """Print one section; differences matching an IGNORE glob are listed but
+    do not count.  Return True when a counted difference exists."""
+    ignored = [d for d in diffs if any(fnmatch.fnmatchcase(d[0], p) for p in ignore)]
+    counted = [d for d in diffs if d not in ignored]
+    status = "%d differences" % len(counted) if counted else "OK"
+    print("[%s] %s (%d compared, %d ignored)" % (title, status, total, len(ignored)))
+    for key, a, b in counted:
+        print("   DIFF    %s: reference=%s design=%s" % (key, show(a), show(b)))
+    for key, a, b in ignored:
+        print("   ignored %s: reference=%s design=%s" % (key, show(a), show(b)))
+    return bool(counted)
 
 
 def main(argv=None):
@@ -138,7 +152,9 @@ def main(argv=None):
     ap.add_argument("--tolerance", type=float, default=5.0,
                     help="allowed utilization difference in percent (default 5)")
     ap.add_argument("--ignore-param", action="append", default=[], metavar="CELL.PARAM",
-                    help="parameter excluded from the comparison (glob)")
+                    help="expected parameter difference (glob), listed but not counted")
+    ap.add_argument("--ignore-port", action="append", default=[], metavar="CELL.PORT",
+                    help="expected port connectivity difference (glob), listed but not counted")
     args = ap.parse_args(argv)
     try:
         roots = [load_hwh(p) for p in (args.ref, args.dut)]
@@ -151,10 +167,10 @@ def main(argv=None):
     a, b = cell_set(mods[0]), cell_set(mods[1])
     bad |= report("cells", diff_maps(a, b), len(set(a) | set(b)))
     a, b = parameters(mods[0]), parameters(mods[1])
-    ignore = list(IGNORED_PARAMS) + args.ignore_param
-    bad |= report("parameters", diff_maps(a, b, ignore), len(set(a) | set(b)))
+    bad |= report("parameters", diff_maps(a, b, IGNORED_PARAMS), len(set(a) | set(b)),
+                  args.ignore_param)
     a, b = port_connectivity(roots[0], mods[0]), port_connectivity(roots[1], mods[1])
-    bad |= report("ports", diff_maps(a, b), len(set(a) | set(b)))
+    bad |= report("ports", diff_ports(a, b), len(set(a) | set(b)), args.ignore_port)
     a, b = bus_connectivity(mods[0]), bus_connectivity(mods[1])
     bad |= report("bus interfaces", diff_maps(a, b), len(set(a) | set(b)))
     a, b = address_map(mods[0]), address_map(mods[1])

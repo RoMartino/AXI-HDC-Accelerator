@@ -40,6 +40,23 @@ def doctor(src, dst, hwh=(), sysdef=()):
             zout.writestr(item, data)
 
 
+sys.path.insert(0, BOARD_DIR)
+import compare_hwh  # noqa: E402
+
+
+class PortRuleTest(unittest.TestCase):
+
+    def test_absent_port_equals_unconnected_port(self):
+        # An IP revision may expose an extra, unconnected port (or the reference
+        # may list one that the rebuild drops): electrically the same.
+        self.assertEqual(compare_hwh.diff_ports({"a.x": "<unconnected>"}, {}), [])
+        self.assertEqual(compare_hwh.diff_ports({}, {"a.x": "<unconnected>"}), [])
+
+    def test_absent_port_differs_from_connected_port(self):
+        self.assertEqual(compare_hwh.diff_ports({"a.x": "b.y"}, {}),
+                         [("a.x", "b.y", None)])
+
+
 @unittest.skipUnless(os.path.isfile(V9_XSA), "V9 XSA not available")
 class CompareHwhTest(unittest.TestCase):
 
@@ -93,6 +110,14 @@ class CompareHwhTest(unittest.TestCase):
         code, out = run_tool(V9_XSA, self.bad)
         self.assertEqual(code, 1, out)
         self.assertIn("xlconcat_0.In1", out)
+
+    def test_ignored_port_is_not_a_failure(self):
+        doctor(V9_XSA, self.bad, hwh=[
+            ('<CONNECTION INSTANCE="axi_dma_0" PORT="s2mm_introut"/>',
+             '<CONNECTION INSTANCE="axi_gpio_0" PORT="gpio_io_o"/>')])
+        code, out = run_tool(V9_XSA, self.bad, "--ignore-port", "xlconcat_0.In[0-9]")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 ignored", out)
 
     def test_utilization_tolerance(self):
         doctor(V9_XSA, self.bad, sysdef=[('LUT="29082"', 'LUT="30245"')])   # +4.0 %

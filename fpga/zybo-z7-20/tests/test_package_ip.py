@@ -69,13 +69,23 @@ class PackagedIpTest(unittest.TestCase):
     def test_bus_interfaces_as_in_v9(self):
         names = {text(b, "spirit:name"): b
                  for b in self.root.iterfind("spirit:busInterfaces/spirit:busInterface", NS)}
+        # V9 (design_1.hwh) names the interfaces in upper case.
         self.assertEqual(sorted(names),
-                         ["m_axis", "s00_axi", "s00_axi_aclk", "s00_axi_aresetn", "s_axis"])
+                         ["M_AXIS", "S00_AXI", "S_AXIS", "s00_axi_aclk", "s00_axi_aresetn"])
         assoc = None
         for p in names["s00_axi_aclk"].iterfind("spirit:parameters/spirit:parameter", NS):
             if text(p, "spirit:name") == "ASSOCIATED_BUSIF":
                 assoc = text(p, "spirit:value")
-        self.assertEqual(sorted(assoc.split(":")), ["m_axis", "s00_axi", "s_axis"])
+        self.assertEqual(sorted(assoc.split(":")), ["M_AXIS", "S00_AXI", "S_AXIS"])
+
+    def test_register_window_is_named_reg0(self):
+        maps = list(self.root.iterfind("spirit:memoryMaps/spirit:memoryMap", NS))
+        self.assertEqual([text(m, "spirit:name") for m in maps], ["S00_AXI"])
+        self.assertEqual(text(maps[0], "spirit:addressBlock/spirit:name"), "reg0")
+        slave = [b for b in self.root.iterfind("spirit:busInterfaces/spirit:busInterface", NS)
+                 if text(b, "spirit:name") == "S00_AXI"][0]
+        ref = slave.find("spirit:slave/spirit:memoryMapRef", NS)
+        self.assertEqual(ref.get("{%s}memoryMapRef" % NS["spirit"]), "S00_AXI")
 
     def test_generics_exposed_with_safe_simd_values(self):
         params = {text(p, "spirit:name"): p

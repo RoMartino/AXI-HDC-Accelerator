@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# One step of the flow on the project created by project.tcl.
+#
+# Usage: vivado -mode batch -source tcl/run.tcl -tclargs STEP=<step> PROFILE=... KEY=VALUE...
+#   STEP=synth      synthesis (synth_1, global mode, one job)
+#   STEP=impl       implementation up to route_design (impl_1)
+#   STEP=bitstream  write_bitstream; copies OUT/hdc_zybo.bit
+#   STEP=xsa        OUT/hdc_zybo.xsa (fixed platform, bitstream included)
+#   STEP=reports    OUT/reports/: utilization, timing, power, DRC, summary.tsv
+
+source [file join [file dirname [info script]] common.tcl]
+set args [hdc_parse_args $argv]
+set step [dict get $args STEP]
+dict unset args STEP
+set argv2 {}
+dict for {k v} $args { lappend argv2 "$k=$v" }
+set cfg [hdc_config $argv2]
+set out [file normalize [dict get $cfg OUT]]
+set xpr [file join $out vivado $hdc_project.xpr]
+if {![file exists $xpr]} { error "project $xpr not found: run 'make project' first" }
+
+proc run_and_check {run to_step expected} {
+  set r [get_runs $run]
+  if {$to_step eq ""} {
+    launch_runs $run -jobs 1
+  } else {
+    launch_runs $run -to_step $to_step -jobs 1
+  }
+  wait_on_run $r
+  set status [get_property STATUS $r]
+  puts "HDC-FLOW: $run status: $status"
+  if {[string first $expected $status] < 0} {
+    error "$run did not complete ($status); see [get_property DIRECTORY $r]/runme.log"
+  }
+}
+
+proc copy_run_log {out run name} {
+  file mkdir [file join $out logs]
+  set log [file join [get_property DIRECTORY [get_runs $run]] runme.log]
+  if {[file exists $log]} { file copy -force $log [file join $out logs $name] }
+}
+
+# Numbers that the comparison with V9 and docs/results.md need.
+proc write_summary {out} {
+  set util [report_utilization -return_string]
+  set vals [dict create]
+  foreach {key label} {LUT {Slice LUTs} FF {Slice Registers} BRAM {Block RAM Tile} DSP {DSPs}} {
+    if {![regexp "\\|\\s*${label}\\*?\\s*\\|\\s*(\[0-9.\]+)" $util -> v]} {
+      error "cannot find '$label' in the utilization report"
+    }
+    dict set vals $key $v
+  }
+  set ts [report_timing_summary -no_detailed_paths -return_string]
+  if {![regexp {WNS\(ns\)\s+TNS\(ns\).*?\n\s*-+.*?\n\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)} \
+          $ts -> wns tns tns_fail tns_tot whs ths ths_fail]} {
+    error "cannot parse the design timing summary"
+  }
+  foreach k {wns tns tns_fail whs ths ths_fail} { dict set vals [string toupper $k] [set $k] }
+  report_drc -quiet -file [file join $out reports drc.rpt]
+  foreach sev {Error {Critical Warning} Warning Advisory} {
+    set n [llength [get_drc_violations -quiet -filter "SEVERITY == \"$sev\""]]
+    dict set vals "DRC_[string map {{ } _} [string toupper $sev]]" $n
+  }
+  set clk [get_clocks -quiet -of_objects [get_pins -hier -filter {NAME =~ */PS7_i/FCLKCLK[0]}]]
+  if {$clk ne ""} { dict set vals FCLK0_PERIOD_NS [get_property PERIOD $clk] }
+  set fh [open [file join $out reports summary.tsv] w]
+  dict for {k v} $vals { puts $fh "$k\t$v" }
+  close $fh
+  return $vals
+}
+
+proc collect_critical_warnings {out} {
+  set lines {}
+  foreach log [lsort [glob -nocomplain [file join $out logs *.log]]] {
+    set fh [open $log r]
+    set n 0
+    while {[gets $fh line] >= 0} {
+      incr n
+      if {[string match "CRITICAL WARNING:*" $line]} {
+        lappend lines "[file tail $log]:$n: $line"
+      }
+    }
+    close $fh
+  }
+  set fh [open [file join $out reports critical_warnings.txt] w]
+  puts $fh [join $lines \n]
+  close $fh
+  return [llength $lines]
+}
+
+open_project $xpr
+switch -- $step {
+  synth {
+    hdc_time_step $out synth {
+      reset_run synth_1
+      run_and_check synth_1 "" "synth_design Complete"
+    }
+    copy_run_log $out synth_1 synth_1.log
+  }
+  impl {
+    hdc_time_step $out impl {
+      reset_run impl_1
+      run_and_check impl_1 route_design "route_design Complete"
+    }
+    copy_run_log $out impl_1 impl_1.log
+  }
+  bitstream {
+    hdc_time_step $out bitstream {
+      run_and_check impl_1 write_bitstream "write_bitstream Complete"
+    }
+    copy_run_log $out impl_1 impl_1_bitstream.log
+    set bit [file join [get_property DIRECTORY [get_runs impl_1]] ${hdc_bd_name}_wrapper.bit]
+    file copy -force $bit [file join $out $hdc_project.bit]
+    puts "HDC-FLOW: wrote [file join $out $hdc_project.bit]"
+  }
+  xsa {
+    hdc_time_step $out xsa {
+      write_hw_platform -fixed -include_bit -force -file [file join $out $hdc_project.xsa]
+    }
+    puts "HDC-FLOW: wrote [file join $out $hdc_project.xsa]"
+  }
+  reports {
+    hdc_time_step $out reports {
+      set rdir [file join $out reports]
+      file mkdir $rdir
+      open_run synth_1 -name synth_1
+      report_utilization -file [file join $rdir utilization_synth.rpt]
+      close_design
+      open_run impl_1
+      report_utilization -file [file join $rdir utilization.rpt]
+      report_utilization -hierarchical -hierarchical_depth 4 \
+        -file [file join $rdir utilization_hier.rpt]
+      report_timing_summary -max_paths 20 -report_unconstrained \
+        -file [file join $rdir timing_summary.rpt]
+      report_power -file [file join $rdir power.rpt]
+      report_methodology -file [file join $rdir methodology.rpt]
+      report_clock_utilization -file [file join $rdir clock_utilization.rpt]
+      set vals [write_summary $out]
+      set ncw [collect_critical_warnings $out]
+    }
+    puts "HDC-FLOW: summary $vals"
+    puts "HDC-FLOW: $ncw critical warnings listed in reports/critical_warnings.txt"
+  }
+  default { error "unknown STEP '$step'" }
+}
+close_project

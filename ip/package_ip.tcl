@@ -128,10 +128,20 @@ foreach required {s00_axi s_axis m_axis s00_axi_aclk s00_axi_aresetn} {
     error "bus interface $required was not inferred"
   }
 }
+# V9 names the data interfaces in upper case (S00_AXI, S_AXIS, M_AXIS).
+foreach {inferred v9name} {s00_axi S00_AXI s_axis S_AXIS m_axis M_AXIS} {
+  set bi [ipx::get_bus_interfaces $inferred -of_objects $core]
+  set_property name $v9name $bi
+  set_property display_name $v9name $bi
+}
+set mm [ipx::get_memory_maps s00_axi -of_objects $core]
+set_property name S00_AXI $mm
+set_property display_name S00_AXI $mm
+set_property slave_memory_map_ref S00_AXI [ipx::get_bus_interfaces S00_AXI -of_objects $core]
 set clkif [ipx::get_bus_interfaces s00_axi_aclk -of_objects $core]
 set assoc [ipx::get_bus_parameters -quiet ASSOCIATED_BUSIF -of_objects $clkif]
 if {$assoc eq ""} { set assoc [ipx::add_bus_parameter ASSOCIATED_BUSIF $clkif] }
-set_property value s00_axi:s_axis:m_axis $assoc
+set_property value S00_AXI:S_AXIS:M_AXIS $assoc
 
 # Parameter validation: SIMD is a power of two (the legacy XML accepted 0).
 proc restrict_list {core param values} {
