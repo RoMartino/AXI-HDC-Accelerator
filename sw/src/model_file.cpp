@@ -254,7 +254,8 @@ Model ModelFile::deserialize(Span<const std::uint8_t> b, const std::string& sour
                std::to_string(expected) + " bytes)");
   if (b.size() > header + expected)
     throw fail(std::to_string(b.size() - header - expected) + " trailing bytes after the payload");
-  if (payload_crc != crc32(Span<const std::uint8_t>(b.data() + header, expected))) {
+  if (payload_crc !=
+      crc32(Span<const std::uint8_t>(b.data() + header, static_cast<std::size_t>(expected)))) {
     throw Error(Errc::ChecksumMismatch,
                 source + ": payload CRC-32 mismatch (corrupted vectors or counts)");
   }
