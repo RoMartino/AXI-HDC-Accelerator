@@ -158,7 +158,9 @@ default 1) is the software reset of the accelerator.
 
 Only `gpio` changes the topology: one extra cell and the FIFO and accelerator
 reset nets (`compare-v9` would list exactly these; it is run for profile `v9`
-only).
+only). Built with the legacy IP (`STREAM_RESET=gpio`, otherwise profile `v9`):
+PS7 and `ps7_init` identical to V9, 28 248 LUT, 26 043 FF, WNS +0.016 ns,
+WHS +0.055 ns.
 
 **Constraints.** `constraints/zybo-z7-20.xdc` places `rst_status_0` on LED LD0
 (M14, LVCMOS33). The PS7 IP constrains DDR and MIO and creates the FCLK_CLK0
