@@ -1,0 +1,321 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+"""Tests of the v2 operations of hdcref.ops (spec section 4, plan item P1.1)."""
+
+import numpy as np
+import pytest
+
+from hdcref import ops
+
+CBS = (4, 8, 16)
+
+
+def random_hv(gen, d):
+    return gen.integers(0, 2**32, size=d // 32, dtype=np.uint32)
+
+
+def random_counters(gen, d, cb):
+    values = gen.integers(0, 2**cb, size=d, dtype=np.int64)
+    return ops.counters_from_list(values, cb), values
+
+
+def unit_hv(d, dim):
+    hv = np.zeros(d // 32, dtype=np.uint32)
+    hv[dim // 32] = np.uint32(1 << (dim % 32))
+    return hv
+
+
+@pytest.fixture
+def gen():
+    return np.random.default_rng(20261125)
+
+
+# --- representation helpers --------------------------------------------------------------------
+
+
+def test_bits_roundtrip(gen):
+    hv = random_hv(gen, 256)
+    bits = ops.hv_to_bits(hv)
+    assert bits.shape == (256,)
+    assert int(bits[33]) == (int(hv[1]) >> 1) & 1
+    np.testing.assert_array_equal(ops.bits_to_hv(bits), hv)
+
+
+@pytest.mark.parametrize("cb", CBS + (32,))
+def test_counters_roundtrip(gen, cb):
+    acc, values = random_counters(gen, 256, cb)
+    assert acc.dtype == np.uint32
+    assert acc.shape == (256 * cb // 32,)
+    np.testing.assert_array_equal(ops.counters_to_list(acc, 256, cb), values)
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_counter_layout_v2_is_natural(cb):
+    # Spec section 4: the counter of dimension i is in word i // (32 / cb), bit field
+    # (i mod (32 / cb)) * cb.
+    d = 1024
+    per_word = 32 // cb
+    for dim in (0, 1, per_word - 1, per_word, 37, 511, 1023):
+        acc, overflow = ops.bundle(ops.zero_counters(d, cb), unit_hv(d, dim), cb)
+        assert not overflow
+        expected = np.zeros(d * cb // 32, dtype=np.uint32)
+        expected[dim // per_word] = np.uint32(1 << ((dim % per_word) * cb))
+        np.testing.assert_array_equal(acc, expected)
+
+
+def test_counters_from_list_rejects_out_of_range():
+    with pytest.raises(ValueError):
+        ops.counters_from_list(np.full(32, 16, dtype=np.int64), 4)
+    with pytest.raises(ValueError):
+        ops.counters_from_list(np.full(32, -1, dtype=np.int64), 4)
+
+
+# --- BIND --------------------------------------------------------------------------------------
+
+
+def test_bind_is_xor(gen):
+    a, b = random_hv(gen, 1024), random_hv(gen, 1024)
+    out = ops.bind(a, b)
+    assert out.dtype == np.uint32
+    np.testing.assert_array_equal(out, a ^ b)
+
+
+def test_bind_rejects_shape_mismatch(gen):
+    with pytest.raises(ValueError):
+        ops.bind(random_hv(gen, 1024), random_hv(gen, 512))
+
+
+@pytest.mark.parametrize("bad", [np.zeros(4, dtype=np.int64), np.zeros((2, 2), dtype=np.uint32),
+                                 [0, 1, 2, 3]])
+def test_ops_reject_non_hv_inputs(bad):
+    with pytest.raises((TypeError, ValueError)):
+        ops.bind(bad, np.zeros(4, dtype=np.uint32))
+
+
+# --- BUNDLE and CLIP ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cb", CBS)
+@pytest.mark.parametrize("d", [256, 1024])
+def test_clip_of_single_bundle_is_identity_v2(gen, cb, d):
+    x = random_hv(gen, d)
+    acc, overflow = ops.bundle(ops.zero_counters(d, cb), x, cb)
+    assert not overflow
+    np.testing.assert_array_equal(ops.clip(acc, 1, cb), x)
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_bundle_adds_one_per_set_bit(gen, cb):
+    d = 256
+    acc, values = random_counters(gen, d, cb)
+    values = np.minimum(values, 2**cb - 2)  # keep away from the wrap
+    acc = ops.counters_from_list(values, cb)
+    x = random_hv(gen, d)
+    out, overflow = ops.bundle(acc, x, cb)
+    assert not overflow
+    np.testing.assert_array_equal(ops.counters_to_list(out, d, cb),
+                                  values + ops.hv_to_bits(x))
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_bundle_wraps_modulo_2_cb_with_overflow(gen, cb):
+    d = 256
+    full = ops.counters_from_list(np.full(d, 2**cb - 1, dtype=np.int64), cb)
+    ones = np.full(d // 32, 0xFFFFFFFF, dtype=np.uint32)
+    out, overflow = ops.bundle(full, ones, cb)
+    assert overflow is True
+    np.testing.assert_array_equal(out, ops.zero_counters(d, cb))
+    # Only the dimensions whose bit is 1 wrap.
+    x = random_hv(gen, d)
+    out, overflow = ops.bundle(full, x, cb)
+    assert overflow is True
+    expected = np.where(ops.hv_to_bits(x) == 1, 0, 2**cb - 1)
+    np.testing.assert_array_equal(ops.counters_to_list(out, d, cb), expected)
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_bundle_full_counters_with_zero_hv_no_overflow(cb):
+    d = 256
+    full = ops.counters_from_list(np.full(d, 2**cb - 1, dtype=np.int64), cb)
+    out, overflow = ops.bundle(full, np.zeros(d // 32, dtype=np.uint32), cb)
+    assert overflow is False
+    np.testing.assert_array_equal(out, full)
+
+
+def test_bundle_rejects_wrong_counter_block_size(gen):
+    with pytest.raises(ValueError):
+        ops.bundle(ops.zero_counters(256, 8), random_hv(gen, 256), 16)
+
+
+@pytest.mark.parametrize("cb", [0, 3, 5, 12, 64])
+def test_unsupported_counter_bits_rejected(cb):
+    with pytest.raises(ValueError):
+        ops.zero_counters(256, cb)
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_clip_tie_with_even_n_gives_zero(cb):
+    d = 256
+    n = 2 if cb == 4 else 10
+    values = np.zeros(d, dtype=np.int64)
+    values[0] = n // 2        # tie -> 0
+    values[1] = n // 2 + 1    # strict majority -> 1
+    values[2] = n // 2 - 1    # minority -> 0
+    values[3] = n             # all -> 1
+    out = ops.clip(ops.counters_from_list(values, cb), n, cb)
+    assert ops.hv_to_bits(out)[:4].tolist() == [0, 1, 0, 1]
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_clip_odd_n_threshold(cb):
+    d = 256
+    n = 3
+    values = np.zeros(d, dtype=np.int64)
+    values[0] = 1   # floor(3/2) = 1 -> 0
+    values[1] = 2   # > 1 -> 1
+    out = ops.clip(ops.counters_from_list(values, cb), n, cb)
+    assert ops.hv_to_bits(out)[:2].tolist() == [0, 1]
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_clip_n_zero_sets_nonzero_counters(cb):
+    values = np.zeros(256, dtype=np.int64)
+    values[5] = 1
+    out = ops.clip(ops.counters_from_list(values, cb), 0, cb)
+    assert np.flatnonzero(ops.hv_to_bits(out)).tolist() == [5]
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_clip_rejects_n_not_fitting_in_cb_bits(cb):
+    acc = ops.zero_counters(256, cb)
+    ops.clip(acc, 2**cb - 1, cb)  # largest legal N
+    with pytest.raises(ValueError):
+        ops.clip(acc, 2**cb, cb)
+    with pytest.raises(ValueError):
+        ops.clip(acc, -1, cb)
+
+
+def test_unknown_layout_rejected():
+    with pytest.raises(ValueError):
+        ops.clip(ops.zero_counters(256, 16), 1, 16, layout="v3")
+
+
+# --- PERM --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("simd", [1, 4, 8, 16, 32])
+def test_permute_by_r_is_identity(gen, simd):
+    d = 1024
+    rows = d // (32 * simd)
+    x = random_hv(gen, d)
+    np.testing.assert_array_equal(ops.permute(x, rows, simd), x)
+    np.testing.assert_array_equal(ops.permute(x, 0, simd), x)
+    np.testing.assert_array_equal(ops.permute(x, 3 * rows, simd), x)
+
+
+@pytest.mark.parametrize("a,b", [(0, 1), (1, 1), (2, 5), (7, 9), (31, 2), (100, 1000)])
+def test_permute_composes(gen, a, b):
+    x = random_hv(gen, 1024)
+    np.testing.assert_array_equal(ops.permute(ops.permute(x, a, 4), b, 4),
+                                  ops.permute(x, a + b, 4))
+
+
+def test_permute_granularity_is_a_row(gen):
+    # D = 1024, SIMD = 16: a row is 512 bits, R = 2, so rotating by 2 rows is the identity.
+    x = random_hv(gen, 1024)
+    np.testing.assert_array_equal(ops.permute(x, 2, 16), x)
+    swapped = ops.permute(x, 1, 16)
+    np.testing.assert_array_equal(swapped[:16], x[16:])
+    np.testing.assert_array_equal(swapped[16:], x[:16])
+
+
+def test_permute_moves_row_r_to_row_r_plus_k(gen):
+    # rd.row[(r + k) mod R] = rs1.row[r] (direction of the v1 RTL, see the docstring).
+    d, simd, k = 1024, 4, 3
+    rows = d // (32 * simd)
+    x = random_hv(gen, d)
+    out = ops.permute(x, k, simd)
+    for r in range(rows):
+        dst = (r + k) % rows
+        np.testing.assert_array_equal(out[dst * simd:(dst + 1) * simd], x[r * simd:(r + 1) * simd])
+
+
+def test_permute_rejects_partial_rows(gen):
+    with pytest.raises(ValueError):
+        ops.permute(random_hv(gen, 256), 1, 16)
+
+
+@pytest.mark.parametrize("simd", [0, 3, 64])
+def test_permute_rejects_bad_simd(gen, simd):
+    with pytest.raises(ValueError):
+        ops.permute(random_hv(gen, 4096), 1, simd)
+
+
+@pytest.mark.parametrize("k", [-1, 2**32])
+def test_permute_rejects_k_outside_operand_register(gen, k):
+    with pytest.raises(ValueError):
+        ops.permute(random_hv(gen, 1024), k, 4)
+
+
+def test_permute_accepts_largest_operand(gen):
+    x = random_hv(gen, 1024)
+    rows = 1024 // (32 * 4)
+    np.testing.assert_array_equal(ops.permute(x, 2**32 - 1, 4),
+                                  ops.permute(x, (2**32 - 1) % rows, 4))
+
+
+# --- SIM (Hamming distance) and SEARCH ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("d", [256, 1024, 16384])
+def test_hamming_self_and_complement(gen, d):
+    x = random_hv(gen, d)
+    assert ops.hamming(x, x) == 0
+    assert ops.hamming(x, ~x) == d
+    assert isinstance(ops.hamming(x, x), int)
+
+
+def test_hamming_counts_differing_bits(gen):
+    x = random_hv(gen, 1024)
+    y = x.copy()
+    y[0] ^= np.uint32(0b1011)
+    y[31] ^= np.uint32(0x80000000)
+    assert ops.hamming(x, y) == 4
+
+
+def test_search_returns_first_minimum_on_ties(gen):
+    d = 1024
+    q = random_hv(gen, d)
+    far = ~q
+    near1 = q.copy()
+    near1[3] ^= np.uint32(0xF)
+    near2 = q.copy()
+    near2[7] ^= np.uint32(0xF0)
+    classes = np.stack([far, near1, near2, near1])
+    assert ops.search(q, classes) == (1, 4)
+
+
+def test_search_exact_match_and_single_class(gen):
+    q = random_hv(gen, 256)
+    assert ops.search(q, q[np.newaxis, :]) == (0, 0)
+    classes = np.stack([~q, q, q])
+    assert ops.search(q, classes) == (1, 0)
+
+
+def test_search_works_beyond_8192_dimensions(gen):
+    # v1 started the search at a fixed distance of 8192; v2 has no such cap.
+    d = 16384
+    q = random_hv(gen, d)
+    c1 = ~q
+    c1[:20] = q[:20]                 # distance 16384 - 640 = 15744
+    c0 = ~q                          # distance 16384
+    classes = np.stack([c0, c1])
+    assert ops.search(q, classes) == (1, 15744)
+
+
+def test_search_rejects_bad_classes(gen):
+    q = random_hv(gen, 256)
+    with pytest.raises(ValueError):
+        ops.search(q, np.zeros((0, 8), dtype=np.uint32))
+    with pytest.raises(ValueError):
+        ops.search(q, np.zeros((2, 4), dtype=np.uint32))
