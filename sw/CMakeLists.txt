@@ -40,6 +40,9 @@ add_library(hdc
   src/ops.cpp
   src/rng.cpp
   src/version.cpp
+  src/hw/barrier.cpp
+  src/hw/clock.cpp
+  src/hw/memory.cpp
   src/hw/register_bus.cpp
 )
 add_library(hdc::hdc ALIAS hdc)
