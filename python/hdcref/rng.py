@@ -103,7 +103,10 @@ class Xoshiro128ss:
 
         Meant for reference tests; the state must not be all zero.
         """
-        words = [int(w) for w in state]
+        words = list(state)
+        if any(isinstance(w, bool) or not isinstance(w, (int, np.integer)) for w in words):
+            raise TypeError("state must contain integers")
+        words = [int(w) for w in words]
         if len(words) != 4 or any(not 0 <= w <= _MASK32 for w in words):
             raise ValueError("state must be four integers in [0, 2**32)")
         if not any(words):

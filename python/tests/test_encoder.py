@@ -169,3 +169,34 @@ def test_encode_rejects_inconsistent_inputs():
         encode(np.array([0, 1, 2]), bv, lv, 16)           # 3 features, 4 base vectors
     with pytest.raises(ValueError):
         encode(np.array([0, 1, 2, 3]), bv, make_level_vectors(rng, 4, 512), 16)
+
+
+# --- error types (TypeError for types, ValueError for values and shapes) -----------------------
+
+
+def test_encode_error_types():
+    rng = Xoshiro128ss(1)
+    bv = make_base_vectors(rng, 4, 256)
+    lv = make_level_vectors(rng, 4, 256)
+    q = np.array([0, 1, 2, 3])
+    with pytest.raises(TypeError):
+        encode(q, bv.astype(np.int64), lv, 16)
+    with pytest.raises(TypeError):
+        encode(q, bv, lv.astype(np.uint64), 16)
+    with pytest.raises(TypeError):
+        encode(q.astype(np.float64), bv, lv, 16)
+    with pytest.raises(ValueError):
+        encode(q, bv.reshape(-1), lv, 16)
+
+
+def test_generation_error_types():
+    with pytest.raises(TypeError):
+        make_base_vectors(Xoshiro128ss(1), 1.5, 256)
+    with pytest.raises(ValueError):
+        make_base_vectors(Xoshiro128ss(1), 0, 256)
+    with pytest.raises(TypeError):
+        make_level_vectors(Xoshiro128ss(1), "4", 256)
+    with pytest.raises(TypeError):
+        Quantizer("4", np.array([0.0]), np.array([1.0]))
+    with pytest.raises(ValueError):
+        Quantizer(0, np.array([0.0]), np.array([1.0]))

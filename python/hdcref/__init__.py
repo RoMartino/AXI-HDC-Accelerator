@@ -17,7 +17,15 @@ Representation (contract K2)
 
 Modules: :mod:`hdcref.ops` (operations), :mod:`hdcref.rng` (specified PRNG),
 :mod:`hdcref.encoder` and :mod:`hdcref.classifier` (record encoding, single-pass training,
-prediction), :mod:`hdcref.vectors` (``hdcvec`` golden-vector format and exporter).
+prediction), :mod:`hdcref.hdcvec` (the ``hdcvec`` golden-vector format) and
+:mod:`hdcref.vectors` (generation, verification and ``python -m hdcref.vectors export``).
+
+Errors
+------
+Every function validates its arguments and never guesses. A value of the wrong type (not an
+integer, not a ``numpy.ndarray``, wrong ``dtype`` such as ``int64`` instead of ``uint32``)
+raises :class:`TypeError`; a value of the right type with a wrong shape, size or range raises
+:class:`ValueError`.
 """
 
 from . import classifier, encoder, ops, rng

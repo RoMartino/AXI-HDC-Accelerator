@@ -35,8 +35,10 @@ from .rng import Xoshiro128ss
 
 
 def _check_count(value: int, name: str, minimum: int = 1) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
-        raise ValueError(f"{name} must be an integer >= {minimum}, got {value!r}")
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be an integer, got {type(value).__name__}")
+    if value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}, got {value}")
     return int(value)
 
 
@@ -193,11 +195,15 @@ def encode(q: np.ndarray, bv: np.ndarray, lv: np.ndarray, cb: int) -> np.ndarray
         The encoded HV of ``d`` dimensions.
     """
     q = np.asarray(q)
-    if q.ndim != 1 or q.size == 0 or not np.issubdtype(q.dtype, np.integer):
-        raise ValueError(f"q must be a non-empty 1-D integer array, got {q.dtype} {q.shape}")
+    if not np.issubdtype(q.dtype, np.integer):
+        raise TypeError(f"q must contain integers, got dtype {q.dtype}")
+    if q.ndim != 1 or q.size == 0:
+        raise ValueError(f"q must be a non-empty 1-D array, got shape {q.shape}")
     for name, arr in (("bv", bv), ("lv", lv)):
-        if not isinstance(arr, np.ndarray) or arr.dtype != np.uint32 or arr.ndim != 2:
-            raise ValueError(f"{name} must be a 2-D uint32 array")
+        if not isinstance(arr, np.ndarray) or arr.dtype != np.uint32:
+            raise TypeError(f"{name} must be a numpy.ndarray of dtype uint32")
+        if arr.ndim != 2:
+            raise ValueError(f"{name} must be 2-D, got shape {arr.shape}")
     features = q.size
     if bv.shape[0] != features:
         raise ValueError(f"{features} features but {bv.shape[0]} base vectors")

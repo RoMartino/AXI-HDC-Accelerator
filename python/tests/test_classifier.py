@@ -177,3 +177,18 @@ def test_iris_pipeline_is_deterministic():
     acc_b, protos_b = run_iris(1)
     assert acc_a == acc_b
     np.testing.assert_array_equal(protos_a, protos_b)
+
+
+def test_train_error_types():
+    encoded = random_hvs(Xoshiro128ss(8), 3, 256)
+    labels = np.array([0, 1, 0])
+    with pytest.raises(TypeError):
+        train(encoded.astype(np.int64), labels, 2, 16)
+    with pytest.raises(TypeError):
+        train(encoded, labels.astype(np.float64), 2, 16)
+    with pytest.raises(TypeError):
+        train(encoded, labels, "2", 16)
+    with pytest.raises(ValueError):
+        train(encoded, labels, 0, 16)
+    with pytest.raises(ValueError):
+        train(encoded.reshape(-1), labels, 2, 16)

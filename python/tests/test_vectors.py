@@ -2,6 +2,7 @@
 # Copyright (c) 2025-2026 Rocco Martino
 """Tests of the hdcvec golden-vector format and exporter (plan item P1.5)."""
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -272,3 +273,102 @@ def test_tracked_vectors_carry_the_license_header():
         assert head[1].startswith("config ")
         assert head[2] == "# SPDX-License-Identifier: Apache-2.0"
         assert head[3] == "# Copyright (c) 2025-2026 Rocco Martino"
+
+
+# --- fix round 1: format module, validation and error reporting -------------------------------
+
+
+def test_format_lives_in_its_own_module():
+    from hdcref import hdcvec
+
+    for name in ("read", "loads", "dumps", "write", "index", "file_name", "parse_file_name",
+                 "Case", "Config", "VectorFile", "check_schema", "SCHEMA", "OPS"):
+        assert getattr(vectors, name) is getattr(hdcvec, name)
+    # The format module depends only on numpy and the standard library.
+    assert not {"ops", "encoder", "classifier", "rng"} & set(vars(hdcvec))
+
+
+def test_schema_covers_every_op_and_is_documented():
+    from hdcref import hdcvec
+
+    assert set(hdcvec.SCHEMA) == set(hdcvec.OPS)
+    for op in hdcvec.OPS:
+        assert re.search(rf"^ +{op} ", hdcvec.__doc__, re.MULTILINE), op
+
+
+def test_parser_rejects_seed_beyond_64_bits():
+    text = "hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=18446744073709551616\n"
+    with pytest.raises(ValueError, match="line 2"):
+        vectors.loads(text)
+    vectors.loads(text.replace("18446744073709551616", "18446744073709551615"))
+
+
+def test_index_skips_stray_file_names_with_a_warning(tmp_path):
+    (tmp_path / "sim_d256_s16_cb16_v2.hdcvec").write_text("hdcvec 1\n")
+    (tmp_path / "notes.hdcvec").write_text("stray\n")
+    with pytest.warns(UserWarning, match="notes.hdcvec"):
+        assert vectors.index(tmp_path) == [("sim", 256, 16, 16, "v2")]
+
+
+def test_check_flags_stray_files(tmp_path):
+    env = {"PYTHONPATH": str(REPO_ROOT / "python")}
+    cmd = [sys.executable, "-m", "hdcref.vectors", "export", "--out", str(tmp_path), "--cases", "0"]
+    subprocess.run(cmd, check=True, env=env, capture_output=True)
+    (tmp_path / "notes.hdcvec").write_text("stray\n")
+    out = subprocess.run(cmd + ["--check"], env=env, capture_output=True, text=True)
+    assert out.returncode == 1
+    assert "unexpected: notes.hdcvec" in out.stderr
+
+
+def _one_case(**changes):
+    case = Case("c0", "sim", {}, {"a": np.zeros(2, dtype=np.uint32),
+                                  "b": np.ones(2, dtype=np.uint32)}, {"distance": 2})
+    for key, value in changes.items():
+        setattr(case, key, value)
+    return VectorFile(Config(d=64, simd=1, cb=16, layout="v2", seed=1), [case])
+
+
+@pytest.mark.parametrize("changes,error", [
+    ({"id": "bad id"}, ValueError), ({"id": "a=b"}, ValueError), ({"op": "nope"}, ValueError),
+    ({"params": {"q": 1}}, ValueError), ({"params": {"k": -1}}, ValueError),
+    ({"inputs": {"1a": np.zeros(2, dtype=np.uint32)}}, ValueError),
+    ({"inputs": {"a": np.zeros(0, dtype=np.uint32)}}, ValueError),
+    ({"inputs": {"a": np.zeros(2, dtype=np.int64)}}, TypeError),
+    ({"outputs": {"distance": -2}}, ValueError), ({"outputs": {"distance": 2.5}}, TypeError),
+])
+def test_dumps_enforces_the_grammar(changes, error):
+    with pytest.raises(error):
+        vectors.dumps(_one_case(**changes))
+
+
+def test_dumps_rejects_invalid_config():
+    vf = _one_case()
+    vf.config = Config(d=64, simd=1, cb=16, layout="v2", seed=2**64)
+    with pytest.raises(ValueError):
+        vectors.dumps(vf)
+
+
+def test_verify_cites_the_case_for_a_missing_parameter():
+    vf = vectors.generate("clip", 256, 16, 8, "v2", cases=1)
+    del vf.cases[0].params["n"]
+    with pytest.raises(AssertionError, match=f"case {vf.cases[0].id} .*parameter"):
+        vectors.verify(vf)
+
+
+def test_verify_cites_the_case_for_a_missing_input():
+    vf = vectors.generate("bind", 256, 16, 16, "v2", cases=1)
+    del vf.cases[0].inputs["b"]
+    with pytest.raises(AssertionError, match=f"case {vf.cases[0].id} .*input"):
+        vectors.verify(vf)
+
+
+def test_verify_cites_the_case_for_inconsistent_sizes():
+    vf = vectors.generate("search", 256, 16, 16, "v2", cases=1)
+    vf.cases[0].params["classes"] += 1
+    with pytest.raises(AssertionError, match=f"case {vf.cases[0].id}"):
+        vectors.verify(vf)
+
+
+def test_generate_rejects_a_non_integer_case_count():
+    with pytest.raises(TypeError):
+        vectors.generate("bind", 256, 16, 16, "v2", cases="3")

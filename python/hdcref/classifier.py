@@ -19,14 +19,19 @@ from . import ops
 
 
 def _check_samples(encoded: np.ndarray, labels: np.ndarray, n_classes: int) -> np.ndarray:
-    if not isinstance(encoded, np.ndarray) or encoded.dtype != np.uint32 or encoded.ndim != 2:
-        raise ValueError("encoded must be a 2-D uint32 array of shape (n_samples, d // 32)")
-    if isinstance(n_classes, bool) or not isinstance(n_classes, (int, np.integer)) \
-            or n_classes < 1:
-        raise ValueError(f"n_classes must be an integer >= 1, got {n_classes!r}")
+    if not isinstance(encoded, np.ndarray) or encoded.dtype != np.uint32:
+        raise TypeError("encoded must be a numpy.ndarray of dtype uint32")
+    if encoded.ndim != 2:
+        raise ValueError(f"encoded must have shape (n_samples, d // 32), got {encoded.shape}")
+    if isinstance(n_classes, bool) or not isinstance(n_classes, (int, np.integer)):
+        raise TypeError(f"n_classes must be an integer, got {type(n_classes).__name__}")
+    if n_classes < 1:
+        raise ValueError(f"n_classes must be >= 1, got {n_classes}")
     labels = np.asarray(labels)
-    if labels.ndim != 1 or not np.issubdtype(labels.dtype, np.integer):
-        raise ValueError("labels must be a 1-D integer array")
+    if not np.issubdtype(labels.dtype, np.integer):
+        raise TypeError(f"labels must be integers, got dtype {labels.dtype}")
+    if labels.ndim != 1:
+        raise ValueError(f"labels must be 1-D, got shape {labels.shape}")
     if labels.size != encoded.shape[0]:
         raise ValueError(f"{encoded.shape[0]} samples but {labels.size} labels")
     bad = np.flatnonzero((labels < 0) | (labels >= n_classes))
