@@ -1,196 +1,97 @@
 # AXI HDC Accelerator
 
-Hardware Accelerator for Hyperdimensional Computing (HDC) on Xilinx Zynq SoCs, featuring AXI4-Stream/Lite interfaces and a comprehensive C++ driver API.
+An open-source FPGA accelerator for Hyperdimensional Computing (HDC) on Xilinx Zynq-7000 SoCs,
+controlled over AXI4-Lite and fed over AXI-Stream through an AXI DMA. The v2 rework aims to add
+a C++ library, an executable Python reference model and a scripted build flow for the Digilent
+Zybo Z7-20; these are being developed in separate work packages and are not all in the
+repository yet (see Status).
 
-## Overview
+## Status
 
-This project provides a complete hardware/software stack for accelerating Hyperdimensional Computing operations on Xilinx FPGA platforms (targeted for Zynq). It includes:
-- **HDL Source**: VHDL/SystemVerilog implementation of HDC functional units (Binding, Bundling, Permutation, Similarity, etc.).
-- **IP Core**: Packaged AXI4 peripheral ready for Vivado integration.
-- **Software Stack**: C++ drivers and higher-level HDC classes for Training and Inference.
-- **Automation**: TCL scripts to regenerate Vivado Block Designs (BD).
-- **Example Applications**: Full classification flow (Train/Test) using datasets like Iris, ISOLET, etc.
+This branch is the **v2.0.0 rework** of the project, in progress. Tag
+[`v1.0.0`](../../tree/v1.0.0) is the version that accompanies the publication cited
+[below](#related-publication). Sections marked *to be completed in v2.0.0* are placeholders:
+they are filled in only once the corresponding feature has been verified, and nothing in this
+README should be read as a verified claim until the section is complete.
 
-The accelerator offloads computationally intensive HD vector operations from the ARM CPU to the FPGA logic, using SIMD parallelism.
+| Configuration | Board | Status |
+|---|---|---|
+| (table of tested configurations: SIMD width, counter bits, clock, resources, results) | Zybo Z7-20 | to be completed in v2.0.0 |
+
+## What it is
+
+The accelerator offloads the vector operations of HDC from the ARM processor of a Zynq SoC to
+programmable logic: binding, bundling with clipping, permutation, similarity (Hamming distance)
+and associative search over binary hypervectors, working on a local scratchpad memory. The
+processing system configures it through memory-mapped registers and moves hypervectors with an
+AXI DMA.
 
 ## Features
 
-- **Hardware Accelerated Operators**:
-  - `BINDING`: Element-wise XOR.
-  - `BUNDLING`: Counter-based bundling.
-  - `PERMUTATION`: Cyclic shift permutation.
-  - `SIMILARITY`: Hamming distance.
-  - `ASSOCIATIVE SEARCH`: Associative memory search.
-  - `CLIPPING`: Majority rule.
-- **Configurable Architecture**:
-  - Parametric SIMD width (4, 8, 16, 32).
-  - Configurable HV size (Power of 2).
-- **AXI Integration**:
-  - **AXI4-Lite**: Control registers and status monitoring.
-  - **AXI DMA**: High-speed data transfer (Stream) for vector loading/storing.
-- **Scratchpad Memory (SPM)**: Internal multi-bank memory for fast operand access.
+The list below states the intended scope of v2.0.0; each item is checked against the test
+evidence before the release.
 
-## Repository Structure
+* Operations: bind, bundle, clip, permute, similarity, search. *Exact semantics, with the
+  tests that prove them: to be completed in v2.0.0.*
+* Configurable parallelism (SIMD width), counter width and scratchpad address width. *Tested
+  combinations: to be completed in v2.0.0.*
+* AXI4-Lite register interface and AXI-Stream data path. *Register map: to be completed in
+  v2.0.0.*
+* C++17 library with a software backend and a hardware backend. *To be completed in v2.0.0.*
+* Python reference model (`hdcref`) and golden test vectors shared by Python, C++ and RTL.
+  *To be completed in v2.0.0.*
+* Example classification datasets with a reproducible preparation script
+  ([`datasets/`](datasets/README.md)).
 
-```
-├── automation/          # TCL scripts to regenerate Vivado Block Designs
-├── hdl/                 # VHDL source code for the Accelerator
-│   ├── Controllers/     # Control logic (AXI, Exception, Pipeline)
-│   ├── FUs/             # Functional Units (Binding, Similarity, etc.)
-│   └── Packages/        # VHDL Configuration Packages (HDC_PKG.vhd)
-├── ip/                  # Packaged IP core for Vivado
-├── lib/                 # Software stack (runs on Zynq Application CPU)
-│   ├── src/             # Driver implementation (hdc_class.cpp)
-│   ├── inc/             # Headers and Configuration (config.hpp)
-│   └── example/         # Test applications and Classification demo
-├── petalinux/           # Petalinux build artifacts and HW definitions
-│   ├── hw/              # Hardware export (.xsa file)
-│   └── boot/            # Boot images
-└── tb/                  # SystemVerilog Testbench
+## Quickstart
+
+*To be completed in v2.0.0.*
+
+1. Prebuilt images and bitstreams: *to be completed in v2.0.0.*
+2. Build from source (hardware flow, software library): *to be completed in v2.0.0.*
+3. Run a classification example on the board: *to be completed in v2.0.0.*
+
+What can be run today from a checkout: prepare the example datasets and run their tests.
+
+```sh
+python3 datasets/prepare.py iris
+python3 -m pytest datasets/tests
 ```
 
-## Prerequisites
+## Repository layout
 
-### Hardware
-- Xilinx Zynq-7000 or Zynq UltraScale+ Board (Design supports Zynq architecture).
+Target layout of v2.0.0. Directories are added as the work packages land; legacy v1 directories
+(`hdl/`, `ip/HDC_ACCL_IP/`, `lib/`, `tb/`, `automation/`, `petalinux/`) remain only until the
+migration is complete and are not described here.
 
-### Software
-- **Vivado Design Suite**: For hardware synthesis and bitstream generation.
-- **Petalinux**: For building the embedded Linux image.
-- **ARM GCC Toolchain**: For compiling the C++ application (usually provided by Petalinux SDK).
+```
+rtl/                  VHDL-2008 sources: register map, top level, AXI, core, functional units, memories
+sim/                  cocotb and xsim testbenches (unit, top level, wrappers)
+ip/                   Vivado IP packaging script
+fpga/zybo-z7-20/      Vivado block design, constraints and configurations for the Zybo Z7-20
+linux/                Linux image notes: SD layout, device tree, reserved memory
+sw/                   C++17 library: headers, sources, applications, examples, tests, CMake files
+python/               hdcref reference model and its tests
+datasets/             dataset preparation script, checksums, Iris data
+scripts/              register-map generator, board lab tools, release scripts
+tests/                golden vectors and board tests
+docs/                 documentation
+```
 
-## Installation & Build
+## Documentation
 
-### 1. Hardware (Vivado)
+See the [documentation index](docs/README.md). Pages not yet written are marked as planned
+there. Contribution guidelines: [CONTRIBUTING.md](CONTRIBUTING.md).
 
-You can regenerate the Block Design using the provided TCL scripts.
+## Results
 
-1. Open Vivado.
-2. In the Tcl Console, source one of the automation scripts depending on your desired SIMD config:
-   ```tcl
-   source automation/BD_SIMD_16_CB_16_AW_16.tcl
-   ```
-3. Generate the Bitstream and export Hardware (`.xsa`).
-
-### 2. Embedded System (Petalinux)
-
-*Note: Detailed Petalinux steps are standard and assumed known.*
-
-1. Create a Petalinux project using the exported `.xsa` from `petalinux/hw/` (or your own).
-2. Ensure the **Device Tree** reserves memory regions matching `lib/inc/config.hpp` (see [Configuration](#configuration)).
-3. Build the boot image (`BOOT.BIN`, `image.ub`).
-
-### 3. Software (Application)
-
-The software runs on the Linux environment on the board.
-
-1. Transfer the `lib/` directory to the board (e.g., via SCP).
-2. Compile the examples or the classification app:
-   ```bash
-   cd lib/
-   make
-   ```
-   *Note: Ensure `g++` on the board is available, or cross-compile from your host.*
-
-To compile the Classification example specifically:
-   ```bash
-   cd lib/example/Classification
-   make
-   ```
-
-## Configuration
-
-**CRITICAL**: The Software configuration (`config.hpp`) **MUST** match the Hardware configuration (VHDL generics / `HDC_PKG.vhd`).
-
-### Software (`lib/inc/config.hpp`)
-Defines memory maps and HDC parameters.
-- **`HV_SIZE_BIT`**: Size of Hypervector (default 1024).
-- **`SIMD`**: Parallelism factor (default 16).
-- **Memory Map**:
-  - `DMA_BASE_ADDR`: `0x40400000`
-  - `GPIO_BASE_ADDR`: `0x41200000`
-  - `DMA_SRC_BUFFER`: `0x30000000` (Reserved DDR, requires Device Tree entry)
-
-### Hardware (`hdl/Packages/HDC_PKG.vhd`)
-Defines VHDL constants.
-- `DATA_WIDTH`: 32
-- `SIMILARITY_BITS`: 32
-
-## Quickstart / Usage
-
-1. **Boot the Zynq board** with the generated image.
-2. **Run a Unit Test** (e.g., Inference Test):
-   ```bash
-   # On the board
-   cd lib/bin
-   ./HDC_Inference_Test
-   ```
-   This will verify:
-   - SW/HW Consistency.
-   - Inference accuracy.
-
-3. **Run Classification (Iris Dataset)**:
-   ```bash
-   # 1. Preprocess data (on Host PC or Board if Python avail)
-   # (See lib/example/Classification/Dataset/Preprocess_Datasets.ipynb)
-   
-   # 2. Train Model
-   ./classification_app Dataset/iris/train_preprocessed.csv -accl
-   
-   # 3. Optimize/Inference
-   ./inference_app Dataset/iris/test_preprocessed.csv -accl
-   ```
-
-## Architecture
-
-![System Architecture](docs/img/architecture_diagram.png)
-
-The system architecture follows a high-performance coprocessor model designed to offload HDC operations from the Host Processor.
-
-**Data Flow Description**:
-1.  **Host Processor (PS)**: Managing the application layer, it configures the hardware via **AXI-Lite** interfaces (register read/write).
-2.  **DDR Memory**: Acts as the main storage for large Hypervectors (e.g., 1024-bit to 10k-bit vectors).
-3.  **DMA Controller**: Offloads data transfer tasks, moving vectors between DDR and the FPGA fabric via high-speed **AXI-Stream**.
-4.  **FIFOs**: Provide elastic buffering between the DMA high-speed stream and the compute core, effectively handling backpressure and potential clock domain crossings between the System Clock (`CLK_0`) and the Accelerator Clock (`HDCU_CLK`).
-5.  **HDC Unit (PL)**: The core SIMD engine that consumes the input stream, performs operations (Bind, Bundle, etc.) using internal Scratchpad Memory, and streams results back.
-
-The system follows a coprocessor model:
-
-1.  **Software (CPU)**: Handles dataset parsing, encoding (optional), and orchestration. Configures the HDC Accelerator via AXI-Lite (Memory Mapped).
-2.  **DMA**: Transfers large Hypervectors between DDR RAM and the Accelerator's internal Scratchpad Memory (SPM).
-3.  **HDC Accelerator**:
-    *   **Controller**: Decodes instructions (Bind, Bundle, etc.) from AXI registers.
-    *   **SPM**: 4 banks of local memory to store operands.
-    *   **Functional Units**: SIMD execution units processing `N` bits per clock cycle.
-
-## Testing
-
-### Simulation
-A SystemVerilog testbench is provided in `tb/TB.sv`.
-- Load the files in Vivado Simulator.
-- Run `tb_HDC_HW_Accelerator`.
-
-### Unit Tests (C++)
-Located in `lib/example/`, these test individual operators:
-- `HDC_Binding_Test.cpp`
-- `HDC_Similarity_Test.cpp`
-- `HDC_Search_Test.cpp`
-- `HDC_Inference_Test.cpp`
-- ...
-
-## Troubleshooting
-
-- **"Open /dev/mem failed"**: Run as `root` (sudo). The driver needs direct hardware access.
-- **"Hardware initialization failed"**:
-  - Check if the bitstream (PL) is loaded.
-  - Verify `HDC_ACCL_BASE_ADDR` in `config.hpp` matches the Address Editor in Vivado.
-- **Segmentation Fault**:
-  - Often due to memory map mismatches. Ensure the Reserved Memory in Device Tree starts at `0x30000000` and `0x34000000` as defined in `config.hpp`.
-  - Check if `HV_SIZE` in software matches the hardware generation.
+*To be completed in v2.0.0.*
 
 ## License
 
-This project is licensed under the **Apache License 2.0**. See the [LICENSE](LICENSE) file for details.
+This project is licensed under the **Apache License 2.0**. See the [LICENSE](LICENSE) file for
+details, [NOTICE](NOTICE) for third-party notices (datasets under CC BY 4.0; pre-built Linux
+images contain GPL software) and [AUTHORS](AUTHORS).
 
 ## Related Publication
 
