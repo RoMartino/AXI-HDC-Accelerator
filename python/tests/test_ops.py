@@ -319,3 +319,95 @@ def test_search_rejects_bad_classes(gen):
         ops.search(q, np.zeros((0, 8), dtype=np.uint32))
     with pytest.raises(ValueError):
         ops.search(q, np.zeros((2, 4), dtype=np.uint32))
+
+
+# --- v1 characterisation mode (plan item P1.2) -------------------------------------------------
+
+
+def pi_index_cb16(p):
+    # Audit B.C1 / mappings.vhd:179-183 for COUNTER_BITS = 16 (groups of 2 bits).
+    return 30 - p if p % 2 == 0 else 32 - p
+
+
+def test_v1_pi_mapping():
+    # Hardware: clip(bundle(0, x), 1) = pi(x). Bit p of every word of the input goes to bit
+    # 30 - p (p even) or 32 - p (p odd) of the same word of the output.
+    d, cb = 256, 16
+    for word in (0, 3, 7):
+        for p in range(32):
+            x = unit_hv(d, 32 * word + p)
+            acc, overflow = ops.bundle(ops.zero_counters(d, cb), x, cb, layout="v1")
+            assert not overflow
+            out = ops.clip(acc, 1, cb, layout="v1")
+            np.testing.assert_array_equal(out, unit_hv(d, 32 * word + pi_index_cb16(p)))
+            np.testing.assert_array_equal(ops.pi_v1(x, cb), out)
+
+
+def test_v1_pi_groups_for_cb8_and_cb4(gen):
+    x = random_hv(gen, 1024)
+    # cb = 4: groups of 8 bits, 4 groups reversed -> byte swap of every word.
+    np.testing.assert_array_equal(ops.pi_v1(x, 4), x.byteswap())
+    # cb = 8: groups of 4 bits, 8 groups reversed -> nibble reversal of every word.
+    nibble_reversed = np.zeros_like(x)
+    for g in range(8):
+        nibble_reversed |= ((x >> np.uint32(4 * g)) & np.uint32(0xF)) << np.uint32(4 * (7 - g))
+    np.testing.assert_array_equal(ops.pi_v1(x, 8), nibble_reversed)
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_v1_pi_is_an_involution(gen, cb):
+    x = random_hv(gen, 1024)
+    np.testing.assert_array_equal(ops.pi_v1(ops.pi_v1(x, cb), cb), x)
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_v1_clip_of_bundle_is_pi(gen, cb):
+    x = random_hv(gen, 1024)
+    acc, _ = ops.bundle(ops.zero_counters(1024, cb), x, cb, layout="v1")
+    np.testing.assert_array_equal(ops.clip(acc, 1, cb, layout="v1"), ops.pi_v1(x, cb))
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_v1_bundle_is_natural_bundle_of_pi(gen, cb):
+    d = 1024
+    acc, _ = random_counters(gen, d, cb)
+    x = random_hv(gen, d)
+    v1, overflow_v1 = ops.bundle(acc, x, cb, layout="v1")
+    v2, overflow_v2 = ops.bundle(acc, ops.pi_v1(x, cb), cb, layout="v2")
+    np.testing.assert_array_equal(v1, v2)
+    assert overflow_v1 == overflow_v2
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_v1_counters_to_list_gives_per_dimension_counts(gen, cb):
+    d = 256
+    x, y = random_hv(gen, d), random_hv(gen, d)
+    acc, _ = ops.bundle(ops.zero_counters(d, cb), x, cb, layout="v1")
+    acc, _ = ops.bundle(acc, y, cb, layout="v1")
+    expected = ops.hv_to_bits(x).astype(np.int64) + ops.hv_to_bits(y)
+    np.testing.assert_array_equal(ops.counters_to_list(acc, d, cb, layout="v1"), expected)
+    np.testing.assert_array_equal(ops.counters_from_list(expected, cb, layout="v1"), acc)
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_v1_clip_reads_counters_in_natural_order(gen, cb):
+    acc, _ = random_counters(gen, 1024, cb)
+    for n in (0, 1, 2, 2**cb - 1):
+        np.testing.assert_array_equal(ops.clip(acc, n, cb, layout="v1"),
+                                      ops.clip(acc, n, cb, layout="v2"))
+
+
+@pytest.mark.parametrize("cb", CBS)
+def test_v1_clip_threshold_truncated_to_cb_bits(cb):
+    # clipping_unit.vhd:91 keeps only the low CB bits of floor(N/2).
+    n = 2 * (2**cb) + 4                    # floor(n/2) = 2**cb + 2 -> truncated to 2
+    values = np.zeros(256, dtype=np.int64)
+    values[0], values[1] = 2, 3
+    acc = ops.counters_from_list(values, cb)
+    bits = ops.hv_to_bits(ops.clip(acc, n, cb, layout="v1"))
+    assert bits[:2].tolist() == [0, 1]
+    ops.clip(acc, 2**32 - 1, cb, layout="v1")     # 32-bit operand register
+    with pytest.raises(ValueError):
+        ops.clip(acc, 2**32, cb, layout="v1")
+    with pytest.raises(ValueError):
+        ops.clip(acc, n, cb, layout="v2")
