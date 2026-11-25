@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+cmake_minimum_required(VERSION 3.16...3.31)
+project(hdc VERSION 2.0.0 DESCRIPTION "Software library for the AXI HDC accelerator" LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+set(HDC_TOP_LEVEL OFF)
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  set(HDC_TOP_LEVEL ON)
+endif()
+set(HDC_TESTS_DEFAULT OFF)
+if(HDC_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
+  set(HDC_TESTS_DEFAULT ON)
+endif()
+
+option(HDC_BUILD_TESTS "Build the unit tests" ${HDC_TESTS_DEFAULT})
+option(HDC_BUILD_APPS "Build the hdc-* programs" ON)
+option(HDC_BUILD_EXAMPLES "Build the examples" ON)
+option(HDC_WITH_SIM "Build the simulated accelerator (hdc::sim)" ON)
+option(HDC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(HDC_CLANG_TIDY "Run clang-tidy on the library and the programs" OFF)
+set(HDC_SANITIZE "" CACHE STRING "Sanitizers for host builds, e.g. address,undefined")
+set(HDC_GOLDEN_VECTORS "AUTO" CACHE STRING "Golden-vector tests: AUTO, ON or OFF")
+set_property(CACHE HDC_GOLDEN_VECTORS PROPERTY STRINGS AUTO ON OFF)
+set(HDC_VECTORS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vectors" CACHE PATH
+    "Directory with the hdcvec golden vectors of hdcref")
+
+include(cmake/HdcCompilerFlags.cmake)
+include(cmake/HdcSanitizers.cmake)
+
+if(HDC_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
