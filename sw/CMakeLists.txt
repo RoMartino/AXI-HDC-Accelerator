@@ -40,6 +40,7 @@ add_library(hdc
   src/ops.cpp
   src/rng.cpp
   src/version.cpp
+  src/hw/register_bus.cpp
 )
 add_library(hdc::hdc ALIAS hdc)
 target_include_directories(hdc PUBLIC

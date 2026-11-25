@@ -19,6 +19,7 @@ add_executable(hdc_unit_tests
   unit/test_ops.cpp
   unit/test_rng.cpp
   unit/test_hdcvec.cpp
+  unit/test_register_bus.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
 )
@@ -48,6 +49,7 @@ hdc_add_suite(hypervector)
 hdc_add_suite(ops)
 hdc_add_suite(rng)
 hdc_add_suite(hdcvec)
+hdc_add_suite(register_bus)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()
