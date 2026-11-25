@@ -327,3 +327,9 @@ in hv 66e65b8f 9214f364 ee6e4b2b a62c0c99 73567f13 f247f6a5 ab87f6a0 27319918 43
 out rd 0fff0000 f0f00f00 000ff00f f00ff00f f00ff0ff 0000ff00 fff0f0ff 0ff0ff0f ff0f0f00 f0ff0f00 f00f000f 000f000f 0ff00ff0 ffff00ff ff0f00ff 0f0ff00f fff0ff00 f0000000 f0f0f00f f000ff00 0f0ff0f0 0000f00f f0fff000 0000ff0f 0f0fffff 0000f00f 0ffff000 0f0f0f00 fff00fff 0ff00ff0 ff00fff0 ff0ff000 0fff00ff ffffffff 0f00ffff f0ffff00 00ff0f00 0f0ff0ff 0f00f000 000fff00 f0000fff 0000fff0 ff00ffff 00fff000 00f0ff0f ff00000f 0f00f000 0f0ff0ff f0f0f0f0 00ffffff f00fff00 00f00fff fff0ff0f f00f00ff 0f0f0f00 00f0ff0f f0f0000f 00f0ffff f0fff0f0 ffff0000 0ff0ffff f0ff000f f00f0f00 f000f0f0 ffff00f0 fff0000f f00fffff 00f0f0ff 00ff0ff0 0f00f000 0000ff00 f000f0f0 f0f0f00f ff0f0ff0 f0ff000f fff000f0 0f0f0f00 0f00f0f0 000f0ff0 0000f0f0 f00f0ff0 f000ffff fffff0ff 000ff000 0ffffff0 f000000f 000f00ff 0fff00f0 ffffff0f f0f0f0f0 ff0f00ff fffff0ff 0ff0fff0 0000f000 ff0ff0f0 0f0f0000 ff0000f0 ff00ffff ff000f00 0f00ffff 0f0f0000 0f000000 ffff0000 fff0fff0 f00f00ff 0ff0ff0f ffff0ff0 0000f0ff fff0ff00 0f0f000f 0ff00f0f 00fff0f0 ff00ffff fff000f0 f0fff000 00f0ff0f 0f0f00f0 f0fff0f0 f000000f 00fff0f0 000ffff0 f0fffff0 f0ffffff 00ff0f0f f0f0fff0 0ff00000 fff00ff0 0ff000f0
 out overflow int 1
 end
+case bulk-d1024 op=bundle bulk=1 seed=2964325376 count=10000 d=1024
+out crc32 int 2728060590
+end
+case bulk-d16384 op=bundle bulk=1 seed=2964340736 count=1000 d=16384
+out crc32 int 2186396433
+end

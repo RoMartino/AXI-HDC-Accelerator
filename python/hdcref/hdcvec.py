@@ -19,6 +19,9 @@ ASCII text, LF line ends, one entry per line, tokens separated by single spaces:
     out <name> <words>
     out <name> int <decimal>
     end
+    case <id> op=<op> bulk=1 seed=<int> count=<int> d=<int>
+    out crc32 int <decimal>
+    end
 
 * Blank lines and lines whose first non-blank character is ``#`` are ignored. Readers split
   lines on any run of white space, so trailing white space (including CR) is tolerated;
@@ -28,8 +31,9 @@ ASCII text, LF line ends, one entry per line, tokens separated by single spaces:
   ``layout`` (``v1`` or ``v2``) and ``seed`` (``0 <= seed < 2**64``), integers in decimal.
 * ``<id>`` is a token of ``[A-Za-z0-9_.:+-]`` characters, unique in the file.
 * ``<op>`` is one of :data:`OPS`; ``op=`` comes right after the id; the optional parameters
-  ``k``, ``n``, ``classes`` (non-negative decimal, each at most once) follow in any order;
-  writers emit them in that order.
+  ``k``, ``n``, ``classes``, ``bulk``, ``seed``, ``count``, ``d`` (non-negative decimal, each at
+  most once; ``seed < 2**64``, the others ``< 2**32``) follow in any order; writers emit them in
+  that order.
 * ``<name>`` matches ``[A-Za-z_][A-Za-z0-9_]*`` and is unique within the inputs and within the
   outputs of a case.
 * ``<words>`` is one or more 32-bit words of exactly 8 hexadecimal digits (writers use lower
@@ -40,6 +44,19 @@ ASCII text, LF line ends, one entry per line, tokens separated by single spaces:
 Encodings of non-word values (inputs of the generator, quantiser and encoder-setup cases):
 a 64-bit seed is two words, low word first; a float64 is the two words of its IEEE-754
 binary64 bit pattern, low word first (so ``x`` with ``F`` values is ``2 * F`` words).
+
+Bulk cases (item 1.8)
+---------------------
+A case with ``bulk=1`` stands for ``count`` sub-cases of a :data:`BULK_OPS` operation at
+dimension ``d`` (the ``d`` of the case, not of the config; ``simd``, ``cb`` and ``layout`` come
+from the config). It has no inputs: sub-case ``j`` (``0 <= j < count``) draws its inputs from
+``Xoshiro128ss((seed + j) mod 2**64)`` in the order specified in :mod:`hdcref.vectors`
+("Bulk cases"), so both sides generate the same inputs. Its only output, ``crc32``, is the
+CRC-32 of zlib (``zlib.crc32``: polynomial 0x04C11DB7 reflected, initial value 0xFFFFFFFF,
+final XOR 0xFFFFFFFF; ``crc32(b"123456789") = 0xCBF43926``) over the byte string obtained by
+concatenating, for ``j = 0 .. count-1`` and for each output of the op in schema order, the
+output's bytes: a word list as its words, word 0 first, each word as 4 bytes little-endian; an
+``int`` output as a 32-bit unsigned integer, 4 bytes little-endian.
 
 Case schema
 -----------
@@ -67,6 +84,9 @@ scalar output. Every case of an op has exactly these parameters, inputs and outp
                             x (samples x 2F)
     base_vectors n          seed (2)                             bv (n x H)
     level_vectors n         seed (2)                             lv (n x H)
+
+A bulk case has the parameters ``bulk`` (= 1), ``seed``, ``count``, ``d``, no input and the
+single output ``crc32`` (int).
 
 Meaning of the expected outputs (computed by :func:`hdcref.vectors.expected_outputs`):
 ``bind``, ``bundle``, ``clip``, ``permute``, ``sim``, ``search`` are the functions of
@@ -101,8 +121,14 @@ OPS = ("bind", "bundle", "clip", "permute", "sim", "search", "encode", "train", 
        "rng", "next_below", "quantize", "base_vectors", "level_vectors")
 """Operations that can appear in a case."""
 
-CASE_PARAMS = ("k", "n", "classes")
+CASE_PARAMS = ("k", "n", "classes", "bulk", "seed", "count", "d")
 """Optional integer parameters of a case line, in the order writers emit them."""
+
+PARAM_MAX = {"seed": 2**64 - 1}
+"""Largest value of each parameter; the others are 32-bit (``2**32 - 1``)."""
+
+BULK_OPS = ("bind", "bundle", "clip", "permute", "sim", "search", "encode")
+"""Operations that have a seeded bulk form (``bulk=1``)."""
 
 CONFIG_KEYS = ("d", "simd", "cb", "layout", "seed")
 """Keys of the ``config`` line, in the order writers emit them."""
@@ -140,6 +166,9 @@ SCHEMA: Dict[str, OpSchema] = {
     "level_vectors": OpSchema(("n",), ("seed",), (("lv", _W),)),
 }
 """Case schema of every op (see the module docstring)."""
+
+BULK_SCHEMA = OpSchema(("bulk", "seed", "count", "d"), (), (("crc32", _I),))
+"""Schema of every bulk case."""
 
 Value = Union[np.ndarray, int]
 Key = Tuple[str, int, int, int, str]
@@ -207,6 +236,11 @@ class VectorFile:
     cases: List[Case]
 
 
+def is_bulk(case: Case) -> bool:
+    """Return ``True`` for a seeded bulk case (parameter ``bulk`` present)."""
+    return "bulk" in case.params
+
+
 def check_config(config: Config) -> None:
     """Raise :class:`ValueError` if ``config`` violates the grammar (types: :class:`TypeError`)."""
     for key in ("d", "simd", "cb", "seed"):
@@ -237,8 +271,8 @@ def check_case_syntax(case: Case) -> None:
             raise ValueError(f"{where}: unknown parameter {key!r}")
         if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
             raise TypeError(f"{where}: parameter {key} must be an integer")
-        if value < 0:
-            raise ValueError(f"{where}: parameter {key} must be non-negative, got {value}")
+        if not 0 <= value <= PARAM_MAX.get(key, 2**32 - 1):
+            raise ValueError(f"{where}: parameter {key} out of range: {value}")
     for kind, values in (("in", case.inputs), ("out", case.outputs)):
         for name, value in values.items():
             if not isinstance(name, str) or not _NAME.match(name):
@@ -264,6 +298,12 @@ def check_schema(case: Case) -> None:
     if case.op not in SCHEMA:
         raise ValueError(f"{where}: unknown op")
     schema = SCHEMA[case.op]
+    if is_bulk(case):
+        if case.op not in BULK_OPS:
+            raise ValueError(f"{where}: op {case.op!r} has no bulk form")
+        if case.params["bulk"] != 1:
+            raise ValueError(f"{where}: bulk must be 1")
+        schema = BULK_SCHEMA
     for kind, have, want in (("parameter", set(case.params), set(schema.params)),
                              ("input", set(case.inputs), set(schema.inputs)),
                              ("output", set(case.outputs), {n for n, _ in schema.outputs})):
@@ -276,6 +316,9 @@ def check_schema(case: Case) -> None:
         is_words = isinstance(case.outputs[name], np.ndarray)
         if is_words != (kind == _W):
             raise ValueError(f"{where}: output {name} must be {kind}")
+    if is_bulk(case) and (case.params["d"] == 0 or case.params["d"] % 32):
+        raise ValueError(f"{where}: bulk d must be a positive multiple of 32, "
+                         f"got {case.params['d']}")
 
 
 def encode_seed(seed: int) -> np.ndarray:
@@ -363,6 +406,9 @@ class _Parser:
             raise self.error(f"unknown op {op!r}")
         params = {key: self.integer(value, key)
                   for key, value in self.key_values(tokens[3:], CASE_PARAMS).items()}
+        for key, value in params.items():
+            if value > PARAM_MAX.get(key, 2**32 - 1):
+                raise self.error(f"parameter {key} out of range: {value}")
         ordered = {key: params[key] for key in CASE_PARAMS if key in params}
         return Case(case_id, op, ordered)
 

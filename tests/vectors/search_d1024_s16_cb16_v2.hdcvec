@@ -333,3 +333,6 @@ in classes 1fbef7b9 bfb5e671 2104fcc7 318d0a48 f4338c94 f1b4095b fcd4498f 139ee7
 out index int 0
 out distance int 500
 end
+case bulk-d1024 op=search bulk=1 seed=2964325376 count=10000 d=1024
+out crc32 int 3518764827
+end

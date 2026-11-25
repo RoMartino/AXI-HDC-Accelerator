@@ -45,3 +45,6 @@ in classes 6e8b225a 644dec7a 8674caf6 ac93d781 ed9146b9 98db63fc 6a6d1d40 dff4e9
 out index int 1
 out distance int 0
 end
+case bulk-d16384 op=search bulk=1 seed=2964340736 count=1000 d=16384
+out crc32 int 1030799545
+end

@@ -268,3 +268,9 @@ in a c0e126e7 5268dc96 73e5acd3 224a096c f838a41a b088ac4c 34e0f441 6ad158dd bc9
 in b 3f1ed918 ad972369 8c1a532c ddb5f693 07c75be5 4f7753b3 cb1f0bbe 952ea722 436882f4 5754facb a557ef39 1a584295 34108ee9 3004cb6b 82863700 0dc7da53 958471c7 e152f9cd 3f0b9db3 2e9c3349 f706e0f3 ce0fc20c a82249ce 51a77f1a c81f71ef 29f23f38 7d0f0e9c d3c99d3e e58408f1 7e0e87a2 76e231bd 819d2e29
 out rd ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
 end
+case bulk-d1024 op=bind bulk=1 seed=2964325376 count=10000 d=1024
+out crc32 int 3330549434
+end
+case bulk-d16384 op=bind bulk=1 seed=2964340736 count=1000 d=16384
+out crc32 int 1551974043
+end
