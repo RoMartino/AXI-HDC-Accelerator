@@ -42,6 +42,7 @@ add_library(hdc
   src/version.cpp
   src/hw/barrier.cpp
   src/hw/clock.cpp
+  src/hw/axi_dma.cpp
   src/hw/devmem_platform.cpp
   src/hw/memory.cpp
   src/hw/mmio_bus.cpp
@@ -56,6 +57,15 @@ target_include_directories(hdc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(hdc PRIVATE _FILE_OFFSET_BITS=64)
 hdc_target_flags(hdc)
 hdc_target_tidy(hdc)
+
+# --- simulated accelerator and DMA (tests, programs with --sim) ------------------------------------
+add_library(hdc_sim
+  src/sim/sim_dma.cpp
+)
+add_library(hdc::sim ALIAS hdc_sim)
+target_link_libraries(hdc_sim PUBLIC hdc)
+target_include_directories(hdc_sim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+hdc_target_flags(hdc_sim)
 
 if(HDC_BUILD_TESTS)
   enable_testing()

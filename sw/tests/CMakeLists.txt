@@ -22,10 +22,11 @@ add_executable(hdc_unit_tests
   unit/test_register_bus.cpp
   unit/test_memory_clock.cpp
   unit/test_mmio.cpp
+  unit/test_axi_dma.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
 )
-target_link_libraries(hdc_unit_tests PRIVATE hdc_testsupport)
+target_link_libraries(hdc_unit_tests PRIVATE hdc_testsupport hdc_sim)
 hdc_target_flags(hdc_unit_tests)
 
 # Golden vectors (plan 6.1.5): AUTO uses HDC_VECTORS_DIR when it holds *.hdcvec files, ON requires
@@ -54,6 +55,7 @@ hdc_add_suite(hdcvec)
 hdc_add_suite(register_bus)
 hdc_add_suite(memory_clock)
 hdc_add_suite(mmio)
+hdc_add_suite(axi_dma)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()
