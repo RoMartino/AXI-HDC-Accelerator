@@ -1,0 +1,274 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+"""Tests of the hdcvec golden-vector format and exporter (plan item P1.5)."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from hdcref import ops, vectors
+from hdcref.vectors import Case, Config, VectorFile
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TRACKED_DIR = REPO_ROOT / "tests" / "vectors"
+SIZE_LIMIT = 5_000_000   # bytes; "< 5 MB" read in decimal units, the stricter reading
+
+EXAMPLE = """\
+hdcvec 1
+# a comment line
+config d=64 simd=1 cb=16 layout=v2 seed=12345
+
+case 7 op=permute k=1
+in hv 00000001 DEADbeef
+out rd deadbeef 00000001
+end
+case sim-0 op=sim
+in a 00000000 00000000
+in b ffffffff 0000000f
+out distance int 36
+end
+"""
+
+
+def sample_file():
+    config = Config(d=64, simd=1, cb=16, layout="v2", seed=1)
+    cases = [
+        Case("a", "bind", {}, {"a": np.array([1, 2], dtype=np.uint32),
+                               "b": np.array([3, 0xFFFFFFFF], dtype=np.uint32)},
+             {"rd": np.array([2, 0xFFFFFFFD], dtype=np.uint32)}),
+        Case("b", "search", {"classes": 1}, {"query": np.array([0, 0], dtype=np.uint32),
+                                             "classes": np.array([5, 6], dtype=np.uint32)},
+             {"index": 0, "distance": 4}),
+    ]
+    return VectorFile(config, cases)
+
+
+# --- format ------------------------------------------------------------------------------------
+
+
+def test_parse_the_documented_example():
+    vf = vectors.loads(EXAMPLE)
+    assert vf.config == Config(d=64, simd=1, cb=16, layout="v2", seed=12345)
+    first, second = vf.cases
+    assert (first.id, first.op, first.params) == ("7", "permute", {"k": 1})
+    assert first.inputs["hv"].dtype == np.uint32
+    assert first.inputs["hv"].tolist() == [1, 0xDEADBEEF]
+    assert first.outputs["rd"].tolist() == [0xDEADBEEF, 1]
+    assert second.outputs["distance"] == 36
+    assert isinstance(second.outputs["distance"], int)
+
+
+def test_dumps_loads_roundtrip():
+    vf = sample_file()
+    text = vectors.dumps(vf)
+    assert text.startswith("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\n")
+    assert "out distance int 4\n" in text
+    assert "in b 00000003 ffffffff\n" in text
+    assert vectors.loads(text) == vf
+
+
+def test_write_read_roundtrip(tmp_path):
+    vf = sample_file()
+    path = tmp_path / "bind_d64_s1_cb16_v2.hdcvec"
+    vectors.write(path, vf)
+    assert vectors.read(path) == vf
+    assert path.read_bytes().count(b"\r") == 0
+
+
+def test_trailing_whitespace_and_crlf_are_tolerated():
+    assert vectors.loads(EXAMPLE.replace("\n", " \r\n")) == vectors.loads(EXAMPLE)
+
+
+@pytest.mark.parametrize("text,where", [
+    ("config d=64 simd=1 cb=16 layout=v2 seed=1\n", "line 1"),
+    ("hdcvec 2\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\n", "line 1"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2\n", "line 2"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1 extra=3\n", "line 2"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\nin a 00000000\n", "line 3"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\ncase 0 op=nope\nend\n", "line 3"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\ncase 0 op=bind q=1\nend\n",
+     "line 3"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\ncase 0 op=bind\n"
+     "in a 0000000\nend\n", "line 4"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\ncase 0 op=bind\n"
+     "in a 00000000\nin a 00000000\nend\n", "line 5"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\ncase 0 op=sim\n"
+     "out distance int x\nend\n", "line 4"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\ncase 0 op=bind\nin a 00000000\n",
+     "end of file"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\ncase 0 op=bind\nend\n"
+     "case 0 op=bind\nend\n", "line 5"),
+    ("hdcvec 1\nconfig d=64 simd=1 cb=16 layout=v2 seed=1\ncase 0 op=bind\ncase 1 op=bind\n",
+     "line 4"),
+])
+def test_parser_rejects_malformed_input_with_the_line(text, where):
+    with pytest.raises(ValueError, match=where):
+        vectors.loads(text)
+
+
+# --- file names and index ----------------------------------------------------------------------
+
+
+def test_file_name_roundtrip():
+    name = vectors.file_name("bundle", 1024, 16, 8, "v1")
+    assert name == "bundle_d1024_s16_cb8_v1.hdcvec"
+    assert vectors.parse_file_name(name) == ("bundle", 1024, 16, 8, "v1")
+    with pytest.raises(ValueError):
+        vectors.parse_file_name("bundle_d1024_cb8_v1.hdcvec")
+
+
+def test_index_lists_available_vector_files(tmp_path):
+    for name in ("sim_d256_s16_cb16_v2.hdcvec", "bundle_d256_s16_cb4_v1.hdcvec"):
+        (tmp_path / name).write_text("hdcvec 1\n")
+    (tmp_path / "README.md").write_text("not a vector file\n")
+    assert vectors.index(tmp_path) == [("bundle", 256, 16, 4, "v1"), ("sim", 256, 16, 16, "v2")]
+
+
+def test_generation_matrix_follows_the_axis_ruling():
+    matrix = set(vectors.matrix())
+    for d in (256, 1024):
+        for op in ("bind", "sim", "search", "encode", "train", "predict"):
+            assert {m for m in matrix if m[0] == op and m[1] == d} == {(op, d, 16, 16, "v2")}
+        for op in ("bundle", "clip"):
+            assert {m for m in matrix if m[0] == op and m[1] == d} == {
+                (op, d, 16, cb, layout) for cb in (4, 8, 16) for layout in ("v1", "v2")}
+    # PERM only where d is a whole number of rows: d = 256 has rows for SIMD 4 and 8 only.
+    assert {m for m in matrix if m[0] == "permute"} == {
+        ("permute", 256, 4, 16, "v2"), ("permute", 256, 8, 16, "v2"),
+        ("permute", 1024, 4, 16, "v2"), ("permute", 1024, 8, 16, "v2"),
+        ("permute", 1024, 16, 16, "v2"), ("permute", 1024, 32, 16, "v2")}
+
+
+# --- generator ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", [
+    ("bind", 256, 16, 16, "v2"), ("bundle", 256, 16, 4, "v1"), ("bundle", 256, 16, 16, "v2"),
+    ("clip", 256, 16, 8, "v1"), ("clip", 256, 16, 4, "v2"), ("permute", 256, 8, 16, "v2"),
+    ("sim", 256, 16, 16, "v2"), ("search", 256, 16, 16, "v2"), ("encode", 256, 16, 16, "v2"),
+    ("train", 256, 16, 16, "v2"), ("predict", 256, 16, 16, "v2"),
+])
+def test_generated_cases_verify_against_the_model(key):
+    vf = vectors.generate(*key, cases=6)
+    assert vf.config == Config(d=key[1], simd=key[2], cb=key[3], layout=key[4],
+                               seed=vectors.DEFAULT_SEED)
+    assert all(case.op == key[0] for case in vf.cases)
+    assert sum(1 for case in vf.cases if not case.id.startswith("edge-")) == 6
+    vectors.verify(vf)
+
+
+def test_generator_is_deterministic():
+    a = vectors.generate("clip", 256, 16, 8, "v2", cases=4)
+    b = vectors.generate("clip", 256, 16, 8, "v2", cases=4)
+    c = vectors.generate("clip", 256, 16, 8, "v2", cases=4, seed=7)
+    assert a == b
+    assert a != c
+
+
+def test_verify_detects_a_wrong_output():
+    vf = vectors.generate("bind", 256, 16, 16, "v2", cases=2)
+    vf.cases[0].outputs["rd"][0] ^= np.uint32(1)
+    with pytest.raises(AssertionError, match=vf.cases[0].id):
+        vectors.verify(vf)
+
+
+def test_bundle_edge_cases_cover_the_wrap():
+    vf = vectors.generate("bundle", 256, 16, 4, "v2", cases=1)
+    cases = {case.id: case for case in vf.cases}
+    wrap = cases["edge-wrap-all"]
+    assert wrap.outputs["overflow"] == 1
+    assert not wrap.outputs["rd"].any()
+    assert cases["edge-full-zero-hv"].outputs["overflow"] == 0
+
+
+def test_clip_edge_cases_cover_the_tie():
+    vf = vectors.generate("clip", 256, 16, 16, "v2", cases=1)
+    tie = next(case for case in vf.cases if case.id == "edge-tie-even-n")
+    n = tie.params["n"]
+    assert n % 2 == 0
+    values = ops.counters_to_list(tie.inputs["acc"], 256, 16)
+    bits = ops.hv_to_bits(tie.outputs["rd"])
+    assert np.any(values == n // 2)
+    assert not np.any(bits[values == n // 2])
+
+
+def test_v1_clip_file_contains_pi_of_bundle():
+    vf = vectors.generate("clip", 256, 16, 16, "v1", cases=1)
+    case = next(case for case in vf.cases if case.id == "edge-bundle-once")
+    assert case.params["n"] == 1
+    # The input is bundle(0, x, "v1"): recover x from the per-dimension counts.
+    x = ops.bits_to_hv(ops.counters_to_list(case.inputs["acc"], 256, 16, "v1").astype(np.uint8))
+    np.testing.assert_array_equal(case.outputs["rd"], ops.pi_v1(x, 16))
+    assert not np.array_equal(case.outputs["rd"], x)
+
+
+def test_permute_edge_cases():
+    vf = vectors.generate("permute", 1024, 16, 16, "v2", cases=1)
+    cases = {case.id: case for case in vf.cases}
+    for case_id in ("edge-k-zero", "edge-k-r", "edge-k-max"):
+        assert case_id in cases
+    identity = cases["edge-k-r"]
+    assert identity.params["k"] == 2
+    np.testing.assert_array_equal(identity.outputs["rd"], identity.inputs["hv"])
+
+
+def test_generate_rejects_negative_case_count():
+    with pytest.raises(ValueError):
+        vectors.generate("bind", 256, 16, 16, "v2", cases=-1)
+
+
+def test_module_runs_without_runpy_warning(tmp_path):
+    # hdcref/__init__.py must not import hdcref.vectors, or "python -m hdcref.vectors" warns.
+    cmd = [sys.executable, "-W", "error", "-m", "hdcref.vectors", "export", "--out",
+           str(tmp_path), "--cases", "0"]
+    out = subprocess.run(cmd, env={"PYTHONPATH": str(REPO_ROOT / "python")},
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert "Warning" not in out.stderr
+
+
+def test_cli_export_and_check(tmp_path):
+    env_path = str(REPO_ROOT / "python")
+    cmd = [sys.executable, "-m", "hdcref.vectors", "export", "--out", str(tmp_path),
+           "--cases", "2"]
+    subprocess.run(cmd, check=True, env={"PYTHONPATH": env_path})
+    assert vectors.index(tmp_path) == sorted(vectors.matrix())
+    check = subprocess.run(cmd + ["--check"], env={"PYTHONPATH": env_path})
+    assert check.returncode == 0
+    victim = tmp_path / vectors.file_name("bind", 256, 16, 16, "v2")
+    victim.write_text(victim.read_text().replace("end\n", "", 1))
+    check = subprocess.run(cmd + ["--check"], env={"PYTHONPATH": env_path},
+                           capture_output=True)
+    assert check.returncode == 1
+    assert b"bind_d256_s16_cb16_v2.hdcvec" in check.stderr
+
+
+# --- the tracked files -------------------------------------------------------------------------
+
+
+def test_tracked_vectors_are_complete_and_small():
+    assert vectors.index(TRACKED_DIR) == sorted(vectors.matrix())
+    total = sum(p.stat().st_size for p in TRACKED_DIR.glob("*.hdcvec"))
+    assert total < SIZE_LIMIT
+
+
+@pytest.mark.parametrize("key", sorted(vectors.matrix()))
+def test_tracked_vectors_verify(key):
+    vf = vectors.read(TRACKED_DIR / vectors.file_name(*key))
+    assert vf.config.d == key[1] and vf.config.simd == key[2]
+    assert vf.config.cb == key[3] and vf.config.layout == key[4]
+    assert sum(1 for case in vf.cases if not case.id.startswith("edge-")) >= 50
+    assert any(case.id.startswith("edge-") for case in vf.cases)
+    vectors.verify(vf)
+
+
+def test_tracked_vectors_carry_the_license_header():
+    for path in TRACKED_DIR.glob("*.hdcvec"):
+        head = path.read_text(encoding="ascii").split("\n", 5)[:5]
+        assert head[0] == "hdcvec 1"
+        assert head[1].startswith("config ")
+        assert head[2] == "# SPDX-License-Identifier: Apache-2.0"
+        assert head[3] == "# Copyright (c) 2025-2026 Rocco Martino"
