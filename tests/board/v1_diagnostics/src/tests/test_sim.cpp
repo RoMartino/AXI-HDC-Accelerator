@@ -9,6 +9,8 @@
 #include <string>
 
 #include "../common/diag.hpp"
+#include "../common/dma.hpp"
+#include "../common/hwdefs.hpp"
 #include "../common/sim.hpp"
 #include "../diag/diags.hpp"
 #include "minitest.hpp"
@@ -137,6 +139,39 @@ int main() {
   slow.s2mm_period = 40;
   Result fslow = run(diag_f_memstr_backpressure(), SIM_IDEAL, slow);
   CHECK_EQ(fslow.verdict, std::string(VERDICT_NOT_REPRODUCED));
+
+  // DMA helper guards (review findings): a second start on a pending channel
+  // and a wrapping buffer address are refused; a reset frees the channel.
+  {
+    std::unique_ptr<Platform> p(open_sim_platform(SIM_RTL));
+    AxiDma dma(*p);
+    dma.reset();
+    dma.s2mm_start(v9::RX_PHYS, 64);  // nothing will arrive
+    bool refused = false;
+    try {
+      dma.s2mm_start(v9::RX_PHYS, 64);
+    } catch (const HwError&) {
+      refused = true;
+    }
+    CHECK(refused);
+    CHECK(dma.s2mm_wait(100).timed_out);
+    dma.reset();
+    bool ok_after_reset = true;
+    try {
+      dma.s2mm_start(v9::RX_PHYS, 64);
+    } catch (const HwError&) {
+      ok_after_reset = false;
+    }
+    CHECK(ok_after_reset);
+    dma.reset();
+    bool wrapped = false;
+    try {
+      dma.mm2s_start(0xFFFF0040u, 0x100u);
+    } catch (const HwError&) {
+      wrapped = true;
+    }
+    CHECK(wrapped);
+  }
 
   MINITEST_MAIN_END("test_sim")
 }

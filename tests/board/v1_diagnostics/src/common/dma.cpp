@@ -39,6 +39,7 @@ std::string DmaStatus::describe() const {
 void AxiDma::reset() {
   Region& r = p_.dma();
   r.wr(MM2S_DMACR, DMACR_RESET);  // resets the whole engine (both channels)
+  busy_[0] = busy_[1] = false;
   uint64_t deadline = p_.now_ns() + 10000000ull;  // 10 ms
   while ((r.rd(MM2S_DMACR) & DMACR_RESET) || (r.rd(S2MM_DMACR) & DMACR_RESET)) {
     if (p_.now_ns() > deadline) throw HwError("AXI DMA soft reset did not complete within 10 ms");
@@ -55,7 +56,9 @@ void AxiDma::start(uint32_t cr, uint32_t sr, uint32_t addr_reg, uint32_t len_reg
   }
   bool tx = (cr == MM2S_DMACR);
   uint32_t base = tx ? TX_PHYS : RX_PHYS;
-  if (phys < base || phys + len > base + BUF_WINDOW) throw HwError("DMA buffer outside the reserved window");
+  if (phys < base || phys - base > BUF_WINDOW - len) throw HwError("DMA buffer outside the reserved window");
+  if (busy_[tx ? 0 : 1])
+    throw HwError(std::string(tx ? "MM2S" : "S2MM") + " started while the previous transfer is still pending");
   Region& r = p_.dma();
   uint32_t status = r.rd(sr);
   if (status & DMASR_ERR_MASK) throw HwError("DMA channel has latched errors (" + decode_dmasr(status) + "); reset first");
@@ -69,6 +72,7 @@ void AxiDma::start(uint32_t cr, uint32_t sr, uint32_t addr_reg, uint32_t len_reg
   __sync_synchronize();      // buffer contents before the doorbell
   r.wr(addr_reg, phys);
   t_start_[tx ? 0 : 1] = p_.now_ns();
+  busy_[tx ? 0 : 1] = true;
   r.wr(len_reg, len);  // writing LENGTH starts the transfer
 }
 
@@ -78,7 +82,8 @@ void AxiDma::s2mm_start(uint32_t phys, uint32_t len) { start(S2MM_DMACR, S2MM_DM
 DmaStatus AxiDma::wait(uint32_t sr_reg, uint32_t len_reg, uint32_t timeout_us) {
   Region& r = p_.dma();
   DmaStatus st;
-  uint64_t t0 = t_start_[sr_reg == MM2S_DMASR ? 0 : 1];
+  int ch = sr_reg == MM2S_DMASR ? 0 : 1;
+  uint64_t t0 = t_start_[ch];
   uint64_t deadline = p_.now_ns() + static_cast<uint64_t>(timeout_us) * 1000ull;
   for (;;) {
     st.sr = r.rd(sr_reg);
@@ -88,6 +93,7 @@ DmaStatus AxiDma::wait(uint32_t sr_reg, uint32_t len_reg, uint32_t timeout_us) {
       break;
     }
   }
+  if (!st.timed_out) busy_[ch] = false;  // completed or failed: the channel is free
   st.elapsed_ns = p_.now_ns() - t0;
   st.length = r.rd(len_reg);
   __sync_synchronize();

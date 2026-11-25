@@ -21,8 +21,8 @@ namespace v1diag {
 
 namespace {
 
-volatile uint32_t* g_emerg_gpio = 0;  // raw pointers for the signal handler
-volatile uint32_t* g_emerg_dma = 0;
+volatile uint32_t* volatile g_emerg_gpio = 0;  // raw pointers for the signal handler
+volatile uint32_t* volatile g_emerg_dma = 0;
 
 std::string errno_str(const char* what) {
   std::ostringstream os;
@@ -205,13 +205,15 @@ class DevMemPlatform : public Platform {
 Platform* open_devmem_platform() { return new DevMemPlatform(); }
 
 void emergency_safe_state() {
-  if (g_emerg_gpio) {
-    g_emerg_gpio[v9::GPIO_DATA / 4] = 0u;  // assert rst_ni
+  volatile uint32_t* gpio = g_emerg_gpio;
+  volatile uint32_t* dma = g_emerg_dma;
+  if (gpio) {
+    gpio[v9::GPIO_DATA / 4] = 0u;  // assert rst_ni
     for (volatile int i = 0; i < 20000; ++i) {
     }
-    g_emerg_gpio[v9::GPIO_DATA / 4] = 1u;  // release: idle, out of reset
+    gpio[v9::GPIO_DATA / 4] = 1u;  // release: idle, out of reset
   }
-  if (g_emerg_dma) g_emerg_dma[v9::MM2S_DMACR / 4] = v9::DMACR_RESET;  // resets both channels
+  if (dma) dma[v9::MM2S_DMACR / 4] = v9::DMACR_RESET;  // resets both channels
 }
 
 }  // namespace v1diag

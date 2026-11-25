@@ -130,7 +130,13 @@ void body(Ctx& ctx, Result& r) {
   acc.settle_us(1000);  // packet 2 stalls once the FIFO is full
   Words p1, p2;
   DmaStatus s1 = acc.s2mm_collect(ROWS_STRESS * ROW_BYTES, p1, 0, ctx.opt.dma_timeout_us);
-  DmaStatus s2 = acc.s2mm_collect(ROWS_STRESS * ROW_BYTES, p2, 0x10000u, ctx.opt.dma_timeout_us);
+  DmaStatus s2;
+  if (s1.ok()) {
+    s2 = acc.s2mm_collect(ROWS_STRESS * ROW_BYTES, p2, 0x10000u, ctx.opt.dma_timeout_us);
+  } else {
+    acc.dma().reset();  // never program an S2MM that is still pending or in error
+    s2.timed_out = true;
+  }
   acc.reset_pulse();
   r.details.set("stress_s2mm_1", s1.describe());
   r.details.set("stress_s2mm_2", s2.describe());

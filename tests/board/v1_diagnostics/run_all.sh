@@ -82,6 +82,12 @@ if [ "$simulated" -eq 0 ]; then
   fi
 fi
 
+if [ "$simulated" -eq 0 ] && command -v devmem >/dev/null 2>&1; then
+  # Whatever happens to this script (killed, error): reset the AXI DMA (both
+  # channels) and leave the accelerator out of reset.
+  trap 'devmem 0x40400000 32 4 >/dev/null 2>&1 || true; devmem 0x41200000 32 1 >/dev/null 2>&1 || true' EXIT
+fi
+
 mkdir -p "$out/logs"
 results="$out/results.jsonl"
 : > "$results"

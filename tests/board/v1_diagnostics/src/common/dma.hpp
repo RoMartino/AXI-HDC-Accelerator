@@ -34,7 +34,10 @@ std::string decode_dmasr(uint32_t sr);
 
 class AxiDma {
  public:
-  explicit AxiDma(Platform& p) : p_(p) { t_start_[0] = t_start_[1] = 0; }
+  explicit AxiDma(Platform& p) : p_(p) {
+    t_start_[0] = t_start_[1] = 0;
+    busy_[0] = busy_[1] = false;
+  }
   // Soft reset of the whole AXI DMA (both channels). Throws on timeout.
   void reset();
   void mm2s_start(uint32_t phys, uint32_t len);
@@ -49,6 +52,7 @@ class AxiDma {
   DmaStatus wait(uint32_t sr_reg, uint32_t len_reg, uint32_t timeout_us);
   Platform& p_;
   uint64_t t_start_[2];
+  bool busy_[2];  // a transfer was started and not yet seen complete/failed
 };
 
 }  // namespace v1diag

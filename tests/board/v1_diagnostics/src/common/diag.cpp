@@ -88,7 +88,9 @@ Result run_diag(const DiagInfo& info, Platform& p, const Options& opt) {
       r.note(std::string("epilogue failed: ") + e.what());
       try {
         acc.reset_pulse();
+        dma.reset();  // never leave an S2MM armed or an MM2S stalled
       } catch (...) {
+        emergency_safe_state();
       }
     }
     try {
@@ -105,10 +107,13 @@ Result run_diag(const DiagInfo& info, Platform& p, const Options& opt) {
 namespace {
 
 char g_abort_line[2048];
-size_t g_abort_len = 0;
+volatile size_t g_abort_len = 0;
 
-void on_fatal_signal(int sig) {
-  if (sig != SIGSEGV && sig != SIGBUS) emergency_safe_state();
+void on_fatal_signal(int) {
+  // Also on SIGBUS/SIGSEGV (e.g. an AXI error while a transfer is in flight):
+  // the pointers are mapped in advance; a second fault while the signal is
+  // blocked simply terminates the process.
+  emergency_safe_state();
   if (g_abort_len) {
     ssize_t w = write(STDOUT_FILENO, g_abort_line, g_abort_len);
     (void)w;
