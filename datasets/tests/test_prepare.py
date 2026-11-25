@@ -36,6 +36,10 @@ def lzw_compress(data, maxbits=12):
             del group[:]
 
     def emit(code):
+        # like compress(1): the width grows lazily, before the code that needs it
+        if free - 1 > (1 << state["n_bits"]) - 1 and state["n_bits"] < maxbits:
+            flush()
+            state["n_bits"] += 1
         group.append(code)
         if len(group) == 8:
             flush()
@@ -52,9 +56,6 @@ def lzw_compress(data, maxbits=12):
         if free < (1 << maxbits):
             table[wc] = free
             free += 1
-            if free > (1 << state["n_bits"]) - 1 and state["n_bits"] < maxbits:
-                flush()
-                state["n_bits"] += 1
         else:
             emit(256)  # CLEAR
             flush()
@@ -219,7 +220,7 @@ def test_iris_split_is_deterministic_and_stratified():
 
 
 def test_parse_rejects_short_row_citing_line():
-    text = "1,2,3,a\n1,2\n1,2,3,a\n"
+    text = "1,2,3,4\n1,2\n1,2,3,4\n"
     with pytest.raises(prepare.DatasetError, match=r"line 2"):
         prepare.parse_delimited(text, n_fields=4, sep=",", source="x")
 
@@ -257,7 +258,9 @@ def test_fetch_rejects_checksum_mismatch_and_drops_cached_file(tmp_path):
     checks.write_text("%s  iris.zip\n" % ("0" * 64))
     cache = tmp_path / "cache"
     with pytest.raises(prepare.DatasetError, match="SHA-256"):
-        prepare.fetch("iris", "file://%s/" % (tmp_path / "site"), str(cache), prepare.read_checksums(str(checks)))
+        prepare.fetch(
+            "iris", "file://%s/" % (tmp_path / "site"), str(cache), prepare.read_checksums(str(checks))
+        )
     assert not (cache / "iris.zip").exists()
 
 
@@ -309,7 +312,7 @@ def test_end_to_end_is_reproducible_and_uses_cache(tmp_path, fake_site):
 
 def test_dirty_isolet_row_is_rejected_with_line_number(tmp_path, fake_site):
     base, checks = fake_site
-    site = base[len("file://"):]
+    site = base[len("file://") :]
     z = zipfile.ZipFile(site + "54/isolet.zip")
     bad = b"0.1, 0.2, 0.3, 0.4, 0.5, 1.\n0.1, 0.2, 7.\n"  # short second row
     data = zip_bytes({"isolet1+2+3+4.data.Z": lzw_compress(bad), "isolet5.data.Z": z.read("isolet5.data.Z")})
