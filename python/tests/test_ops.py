@@ -411,3 +411,71 @@ def test_v1_clip_threshold_truncated_to_cb_bits(cb):
         ops.clip(acc, 2**32, cb, layout="v1")
     with pytest.raises(ValueError):
         ops.clip(acc, n, cb, layout="v2")
+
+
+# --- cross-check: literal transliteration of the v1 VHDL index expressions ---------------------
+
+
+def rtl_v1_mapping_in_bundle(row_bits, simd, cb):
+    # mappings.vhd:179-183: v_in_bundle(1)(32i + CN(k+1) - 1 downto 32i + CN k)
+    #                         := read(1)(32(i+1) - 1 - CN k downto 32(i+1) - CN(k+1))
+    cn = 32 // cb
+    out = np.zeros_like(row_bits)
+    for i in range(simd):
+        for k in range(cb):
+            for t in range(cn):
+                out[32 * i + cn * k + t] = row_bits[32 * (i + 1) - cn * (k + 1) + t]
+    return out
+
+
+def rtl_v1_bundle(acc, hv, simd, cb):
+    # bundling_unit.vhd:78-124: for the CB counter rows s of each HV row, lane i, counter k
+    # adds operand(1) bit bundle_offset(i) + k with bundle_offset(i) = CN i + CN SIMD s; the RS2
+    # row is held for CB counter rows (exec_ctrl.vhd:341-343). Unsigned add wraps mod 2**CB.
+    cn, mask = 32 // cb, (1 << cb) - 1
+    hv_rows = ops.hv_to_bits(hv).reshape(-1, 32 * simd)
+    words = [int(w) for w in acc]
+    for r, row in enumerate(hv_rows):
+        op1 = rtl_v1_mapping_in_bundle(row, simd, cb)
+        for s in range(cb):
+            for i in range(simd):
+                w = (cb * r + s) * simd + i
+                for k in range(cn):
+                    field = (words[w] >> (cb * k)) & mask
+                    field = (field + int(op1[cn * i + cn * simd * s + k])) & mask
+                    words[w] = (words[w] & ~(mask << (cb * k))) | (field << (cb * k))
+    return np.array(words, dtype=np.uint32)
+
+
+def rtl_v1_clip(acc, n, simd, cb):
+    # clipping_unit.vhd:91 thr = resize(N(31 downto 1), CB); :93-106 blk(CN i + k) = c > thr;
+    # :120-126 out_r <= block_b & out_r(W-1 downto BLOCK_W) once per counter row.
+    cn, mask = 32 // cb, (1 << cb) - 1
+    thr = (n >> 1) & mask
+    width, block = 32 * simd, simd * cn
+    rows = []
+    counter_rows = np.asarray(acc).reshape(-1, simd)
+    for r in range(counter_rows.shape[0] // cb):
+        out = [0] * width
+        for s in range(cb):
+            blk = [0] * block
+            for i in range(simd):
+                word = int(counter_rows[cb * r + s, i])
+                for k in range(cn):
+                    blk[cn * i + k] = 1 if ((word >> (cb * k)) & mask) > thr else 0
+            out = out[block:] + blk
+        rows.extend(out)
+    return ops.bits_to_hv(np.array(rows, dtype=np.uint8))
+
+
+@pytest.mark.parametrize("cb", CBS)
+@pytest.mark.parametrize("simd", [1, 4, 8])
+def test_v1_model_matches_transliterated_rtl(gen, cb, simd):
+    d = 512
+    acc, _ = random_counters(gen, d, cb)
+    x = random_hv(gen, d)
+    expected, _ = ops.bundle(acc, x, cb, layout="v1")
+    np.testing.assert_array_equal(rtl_v1_bundle(acc, x, simd, cb), expected)
+    for n in (0, 1, 2, 7, 2**cb - 1, 2**cb + 6, 2**32 - 1):
+        np.testing.assert_array_equal(rtl_v1_clip(acc, n, simd, cb),
+                                      ops.clip(acc, n, cb, layout="v1"))
