@@ -37,16 +37,21 @@ bool bundle(CounterVector& acc, const Hypervector& hv) {
   const std::uint32_t cb = acc.counter_bits();
   const std::uint32_t per_word = 32 / cb;
   const std::uint32_t max = acc.max_counter();
+  const Span<const std::uint32_t> bits = hv.words();
   Span<std::uint32_t> words = acc.words();
   bool overflow = false;
-  for (std::uint32_t i = 0; i < acc.dim(); ++i) {
-    if (!hv.bit(i)) continue;
-    std::uint32_t& word = words[i / per_word];
-    const std::uint32_t shift = (i % per_word) * cb;
-    const std::uint32_t value = (word >> shift) & max;
-    const std::uint32_t next = (value + 1u) & max;  // mod 2^cb
-    overflow = overflow || value == max;
-    word = (word & ~(max << shift)) | (next << shift);
+  for (std::size_t w = 0; w < bits.size(); ++w) {
+    std::uint32_t x = bits[w];
+    while (x != 0) {  // visit the dimensions set to 1
+      const auto b = static_cast<std::uint32_t>(__builtin_ctz(x));
+      x &= x - 1u;
+      const std::uint32_t i = static_cast<std::uint32_t>(w) * 32u + b;
+      std::uint32_t& word = words[i / per_word];
+      const std::uint32_t shift = (i % per_word) * cb;
+      const std::uint32_t value = (word >> shift) & max;
+      overflow = overflow || value == max;
+      word = (word & ~(max << shift)) | (((value + 1u) & max) << shift);  // mod 2^cb
+    }
   }
   return overflow;
 }
@@ -57,10 +62,19 @@ Hypervector clip(const CounterVector& acc, std::uint32_t n) {
                                            std::to_string(acc.counter_bits()) + " bits");
   }
   const std::uint32_t threshold = n / 2;
-  Hypervector out(acc.dim());
-  std::vector<std::uint32_t> words(out.num_words(), 0);
-  for (std::uint32_t i = 0; i < acc.dim(); ++i) {
-    if (acc.counter(i) > threshold) words[i / 32] |= 1u << (i % 32);
+  const std::uint32_t cb = acc.counter_bits();
+  const std::uint32_t per_word = 32 / cb;
+  const std::uint32_t max = acc.max_counter();
+  const Span<const std::uint32_t> counters = acc.words();
+  std::vector<std::uint32_t> words(acc.dim() / 32, 0);
+  for (std::size_t cw = 0; cw < counters.size(); ++cw) {
+    const std::uint32_t word = counters[cw];
+    for (std::uint32_t f = 0; f < per_word; ++f) {
+      if (((word >> (f * cb)) & max) > threshold) {
+        const std::size_t i = cw * per_word + f;
+        words[i / 32] |= 1u << (i % 32);
+      }
+    }
   }
   return Hypervector::from_words(acc.dim(), std::move(words));
 }

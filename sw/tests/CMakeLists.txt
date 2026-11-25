@@ -4,6 +4,7 @@
 # Test helpers (hdc::testing), never installed.
 add_library(hdc_testsupport STATIC
   support/fixtures.cpp
+  support/hdcvec.cpp
 )
 target_include_directories(hdc_testsupport PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(hdc_testsupport SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party)
@@ -17,9 +18,24 @@ add_executable(hdc_unit_tests
   unit/test_hypervector.cpp
   unit/test_ops.cpp
   unit/test_rng.cpp
+  unit/test_hdcvec.cpp
+  golden/test_golden.cpp
+  golden/golden_ops.cpp
 )
 target_link_libraries(hdc_unit_tests PRIVATE hdc_testsupport)
 hdc_target_flags(hdc_unit_tests)
+
+# Golden vectors (plan 6.1.5): AUTO uses HDC_VECTORS_DIR when it holds *.hdcvec files, ON requires
+# them, OFF does not register the golden suite.
+string(TOUPPER "${HDC_GOLDEN_VECTORS}" HDC_GOLDEN_MODE)
+set(HDC_GOLDEN_REQUIRED 0)
+if(HDC_GOLDEN_MODE STREQUAL "ON")
+  set(HDC_GOLDEN_REQUIRED 1)
+endif()
+target_compile_definitions(hdc_unit_tests PRIVATE
+  HDC_VECTORS_DIR="${HDC_VECTORS_DIR}"
+  HDC_GOLDEN_REQUIRED=${HDC_GOLDEN_REQUIRED})
+target_compile_definitions(hdc_testsupport PUBLIC HDC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 # hdc_add_suite(<suite>): one CTest test per doctest TEST_SUITE (plan D1).
 function(hdc_add_suite suite)
@@ -31,3 +47,7 @@ hdc_add_suite(basics)
 hdc_add_suite(hypervector)
 hdc_add_suite(ops)
 hdc_add_suite(rng)
+hdc_add_suite(hdcvec)
+if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
+  hdc_add_suite(golden)
+endif()
