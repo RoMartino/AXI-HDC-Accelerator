@@ -87,6 +87,11 @@ class SplitMix64:
 class Xoshiro128ss:
     """xoshiro128** 1.1 generator seeded with SplitMix64 (see the module docstring).
 
+    Seed to state: with ``a``, ``b`` the first two outputs of ``SplitMix64(seed)``,
+    ``s[0] = a & 0xFFFFFFFF``, ``s[1] = a >> 32``, ``s[2] = b & 0xFFFFFFFF``, ``s[3] = b >> 32``.
+    Example: seed 0 gives the state ``(2065550767, 3793791033, 2713282036, 1853398634)`` and
+    the first output 3737715805.
+
     Parameters
     ----------
     seed : 64-bit seed, ``0 <= seed < 2**64``.

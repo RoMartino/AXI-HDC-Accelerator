@@ -7,6 +7,9 @@ sample is bundled, in sample order, into the counter block of its class, and eve
 finally clipped with ``N`` equal to the number of samples of that class (``hvclip`` with
 ``class_counts[i]``, training.cpp:386-410). Prediction is SEARCH over the class prototypes: the
 first class at minimum Hamming distance.
+
+A class with no training sample gets the **all-zero** prototype: its counter block stays zero
+and CLIP with ``N = 0`` turns every zero counter into a 0 bit.
 """
 
 from __future__ import annotations
@@ -75,7 +78,8 @@ def train(encoded: np.ndarray, labels: np.ndarray, n_classes: int,
           cb: int) -> Tuple[np.ndarray, np.ndarray]:
     """Single-pass training: :func:`accumulate`, then ``clip(counters[c], counts[c], cb)``.
 
-    A class without samples gets the all-zero prototype (CLIP with ``N = 0`` of a zero block).
+    A class without samples gets the all-zero HV as prototype (CLIP with ``N = 0`` of a zero
+    block: no counter is greater than 0).
 
     Returns
     -------

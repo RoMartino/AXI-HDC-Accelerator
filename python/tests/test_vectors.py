@@ -156,6 +156,9 @@ def test_generation_matrix_follows_the_axis_ruling():
     ("clip", 256, 16, 8, "v1"), ("clip", 256, 16, 4, "v2"), ("permute", 256, 8, 16, "v2"),
     ("sim", 256, 16, 16, "v2"), ("search", 256, 16, 16, "v2"), ("encode", 256, 16, 16, "v2"),
     ("train", 256, 16, 16, "v2"), ("predict", 256, 16, 16, "v2"),
+    ("rng", 1024, 16, 16, "v2"), ("next_below", 1024, 16, 16, "v2"),
+    ("quantize", 1024, 16, 16, "v2"), ("base_vectors", 256, 16, 16, "v2"),
+    ("level_vectors", 256, 16, 16, "v2"),
 ])
 def test_generated_cases_verify_against_the_model(key):
     vf = vectors.generate(*key, cases=6)
@@ -268,7 +271,10 @@ def test_tracked_vectors_verify(key):
     assert vf.config.cb == key[3] and vf.config.layout == key[4]
     random_cases = sum(1 for case in vf.cases if case.id.startswith("r"))
     assert random_cases == vectors.default_cases(key[0], key[1])
-    assert random_cases >= (50 if key[1] in vectors.DIMENSIONS else 3)
+    if key[0] in vectors.GENERATOR_CASES:
+        assert random_cases >= 10
+    else:   # brief 1.5: at least 50 per operation; the d = 16384 files are deliberately small
+        assert random_cases >= (50 if key[1] in vectors.DIMENSIONS or key[0] == "permute" else 3)
     assert any(case.id.startswith("edge-") for case in vf.cases)
     vectors.verify(vf)
 
@@ -428,3 +434,85 @@ def test_large_d_vectors_exceed_8192(op):
         # The first class is not the answer and the minimum is above the old 8192 start value.
         assert any(case.outputs["index"] > 0 and case.outputs["distance"] > 8192
                    for case in vf.cases)
+
+
+# --- item 1.7: generator, quantiser and encoder-setup vectors --------------------------------
+
+
+def test_matrix_has_the_generator_files():
+    matrix = set(vectors.matrix())
+    for op in ("rng", "next_below", "quantize"):
+        assert {m for m in matrix if m[0] == op} == {(op, 1024, 16, 16, "v2")}
+    for op in ("base_vectors", "level_vectors"):
+        assert {m for m in matrix if m[0] == op} == {(op, d, 16, 16, "v2") for d in (256, 1024)}
+
+
+def test_seed_and_float_encodings():
+    from hdcref import hdcvec
+
+    assert hdcvec.encode_seed(0x0123456789ABCDEF).tolist() == [0x89ABCDEF, 0x01234567]
+    assert hdcvec.decode_seed(np.array([0xFFFFFFFF, 0xFFFFFFFF], dtype=np.uint32)) == 2**64 - 1
+    words = hdcvec.encode_f64(np.array([1.0, -2.5]))
+    assert words.tolist() == [0x00000000, 0x3FF00000, 0x00000000, 0xC0040000]
+    np.testing.assert_array_equal(hdcvec.decode_f64(words), [1.0, -2.5])
+    with pytest.raises(ValueError):
+        hdcvec.encode_seed(2**64)
+
+
+def _tracked(op, d=1024):
+    return vectors.read(TRACKED_DIR / vectors.file_name(op, d, 16, 16, "v2"))
+
+
+def test_rng_vectors_hold_1000_outputs_for_three_seeds():
+    from hdcref import hdcvec
+
+    long_cases = {hdcvec.decode_seed(c.inputs["seed"]): c for c in _tracked("rng").cases
+                  if c.params["n"] == 1000}
+    assert {0, 12345, 2**64 - 1} <= set(long_cases)
+    # First outputs of the independent C build of the reference code (see test_rng.py).
+    assert long_cases[0].outputs["outputs"][:3].tolist() == [3737715805, 2584255861, 2876756834]
+    assert long_cases[12345].outputs["state"].tolist() == [2849051040, 571572824, 4145281261,
+                                                           879680741]
+
+
+def test_next_below_vectors_exercise_rejection():
+    from hdcref import hdcvec
+    from hdcref.rng import Xoshiro128ss
+
+    rejected = 0
+    for case in _tracked("next_below").cases:
+        plain = Xoshiro128ss(hdcvec.decode_seed(case.inputs["seed"]))
+        for _ in range(case.params["n"]):
+            plain.next_u32()
+        rejected += plain.state != tuple(case.outputs["state"].tolist())
+    assert rejected >= 5
+
+
+def test_quantize_vectors_cover_saturation_and_boundaries():
+    from hdcref import hdcvec
+
+    cases = {c.id: c for c in _tracked("quantize").cases}
+    sat = cases["edge-saturation"]
+    levels = int(sat.inputs["levels"][0])
+    assert {0, levels - 1} <= set(sat.outputs["q"].tolist())
+    bounds = cases["edge-boundaries"]
+    x = hdcvec.decode_f64(bounds.inputs["x"])
+    lo = hdcvec.decode_f64(bounds.inputs["lo"])
+    assert x.min() == lo.min()
+
+
+def test_level_vector_files_put_first_and_last_level_d_over_2_apart():
+    from hdcref import ops
+
+    for d in (256, 1024):
+        for case in _tracked("level_vectors", d).cases:
+            lv = case.outputs["lv"].reshape(case.params["n"], d // 32)
+            if case.params["n"] > 1:
+                assert ops.hamming(lv[0], lv[-1]) == d // 2
+
+
+def test_train_vectors_give_a_zero_prototype_to_an_empty_class():
+    case = next(c for c in _tracked("train").cases if c.id == "edge-empty-class")
+    assert case.outputs["counts"].tolist() == [2, 0, 3]
+    prototypes = case.outputs["prototypes"].reshape(3, -1)
+    assert not prototypes[1].any()

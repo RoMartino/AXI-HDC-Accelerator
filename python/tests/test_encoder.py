@@ -200,3 +200,14 @@ def test_generation_error_types():
         Quantizer("4", np.array([0.0]), np.array([1.0]))
     with pytest.raises(ValueError):
         Quantizer(0, np.array([0.0]), np.array([1.0]))
+
+
+def test_quantizer_rejects_a_range_whose_width_overflows():
+    # hi - lo = inf would make (x - lo) / (hi - lo) NaN for x = hi.
+    with pytest.raises(ValueError):
+        Quantizer(4, np.array([-1e308]), np.array([1e308]))
+
+
+def test_quantizer_saturates_when_x_minus_lo_overflows():
+    quant = Quantizer(5, np.array([-1e308]), np.array([0.0]))
+    assert quant(np.array([[-1e308], [-5e307], [1e308]]))[:, 0].tolist() == [0, 2, 4]

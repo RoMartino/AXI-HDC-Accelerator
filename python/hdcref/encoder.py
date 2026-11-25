@@ -58,7 +58,8 @@ class Quantizer:
         q = min(max(q, 0), levels - 1)                         # saturation
 
     so the ``levels`` intervals have equal width ``(hi - lo) / levels``; ``x <= lo`` gives 0 and
-    ``x >= hi`` gives ``levels - 1`` (values outside the range saturate). The expression is
+    ``x >= hi`` gives ``levels - 1`` (values outside the range saturate, also when ``x - lo``
+    overflows to infinity). ``hi - lo`` must be finite. The expression is
     evaluated exactly in that order (subtract, subtract, divide, multiply), which an
     implementation in another language reproduces bit for bit with ``double`` arithmetic.
 
@@ -80,6 +81,11 @@ class Quantizer:
         if np.any(hi <= lo):
             bad = np.flatnonzero(hi <= lo).tolist()
             raise ValueError(f"hi must be greater than lo for every feature; not true for {bad}")
+        with np.errstate(over="ignore"):
+            width = hi - lo
+        if not np.all(np.isfinite(width)):
+            bad = np.flatnonzero(~np.isfinite(width)).tolist()
+            raise ValueError(f"hi - lo overflows float64 for features {bad}")
         self.levels = levels
         self.lo = lo.copy()
         self.hi = hi.copy()
@@ -109,7 +115,8 @@ class Quantizer:
                              f"(n, {self.n_features}), got {x.shape}")
         if not np.all(np.isfinite(x)):
             raise ValueError("x contains NaN or infinite values")
-        scaled = np.floor((x - self.lo) / (self.hi - self.lo) * self.levels)
+        with np.errstate(over="ignore"):   # x - lo may overflow to +-inf: it saturates
+            scaled = np.floor((x - self.lo) / (self.hi - self.lo) * self.levels)
         return np.clip(scaled, 0, self.levels - 1).astype(np.int64)
 
 

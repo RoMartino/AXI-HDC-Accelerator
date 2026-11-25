@@ -23,6 +23,9 @@ value of the axes its result depends on, and only the canonical value ``simd=16`
 * ``bundle`` and ``clip``: ``d`` x ``cb`` x ``layout``;
 * ``permute``: ``d`` x ``simd``, only where ``d`` is a whole number of rows (``d = 256`` has
   no file for ``simd`` 16 and 32);
+* ``rng``, ``next_below``, ``quantize``: no axis; one file at ``d = 1024``
+  (:data:`CANONICAL_D`), whose ``d`` carries no meaning;
+* ``base_vectors``, ``level_vectors``: ``d``;
 * all the others: ``d`` only. For them ``simd=16`` in the name carries no meaning, and a test
   on hardware must itself skip sizes that are not a whole number of rows of its SIMD (for
   example ``d = 256`` with SIMD 16 or 32). ``encode`` and ``train`` keep ``F <= 15`` features
@@ -37,7 +40,10 @@ files stay as degenerate cases: granularity and identity); ``sim`` and ``search`
 :func:`index` lists the ``(op, d, simd, cb, layout)`` available in a directory. Each file has
 :func:`default_cases` random cases (:data:`DEFAULT_CASES` = 50; :data:`LARGE_D_CASES` for
 ``d = 16384``) plus the edge cases of its operation; its inputs are drawn from
-``Xoshiro128ss(seed)`` in case order.
+``Xoshiro128ss(seed)`` in case order. The generator, quantiser and encoder-setup files (item
+1.7, :data:`GENERATOR_CASES`) carry their own seeds in the cases: each case starts from a fresh
+``Xoshiro128ss(<case seed>)``; the ``rng`` file holds the first 1000 outputs for the seeds 0,
+12345 and ``2**64 - 1``.
 """
 
 from __future__ import annotations
@@ -62,7 +68,11 @@ from .hdcvec import (
     Value,
     VectorFile,
     check_schema,
+    decode_f64,
+    decode_seed,
     dumps,
+    encode_f64,
+    encode_seed,
     file_name,
     index,
     loads,
@@ -106,6 +116,8 @@ LARGE_D_CASES = 3
 
 def default_cases(op: str, d: int) -> int:
     """Return the number of random cases of the tracked file of ``op`` at dimension ``d``."""
+    if op in GENERATOR_CASES:
+        return GENERATOR_CASES[op]
     if d in DIMENSIONS or op == "permute":
         return DEFAULT_CASES
     return LARGE_D_CASES
@@ -120,15 +132,27 @@ AXES = {
     "encode": ("d",),
     "train": ("d",),
     "predict": ("d",),
+    "rng": (),
+    "next_below": (),
+    "quantize": (),
+    "base_vectors": ("d",),
+    "level_vectors": ("d",),
 }
 """Axes on which the result of each operation depends (see the module docstring)."""
+
+CANONICAL_D = 1024
+"""File dimension of the ops whose result does not depend on ``d`` (rng, next_below, quantize)."""
+
+GENERATOR_CASES = {"rng": 20, "next_below": 20, "quantize": 20, "base_vectors": 10,
+                   "level_vectors": 10}
+"""Random cases of the generator, quantiser and encoder-setup files (item 1.7)."""
 
 
 def matrix() -> List[Key]:
     """Return the ``(op, d, simd, cb, layout)`` combinations the exporter generates."""
     keys: List[Key] = []
     for op, axes in AXES.items():
-        for d in DIMENSIONS:
+        for d in DIMENSIONS if "d" in axes else (CANONICAL_D,):
             for simd in SIMDS if "simd" in axes else (CANONICAL_SIMD,):
                 if op == "permute" and d % (ops.WORD_BITS * simd):
                     continue
@@ -185,6 +209,36 @@ def expected_outputs(op: str, config: Config, params: Dict[str, int],
         prototypes = _rows(inputs["prototypes"], params["classes"], d, "prototypes")
         best, distances = classifier.predict(prototypes, inputs["query"])
         return {"class": best, "distances": distances.astype(np.uint32)}
+    if op == "rng":
+        rng = Xoshiro128ss(decode_seed(inputs["seed"]))
+        state = np.array(rng.state, dtype=np.uint32)
+        outputs = np.array([rng.next_u32() for _ in range(params["n"])], dtype=np.uint32)
+        return {"state": state, "outputs": outputs}
+    if op == "next_below":
+        rng = Xoshiro128ss(decode_seed(inputs["seed"]))
+        bounds = inputs["bounds"]
+        if bounds.size != params["n"]:
+            raise ValueError(f"n = {params['n']} but there are {bounds.size} bounds")
+        values = np.array([rng.next_below(int(b)) for b in bounds], dtype=np.uint32)
+        return {"values": values, "state": np.array(rng.state, dtype=np.uint32)}
+    if op == "quantize":
+        features = params["n"]
+        if inputs["levels"].size != 1:
+            raise ValueError("levels must be one word")
+        lo, hi = decode_f64(inputs["lo"]), decode_f64(inputs["hi"])
+        if lo.size != features or hi.size != features:
+            raise ValueError(f"n = {features} but lo/hi have {lo.size}/{hi.size} values")
+        x = decode_f64(inputs["x"])
+        if x.size % features:
+            raise ValueError(f"x has {x.size} values, not a multiple of n = {features}")
+        quant = encoder.Quantizer(int(inputs["levels"][0]), lo, hi)
+        return {"q": quant(x.reshape(-1, features)).reshape(-1).astype(np.uint32)}
+    if op == "base_vectors":
+        rng = Xoshiro128ss(decode_seed(inputs["seed"]))
+        return {"bv": encoder.make_base_vectors(rng, params["n"], d).reshape(-1)}
+    if op == "level_vectors":
+        rng = Xoshiro128ss(decode_seed(inputs["seed"]))
+        return {"lv": encoder.make_level_vectors(rng, params["n"], d).reshape(-1)}
     raise ValueError(f"unknown op {op!r}")
 
 
@@ -437,10 +491,105 @@ def _gen_predict(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
     b.add("edge-exact", {"prototypes": prototypes.reshape(-1), "query": query}, classes=3)
 
 
+def _random_seed(rng: Xoshiro128ss) -> int:
+    return rng.next_u32() | (rng.next_u32() << 32)
+
+
+def _gen_rng(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
+    for i in range(count):
+        b.add(f"r{i:03d}", {"seed": encode_seed(_random_seed(rng))}, n=16)
+    # Long runs for the seeds the C++ library checks (first 1000 outputs), and the seed of the
+    # published SplitMix64 reference vector.
+    for case_id, seed, n in (("edge-seed-0", 0, 1000), ("edge-seed-12345", 12345, 1000),
+                             ("edge-seed-max", 2**64 - 1, 1000),
+                             ("edge-seed-splitmix-reference", 1477776061723855037, 16)):
+        b.add(case_id, {"seed": encode_seed(seed)}, n=n)
+
+
+def _gen_next_below(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
+    n = 32
+    for i in range(count):
+        bounds = []
+        for _ in range(n):
+            kind = rng.next_below(3)
+            if kind == 0:
+                bounds.append(1 + rng.next_below(100))
+            elif kind == 1:
+                bounds.append(1 + rng.next_below(2**32 - 1))
+            else:   # just above 2**31: about half of the draws are rejected
+                bounds.append(2**31 + 1 + rng.next_below(2**20))
+        b.add(f"r{i:03d}", {"seed": encode_seed(_random_seed(rng)),
+                            "bounds": np.array(bounds, dtype=np.uint32)}, n=n)
+    for case_id, bounds in (("edge-bound-1", [1] * 8),
+                            ("edge-powers-of-two", [2**i for i in range(32)]),
+                            ("edge-rejection-heavy", [2**31 + 1] * 32),
+                            ("edge-bound-max", [2**32 - 1] * 8)):
+        b.add(case_id, {"seed": encode_seed(_random_seed(rng)),
+                        "bounds": np.array(bounds, dtype=np.uint32)}, n=len(bounds))
+
+
+def _random_unit(rng: Xoshiro128ss) -> float:
+    """Draw a float64 in [0, 1) from two outputs (stimulus only: the file keeps the bits)."""
+    return float((rng.next_u32() << 21) ^ (rng.next_u32() >> 11)) / 2.0**53
+
+
+def _quantize_case(levels: int, lo: Sequence[float], hi: Sequence[float],
+                   x: Sequence[Sequence[float]]) -> Dict[str, np.ndarray]:
+    return {"levels": np.array([levels], dtype=np.uint32), "lo": encode_f64(np.array(lo)),
+            "hi": encode_f64(np.array(hi)), "x": encode_f64(np.array(x))}
+
+
+def _gen_quantize(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
+    for i in range(count):
+        levels, features = 1 + rng.next_below(16), 1 + rng.next_below(4)
+        lo = [-10.0 + 20.0 * _random_unit(rng) for _ in range(features)]
+        width = [0.001 + 50.0 * _random_unit(rng) for _ in range(features)]
+        hi = [lo[f] + width[f] for f in range(features)]
+        # Samples spread over [lo - w/2, hi + w/2]: in range, below and above.
+        x = [[lo[f] - width[f] / 2 + 2.0 * width[f] * _random_unit(rng) for f in range(features)]
+             for _ in range(8)]
+        b.add(f"r{i:03d}", _quantize_case(levels, lo, hi, x), n=features)
+    # Interval boundaries computed in double, for a decimal and an awkward range.
+    b.add("edge-boundaries", _quantize_case(10, [0.0], [1.0], [[i / 10] for i in range(11)]),
+          n=1)
+    lo, hi, levels = -1.3, 2.7, 7
+    b.add("edge-boundaries-odd", _quantize_case(
+        levels, [lo], [hi], [[lo + i * (hi - lo) / levels] for i in range(levels + 1)]), n=1)
+    tiny = 2.0**-40
+    b.add("edge-saturation", _quantize_case(
+        4, [0.0, -5.0], [1.0, 5.0],
+        [[-1e300, -1e300], [-tiny, -5.0 - tiny], [0.0, -5.0], [1.0, 5.0], [1.0 + tiny, 5.0 + tiny],
+         [1e300, 1e300]]), n=2)
+    b.add("edge-single-level", _quantize_case(1, [0.0], [1.0], [[-1.0], [0.5], [2.0]]), n=1)
+    b.add("edge-negative-zero", _quantize_case(3, [0.0], [1.0], [[-0.0], [0.0]]), n=1)
+    b.add("edge-overflowing-difference",
+          _quantize_case(5, [-1e308], [0.0], [[-1e308], [-5e307], [1e308]]), n=1)
+
+
+def _gen_base_vectors(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
+    for i in range(count):
+        b.add(f"r{i:03d}", {"seed": encode_seed(_random_seed(rng))}, n=1 + rng.next_below(4))
+    b.add("edge-seed-0", {"seed": encode_seed(0)}, n=4)
+    b.add("edge-seed-max", {"seed": encode_seed(2**64 - 1)}, n=1)
+
+
+def _gen_level_vectors(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
+    d = b.config.d
+    for i in range(count):
+        b.add(f"r{i:03d}", {"seed": encode_seed(_random_seed(rng))}, n=1 + rng.next_below(10))
+    b.add("edge-levels-1", {"seed": encode_seed(1)}, n=1)
+    b.add("edge-levels-2", {"seed": encode_seed(2)}, n=2)
+    b.add("edge-levels-10-seed-12345", {"seed": encode_seed(12345)}, n=10)
+    if d <= 256:   # the largest legal count, d // 2 + 1 levels (one flip per level)
+        b.add("edge-levels-max", {"seed": encode_seed(3)}, n=d // 2 + 1)
+
+
 _GENERATORS: Dict[str, Callable[[_Builder, Xoshiro128ss, int], None]] = {
     "bind": _gen_bind, "bundle": _gen_bundle, "clip": _gen_clip, "permute": _gen_permute,
     "sim": _gen_sim, "search": _gen_search, "encode": _gen_encode, "train": _gen_train,
-    "predict": _gen_predict,
+    "predict": _gen_predict, "rng": _gen_rng, "next_below": _gen_next_below,
+    "quantize": _gen_quantize, "base_vectors": _gen_base_vectors,
+    "level_vectors": _gen_level_vectors,
 }
 
 

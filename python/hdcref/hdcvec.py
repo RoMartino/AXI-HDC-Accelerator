@@ -278,6 +278,36 @@ def check_schema(case: Case) -> None:
             raise ValueError(f"{where}: output {name} must be {kind}")
 
 
+def encode_seed(seed: int) -> np.ndarray:
+    """Encode a 64-bit seed as two words, low word first."""
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise TypeError(f"seed must be an integer, got {type(seed).__name__}")
+    seed = int(seed)
+    if not 0 <= seed <= SEED_MAX:
+        raise ValueError(f"seed must be in [0, 2**64), got {seed}")
+    return np.array([seed & 0xFFFFFFFF, seed >> 32], dtype=np.uint32)
+
+
+def decode_seed(words: np.ndarray) -> int:
+    """Decode two words (low word first) into a 64-bit seed; inverse of :func:`encode_seed`."""
+    if words.size != 2:
+        raise ValueError(f"a seed is 2 words, got {words.size}")
+    return int(words[0]) | (int(words[1]) << 32)
+
+
+def encode_f64(values: np.ndarray) -> np.ndarray:
+    """Encode float64 values as words: the IEEE-754 binary64 bit pattern, low word first."""
+    return np.ascontiguousarray(np.asarray(values, dtype="<f8").reshape(-1)).view("<u4") \
+        .astype(np.uint32)
+
+
+def decode_f64(words: np.ndarray) -> np.ndarray:
+    """Decode words (pairs, low word first) into float64 values; inverse of :func:`encode_f64`."""
+    if words.size % 2:
+        raise ValueError(f"float64 values take 2 words each, got {words.size} words")
+    return np.ascontiguousarray(words.astype("<u4")).view("<f8").astype(np.float64)
+
+
 # --- parser ------------------------------------------------------------------------------------
 
 
