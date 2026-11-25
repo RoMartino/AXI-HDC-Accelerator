@@ -1,0 +1,52 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+# Interactive serial console on the board UART, with everything logged.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+. "$(dirname "$(readlink -f "$0")")/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: board_console [--minicom|--screen] [--log FILE] [--port DEV]
+
+Opens the board console (115200 8N1, no flow control) and appends every byte
+to a log file (default scripts/board/logs/uart-YYYYMMDD.log).
+
+  default    built-in terminal (board_uart.py console), exit with Ctrl-]
+  --minicom  minicom -D DEV -b 115200 -C LOG   (exit: Ctrl-A X)
+  --screen   screen -L -Logfile LOG DEV 115200 (exit: Ctrl-A K)
+
+DEV defaults to BOARD_UART ("auto": the Digilent FTDI interface 1 under
+/dev/serial/by-id; set BOARD_UART_SERIAL when several Digilent boards are
+attached). Only one program can use the port at a time.
+EOF
+}
+
+board_load_config
+tool=builtin log="" port="$BOARD_UART"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --minicom) tool=minicom; shift ;;
+    --screen) tool=screen; shift ;;
+    --log) log="${2:?}"; shift 2 ;;
+    --port) port="${2:?}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "board_console: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+  esac
+done
+mkdir -p "$BOARD_LOG_DIR"
+[ -n "$log" ] || log="$BOARD_LOG_DIR/uart-$(date +%Y%m%d).log"
+
+uart=(python3 "$BOARD_TOOLS_DIR/board_uart.py" --port "$port" --serial "$BOARD_UART_SERIAL" --baud "$BOARD_UART_BAUD" --log "$log")
+if [ "$tool" = builtin ]; then
+  exec "${uart[@]}" console
+fi
+if [ "$port" = auto ]; then
+  port="$("${uart[@]}" ports 2>/dev/null | head -n1 | cut -d' ' -f1)"
+  [ -n "$port" ] || board_die "no Digilent UART found"
+fi
+if [ "$tool" = minicom ]; then
+  exec minicom -D "$port" -b "$BOARD_UART_BAUD" -8 -C "$log"
+fi
+exec screen -L -Logfile "$log" "$port" "$BOARD_UART_BAUD,cs8,-ixon,-ixoff"

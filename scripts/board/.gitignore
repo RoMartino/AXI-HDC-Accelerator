@@ -1,0 +1,5 @@
+board.env.local
+.state/
+logs/
+__pycache__/
+*.pyc

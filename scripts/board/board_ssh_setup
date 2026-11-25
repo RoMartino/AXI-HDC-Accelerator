@@ -1,0 +1,86 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+# ssh key setup for the board (dropbear): generate, install, check.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+. "$(dirname "$(readlink -f "$0")")/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: board_ssh_setup [--generate] [--install-uart | --install-ssh] [--check]
+
+The board runs dropbear 2020.81 (ed25519 supported). It reads the keys of
+user petalinux from /home/petalinux/.ssh/authorized_keys; ~/.ssh must be
+0700, authorized_keys 0600, and the home directory not group/world writable.
+Root logins are disabled (DROPBEAR_EXTRA_ARGS="-w"): use sudo on the board.
+
+  --generate      create BOARD_SSH_KEY (default ~/.ssh/zybo_lab_ed25519, no
+                  passphrase, dedicated to the lab) if it does not exist
+  --install-uart  install the public key through the serial console (needs a
+                  shell logged in on the UART; works without network)
+  --install-ssh   install it with ssh-copy-id (asks the petalinux password once)
+  --check         verify key login and passwordless sudo (board_run)
+
+Without options it prints these instructions and the current state.
+EOF
+}
+
+board_load_config
+gen=0 inst="" check=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --generate) gen=1; shift ;;
+    --install-uart) inst=uart; shift ;;
+    --install-ssh) inst=ssh; shift ;;
+    --check) check=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "board_ssh_setup: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+pub="$BOARD_SSH_KEY.pub"
+if [ "$gen" -eq 0 ] && [ -z "$inst" ] && [ "$check" -eq 0 ]; then
+  usage
+  echo
+  echo "key:        $BOARD_SSH_KEY ($([ -f "$BOARD_SSH_KEY" ] && echo present || echo missing: run --generate))"
+  echo "board:      ${BOARD_HOST:-<BOARD_HOST not set>}:$BOARD_SSH_PORT user $BOARD_USER"
+  echo "known_hosts: $BOARD_KNOWN_HOSTS (delete it after re-flashing the SD card: new host key)"
+  exit 0
+fi
+
+if [ "$gen" -eq 1 ]; then
+  if [ -f "$BOARD_SSH_KEY" ]; then
+    board_info "key exists: $BOARD_SSH_KEY"
+  else
+    mkdir -p "$(dirname "$BOARD_SSH_KEY")"
+    chmod 700 "$(dirname "$BOARD_SSH_KEY")"
+    ssh-keygen -q -t ed25519 -N "" -C "zybo-lab@$(hostname)" -f "$BOARD_SSH_KEY"
+    board_info "created $BOARD_SSH_KEY"
+  fi
+fi
+
+case "$inst" in
+  uart)
+    [ -f "$pub" ] || board_die "no public key $pub (use --generate)"
+    python3 "$BOARD_TOOLS_DIR/board_uart.py" --port "$BOARD_UART" --serial "$BOARD_UART_SERIAL" install-key --pubkey "$pub"
+    ;;
+  ssh)
+    [ -f "$pub" ] || board_die "no public key $pub (use --generate)"
+    board_require_host
+    mkdir -p "$(dirname "$BOARD_KNOWN_HOSTS")"
+    ssh-copy-id -i "$pub" -p "$BOARD_SSH_PORT" -o StrictHostKeyChecking=accept-new \
+      -o "UserKnownHostsFile=$BOARD_KNOWN_HOSTS" "$BOARD_USER@$BOARD_HOST"
+    ;;
+esac
+
+if [ "$check" -eq 1 ]; then
+  board_require_host
+  if "$BOARD_TOOLS_DIR/board_run" true; then board_info "key login: ok"; else board_die "key login failed"; fi
+  if "$BOARD_TOOLS_DIR/board_run" --sudo true 2>/dev/null; then
+    board_info "passwordless sudo: ok"
+  else
+    board_warn "passwordless sudo not configured: see docs/board-lab.md (needed by run_all.sh and fpgautil)"
+    exit 1
+  fi
+fi
