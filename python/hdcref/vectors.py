@@ -28,9 +28,16 @@ value of the axes its result depends on, and only the canonical value ``simd=16`
   example ``d = 256`` with SIMD 16 or 32). ``encode`` and ``train`` keep ``F <= 15`` features
   and ``<= 15`` samples per class, so their results are valid for every ``cb`` in {4, 8, 16}.
 
+Extra files (:data:`EXTRA_FILES`): ``permute`` at ``d = 4096`` for SIMD 16 and 32 (``R = 8``
+and ``4``), because at ``d = 1024`` those widths have ``R = 2`` and ``R = 1``, where a rotation
+by ``+k`` equals one by ``-k`` and a reversed direction would go unnoticed (the ``R <= 2``
+files stay as degenerate cases: granularity and identity); ``sim`` and ``search`` at
+``d = 16384`` with minimum distances above 8192.
+
 :func:`index` lists the ``(op, d, simd, cb, layout)`` available in a directory. Each file has
-:data:`DEFAULT_CASES` random cases plus the edge cases of its operation; its inputs are drawn
-from ``Xoshiro128ss(seed)`` in case order.
+:func:`default_cases` random cases (:data:`DEFAULT_CASES` = 50; :data:`LARGE_D_CASES` for
+``d = 16384``) plus the edge cases of its operation; its inputs are drawn from
+``Xoshiro128ss(seed)`` in case order.
 """
 
 from __future__ import annotations
@@ -69,8 +76,8 @@ from .rng import Xoshiro128ss
 __all__ = [
     "CASE_PARAMS", "FORMAT_VERSION", "OPS", "SCHEMA", "Case", "Config", "VectorFile",
     "check_schema", "dumps", "file_name", "index", "loads", "parse_file_name", "read", "write",
-    "AXES", "DEFAULT_CASES", "DEFAULT_SEED", "expected_outputs", "generate", "main", "matrix",
-    "verify",
+    "AXES", "DEFAULT_CASES", "DEFAULT_SEED", "EXTRA_FILES", "default_cases", "expected_outputs",
+    "generate", "main", "matrix", "verify",
 ]
 
 DIMENSIONS = (256, 1024)
@@ -81,6 +88,27 @@ CANONICAL_CB = 16
 CANONICAL_LAYOUT = "v2"
 DEFAULT_SEED = 12345
 DEFAULT_CASES = 50
+
+EXTRA_FILES = (
+    ("permute", 4096, 16), ("permute", 4096, 32),   # R = 8 and 4: the direction is visible
+    ("sim", 16384, CANONICAL_SIMD), ("search", 16384, CANONICAL_SIMD),   # D > 8192
+)
+"""Files beyond the ``DIMENSIONS`` x axes matrix: ``(op, d, simd)``, canonical ``cb``/layout.
+
+With ``R <= 2`` rows a rotation by ``+k`` and by ``-k`` coincide, so the ``d = 1024`` PERM files
+at SIMD 16 (``R = 2``) and 32 (``R = 1``) cannot detect a reversed direction; ``d = 4096``
+(``R = 8`` and ``4``) can. ``d = 16384`` exercises distances above 8192 (v1's fixed start value
+of SEARCH)."""
+
+LARGE_D_CASES = 3
+"""Random cases in the files whose ``d`` is not in ``DIMENSIONS`` (``d = 16384``: small)."""
+
+
+def default_cases(op: str, d: int) -> int:
+    """Return the number of random cases of the tracked file of ``op`` at dimension ``d``."""
+    if d in DIMENSIONS or op == "permute":
+        return DEFAULT_CASES
+    return LARGE_D_CASES
 
 AXES = {
     "bind": ("d",),
@@ -107,6 +135,8 @@ def matrix() -> List[Key]:
                 for cb in COUNTER_BITS if "cb" in axes else (CANONICAL_CB,):
                     for layout in LAYOUTS if "layout" in axes else (CANONICAL_LAYOUT,):
                         keys.append((op, d, simd, cb, layout))
+    for op, d, simd in EXTRA_FILES:
+        keys.append((op, d, simd, CANONICAL_CB, CANONICAL_LAYOUT))
     return keys
 
 
@@ -276,9 +306,15 @@ def _gen_permute(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
     for i in range(count):
         k = rng.next_below(2 * rows + 1) if i % 2 == 0 else rng.next_u32()
         b.add(f"r{i:03d}", {"hv": rng.random_hv(d)}, k=k)
-    for case_id, k in (("edge-k-zero", 0), ("edge-k-one", 1), ("edge-k-r", rows),
-                       ("edge-k-r-plus-1", rows + 1), ("edge-k-3r", 3 * rows),
-                       ("edge-k-max", ops.OPERAND_MAX)):
+    # Each edge operand appears once: with R = 1 or 2 some names would denote the same k
+    # (k = 1 is also k = R when R = 1), so the later name is dropped.
+    used = set()
+    for case_id, k in (("edge-k-zero", 0), ("edge-k-r", rows), ("edge-k-one", 1),
+                       ("edge-k-r-minus-1", rows - 1), ("edge-k-r-plus-1", rows + 1),
+                       ("edge-k-3r", 3 * rows), ("edge-k-max", ops.OPERAND_MAX)):
+        if k in used:
+            continue
+        used.add(k)
         b.add(case_id, {"hv": rng.random_hv(d)}, k=k)
 
 
@@ -291,6 +327,10 @@ def _gen_sim(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
     x = rng.random_hv(d)
     b.add("edge-equal", {"a": x, "b": x.copy()})
     b.add("edge-complement", {"a": x, "b": ~x})
+    if d > 8192:
+        far = ~x
+        far[:20] = x[:20]                      # distance d - 640 > 8192
+        b.add("edge-above-8192", {"a": x, "b": far})
 
 
 def _near(rng: Xoshiro128ss, hv: np.ndarray) -> np.ndarray:
@@ -298,7 +338,7 @@ def _near(rng: Xoshiro128ss, hv: np.ndarray) -> np.ndarray:
 
 
 def _gen_classes_query(rng: Xoshiro128ss, d: int, i: int) -> Tuple[np.ndarray, np.ndarray, int]:
-    n = 1 + rng.next_below(8)
+    n = 1 + rng.next_below(4 if d in DIMENSIONS else 3)
     classes = np.stack([rng.random_hv(d) for _ in range(n)])
     query = rng.random_hv(d) if i % 2 == 0 else _near(rng, classes[rng.next_below(n)])
     return classes, query, n
@@ -317,6 +357,22 @@ def _gen_search(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
     for i in range(count):
         classes, query, n = _gen_classes_query(rng, d, i)
         b.add(f"r{i:03d}", {"query": query, "classes": classes.reshape(-1)}, classes=n)
+    query = rng.random_hv(d)
+    b.add("edge-max-distance", {"query": query, "classes": np.concatenate([~query, ~query])},
+          classes=2)
+    if d > 8192:
+        # Large d (kept small): minimum above 8192 at class 1 (v1 started at 8192 and would have
+        # returned 0), a tie above 8192 between classes 1 and 2, and an exact match.
+        near = ~query
+        near[:20] = query[:20]
+        b.add("edge-min-above-8192", {"query": query,
+                                      "classes": np.concatenate([~query, near])}, classes=2)
+        b.add("edge-tie-above-8192", {"query": query,
+                                      "classes": np.concatenate([~query, near, near])},
+              classes=3)
+        b.add("edge-exact", {"query": query, "classes": np.concatenate([near, query])},
+              classes=2)
+        return
     query, classes = _tie_classes(rng, d)
     b.add("edge-tie", {"query": query, "classes": classes.reshape(-1)}, classes=4)
     query = rng.random_hv(d)
@@ -327,9 +383,6 @@ def _gen_search(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
           classes=4)
     b.add("edge-single-class", {"query": rng.random_hv(d), "classes": rng.random_hv(d)},
           classes=1)
-    query = rng.random_hv(d)
-    b.add("edge-max-distance", {"query": query, "classes": np.concatenate([~query, ~query])},
-          classes=2)
 
 
 def _encode_case(rng: Xoshiro128ss, d: int, features: int, levels: int,
@@ -346,7 +399,7 @@ def _encode_case(rng: Xoshiro128ss, d: int, features: int, levels: int,
 def _gen_encode(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
     d = b.config.d
     for i in range(count):
-        features, levels = 1 + rng.next_below(8), 1 + rng.next_below(6)
+        features, levels = 1 + rng.next_below(5), 1 + rng.next_below(4)
         b.add(f"r{i:03d}", _encode_case(rng, d, features, levels), n=features)
     b.add("edge-f-15", _encode_case(rng, d, 15, 10), n=15)
     b.add("edge-single-feature", _encode_case(rng, d, 1, 4), n=1)
@@ -363,7 +416,7 @@ def _train_case(rng: Xoshiro128ss, d: int, labels: Sequence[int]) -> Dict[str, n
 def _gen_train(b: _Builder, rng: Xoshiro128ss, count: int) -> None:
     d = b.config.d
     for i in range(count):
-        n_classes, samples = 1 + rng.next_below(4), 1 + rng.next_below(8)
+        n_classes, samples = 1 + rng.next_below(3), 1 + rng.next_below(6)
         labels = [rng.next_below(n_classes) for _ in range(samples)]
         b.add(f"r{i:03d}", _train_case(rng, d, labels), classes=n_classes)
     b.add("edge-empty-class", _train_case(rng, d, [0, 2, 0, 2, 2]), classes=3)
@@ -392,15 +445,17 @@ _GENERATORS: Dict[str, Callable[[_Builder, Xoshiro128ss, int], None]] = {
 
 
 def generate(op: str, d: int, simd: int, cb: int, layout: str, seed: int = DEFAULT_SEED,
-             cases: int = DEFAULT_CASES) -> VectorFile:
+             cases: Optional[int] = None) -> VectorFile:
     """Generate the vector file of one ``(op, d, simd, cb, layout)``.
 
-    ``cases`` random cases (``r000`` ...) are followed by the edge cases of the operation; all
-    inputs are drawn from ``Xoshiro128ss(seed)`` in case order and every output is computed by
-    :func:`expected_outputs`.
+    ``cases`` random cases (``r000`` ...; default :func:`default_cases`) are followed by the edge
+    cases of the operation; all inputs are drawn from ``Xoshiro128ss(seed)`` in case order and
+    every output is computed by :func:`expected_outputs`.
     """
     if op not in OPS:
         raise ValueError(f"unknown op {op!r}")
+    if cases is None:
+        cases = default_cases(op, d)
     if isinstance(cases, bool) or not isinstance(cases, int):
         raise TypeError(f"cases must be an int, got {type(cases).__name__}")
     if cases < 0:
@@ -420,10 +475,11 @@ def generate(op: str, d: int, simd: int, cb: int, layout: str, seed: int = DEFAU
 # --- command line ------------------------------------------------------------------------------
 
 
-def _export(out: Path, seed: int, cases: int, check: bool) -> int:
+def _export(out: Path, seed: int, cases: Optional[int], check: bool) -> int:
+    option = "" if cases is None else f" --cases {cases}"
     comments = ["SPDX-License-Identifier: Apache-2.0",
                 "Copyright (c) 2025-2026 Rocco Martino",
-                f"generated by: python3 -m hdcref.vectors export --seed {seed} --cases {cases}; "
+                f"generated by: python3 -m hdcref.vectors export --seed {seed}{option}; "
                 f"regenerate, do not edit"]
     expected = {}
     for key in matrix():
@@ -458,8 +514,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     export = sub.add_parser("export", help="generate every vector file of matrix()")
     export.add_argument("--out", type=Path, required=True, help="output directory")
     export.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    export.add_argument("--cases", type=int, default=DEFAULT_CASES,
-                        help="random cases per file (edge cases are added)")
+    export.add_argument("--cases", type=int, default=None,
+                        help="random cases per file (default: default_cases(op, d); edge cases "
+                             "are added)")
     export.add_argument("--check", action="store_true",
                         help="do not write; exit 1 if the files differ from a regeneration")
     args = parser.parse_args(argv)

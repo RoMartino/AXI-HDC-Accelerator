@@ -136,11 +136,16 @@ def test_generation_matrix_follows_the_axis_ruling():
         for op in ("bundle", "clip"):
             assert {m for m in matrix if m[0] == op and m[1] == d} == {
                 (op, d, 16, cb, layout) for cb in (4, 8, 16) for layout in ("v1", "v2")}
-    # PERM only where d is a whole number of rows: d = 256 has rows for SIMD 4 and 8 only.
+    # PERM only where d is a whole number of rows: d = 256 has rows for SIMD 4 and 8 only;
+    # d = 4096 gives R >= 3 at SIMD 16 and 32, where d = 1024 has R = 2 and 1.
     assert {m for m in matrix if m[0] == "permute"} == {
         ("permute", 256, 4, 16, "v2"), ("permute", 256, 8, 16, "v2"),
         ("permute", 1024, 4, 16, "v2"), ("permute", 1024, 8, 16, "v2"),
-        ("permute", 1024, 16, 16, "v2"), ("permute", 1024, 32, 16, "v2")}
+        ("permute", 1024, 16, 16, "v2"), ("permute", 1024, 32, 16, "v2"),
+        ("permute", 4096, 16, 16, "v2"), ("permute", 4096, 32, 16, "v2")}
+    # D > 8192 for the distance operations.
+    for op in ("sim", "search"):
+        assert (op, 16384, 16, 16, "v2") in matrix
 
 
 # --- generator ---------------------------------------------------------------------------------
@@ -261,7 +266,9 @@ def test_tracked_vectors_verify(key):
     vf = vectors.read(TRACKED_DIR / vectors.file_name(*key))
     assert vf.config.d == key[1] and vf.config.simd == key[2]
     assert vf.config.cb == key[3] and vf.config.layout == key[4]
-    assert sum(1 for case in vf.cases if not case.id.startswith("edge-")) >= 50
+    random_cases = sum(1 for case in vf.cases if case.id.startswith("r"))
+    assert random_cases == vectors.default_cases(key[0], key[1])
+    assert random_cases >= (50 if key[1] in vectors.DIMENSIONS else 3)
     assert any(case.id.startswith("edge-") for case in vf.cases)
     vectors.verify(vf)
 
@@ -372,3 +379,52 @@ def test_verify_cites_the_case_for_inconsistent_sizes():
 def test_generate_rejects_a_non_integer_case_count():
     with pytest.raises(TypeError):
         vectors.generate("bind", 256, 16, 16, "v2", cases="3")
+
+
+# --- fix round 1: PERM direction and D > 8192 -------------------------------------------------
+
+
+def _rows_of(key):
+    return key[1] // (32 * key[2])
+
+
+def _distinguishes_direction(case, simd):
+    hv, k = case.inputs["hv"], case.params["k"]
+    rows = hv.size // simd
+    other = np.roll(hv.reshape(rows, simd), -(k % rows), axis=0).reshape(-1)
+    return not np.array_equal(case.outputs["rd"], other)
+
+
+def test_permute_vectors_detect_the_rotation_direction():
+    # With R <= 2 a rotation by +k and by -k coincide, so those files cannot catch a reversed
+    # direction; every file with R >= 3 must, and every SIMD >= 16 needs such a file.
+    keys = [key for key in vectors.index(TRACKED_DIR) if key[0] == "permute"]
+    for key in keys:
+        if _rows_of(key) >= 3:
+            vf = vectors.read(TRACKED_DIR / vectors.file_name(*key))
+            hits = sum(_distinguishes_direction(case, key[2]) for case in vf.cases)
+            assert hits >= 10, key
+    for simd in (16, 32):
+        assert any(key[2] == simd and _rows_of(key) >= 3 for key in keys), simd
+
+
+@pytest.mark.parametrize("d,simd", [(256, 8), (1024, 16), (1024, 4), (4096, 32)])
+def test_permute_edge_cases_have_distinct_operands(d, simd):
+    vf = vectors.generate("permute", d, simd, 16, "v2", cases=0)
+    ks = [case.params["k"] for case in vf.cases]
+    assert len(ks) == len(set(ks))
+    rows = d // (32 * simd)
+    by_id = {case.id: case.params["k"] for case in vf.cases}
+    assert by_id["edge-k-r"] == rows and by_id["edge-k-zero"] == 0
+    if rows >= 3:
+        assert by_id["edge-k-one"] == 1 and by_id["edge-k-r-minus-1"] == rows - 1
+
+
+@pytest.mark.parametrize("op", ["sim", "search"])
+def test_large_d_vectors_exceed_8192(op):
+    vf = vectors.read(TRACKED_DIR / vectors.file_name(op, 16384, 16, 16, "v2"))
+    assert any(case.outputs["distance"] > 8192 for case in vf.cases)
+    if op == "search":
+        # The first class is not the answer and the minimum is above the old 8192 start value.
+        assert any(case.outputs["index"] > 0 and case.outputs["distance"] > 8192
+                   for case in vf.cases)
