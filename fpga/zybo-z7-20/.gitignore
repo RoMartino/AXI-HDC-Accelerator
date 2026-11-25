@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+# Vivado droppings when a script is run from this directory by hand.
+.Xil/
+*.jou
+*.log
+*.str
+__pycache__/
