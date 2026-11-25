@@ -13,6 +13,7 @@
 *.pdf binary
 *.zip binary
 *.gz binary
+*.Z binary
 *.xz binary
 *.tar binary
 *.bit binary

@@ -112,18 +112,19 @@ def fetch(name, base_url, cache_dir, checksums):
     h = hashlib.sha256()
     req = urllib.request.Request(url, headers={"User-Agent": "axi-hdc-prepare-datasets"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp, open(part, "wb") as out:
-            for chunk in iter(lambda: resp.read(1 << 20), b""):
-                h.update(chunk)
-                out.write(chunk)
-    except OSError as exc:
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp, open(part, "wb") as out:
+                for chunk in iter(lambda: resp.read(1 << 20), b""):
+                    h.update(chunk)
+                    out.write(chunk)
+        except OSError as exc:
+            raise DatasetError("download of %s failed: %s" % (url, exc))
+        if h.hexdigest() != want:
+            raise DatasetError("SHA-256 mismatch for %s: got %s, expected %s" % (url, h.hexdigest(), want))
+        os.replace(part, dest)
+    finally:
         if os.path.exists(part):
             os.remove(part)
-        raise DatasetError("download of %s failed: %s" % (url, exc))
-    if h.hexdigest() != want:
-        os.remove(part)
-        raise DatasetError("SHA-256 mismatch for %s: got %s, expected %s" % (url, h.hexdigest(), want))
-    os.replace(part, dest)
     return dest
 
 
@@ -428,8 +429,8 @@ def prepare_dataset(name, archive, out_dir, archive_sha256, check_shape=True):
 def main(argv=None):
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("datasets", nargs="*", choices=sorted(SOURCES) + [[]], default=[],
-                    help="datasets to prepare (default: all)")  # fmt: skip
+    ap.add_argument("datasets", nargs="*", metavar="DATASET",
+                    help="datasets to prepare: %s (default: all)" % ", ".join(sorted(SOURCES)))  # fmt: skip
     ap.add_argument("--out", default=here, help="output root (default: the datasets/ directory)")
     ap.add_argument("--cache", default=os.environ.get("AXI_HDC_DATASET_CACHE", DEFAULT_CACHE))
     ap.add_argument("--checksums", default=os.path.join(here, "checksums.sha256"))
@@ -437,6 +438,9 @@ def main(argv=None):
     ap.add_argument("--no-shape-check", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
+    unknown = [n for n in args.datasets if n not in SOURCES]
+    if unknown:
+        ap.error("unknown dataset(s): %s (choose from %s)" % (", ".join(unknown), ", ".join(sorted(SOURCES))))
     names = args.datasets or sorted(SOURCES)
     checksums = read_checksums(args.checksums)
     cache = os.path.expanduser(args.cache)

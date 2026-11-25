@@ -326,3 +326,93 @@ def test_dirty_isolet_row_is_rejected_with_line_number(tmp_path, fake_site):
     )
     with pytest.raises(prepare.DatasetError, match=r"line 2"):
         run(tmp_path, base, checks, "isolet")
+
+
+# --------------------------------------------------------------------------- real-data oracles
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_DATASETS = os.path.dirname(HERE)
+CACHE = os.path.expanduser(os.environ.get("AXI_HDC_DATASET_CACHE", prepare.DEFAULT_CACHE))
+
+# Oracle values: `gzip -dc` (which implements compress(1) decoding) applied to the files of the
+# official isolet.zip, computed once outside this code base.
+PREFIX_SIZE_AND_SHA = (12439, "831ab86e1b2717beef70912e08afd9b7cf7e62588729da584e9c11123e5046e7")
+FULL_Z_SHA = {
+    "isolet5.data.Z": "d3409bb424f2bf9a68d0d07d4824b1d776b430d2e49c1207f00502a9e2f2a899",
+    "isolet1+2+3+4.data.Z": "aa935cc98ec22ee689aa5b2ddf1fdce074692f7016f0255f0982df133ccbab38",
+}
+
+
+def test_uncompress_z_real_upstream_prefix():
+    """First 4000 bytes of the real isolet5.data.Z (9- to 12-bit codes), decoded like gzip -dc."""
+    with open(os.path.join(HERE, "fixtures", "isolet5_prefix.Z"), "rb") as f:
+        blob = f.read()
+    assert len(blob) == 4000
+    out = prepare.uncompress_z(blob)
+    assert (len(out), hashlib.sha256(out).hexdigest()) == PREFIX_SIZE_AND_SHA
+    assert out.startswith(b"-0.2080, 0.3480, 0.3280")  # first sample of isolet5
+
+
+def test_uncompress_z_full_real_files_when_cached():
+    path = os.path.join(CACHE, "isolet.zip")
+    sums = prepare.read_checksums(os.path.join(REPO_DATASETS, "checksums.sha256"))
+    if not os.path.exists(path) or prepare.sha256_file(path) != sums["isolet.zip"]:
+        pytest.skip("verified isolet.zip not in the cache %s" % CACHE)
+    with zipfile.ZipFile(path) as z:
+        for member, want in FULL_Z_SHA.items():  # includes streams with CLEAR codes
+            assert hashlib.sha256(prepare.uncompress_z(z.read(member))).hexdigest() == want
+
+
+def _read_csv(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    assert b"\r" not in raw and raw.endswith(b"\n")
+    lines = raw.decode("ascii").split("\n")[:-1]
+    return lines[0], [ln.split(",") for ln in lines[1:]]
+
+
+def test_committed_iris_files_are_consistent():
+    d = os.path.join(REPO_DATASETS, "iris")
+    nf, nc, ntr, nte = prepare.EXPECTED_SHAPES["iris"]
+    meta = json.load(open(os.path.join(d, "normalization.json")))
+    assert meta["features"] == nf and meta["classes"] == nc and meta["fit_on"] == "train"
+    assert meta["train_rows"] == ntr == 120 and meta["test_rows"] == nte == 30
+    lo, hi = np.array(meta["min"]), np.array(meta["max"])
+    assert lo.shape == hi.shape == (nf,) and np.all(lo < hi) and meta["constant_features"] == []
+    sums = prepare.read_checksums(os.path.join(REPO_DATASETS, "checksums.sha256"))
+    assert meta["source_sha256"] == sums["iris.zip"]
+    for split, count in (("train", ntr), ("test", nte)):
+        header, rows = _read_csv(os.path.join(d, split + ".csv"))
+        assert header == "# features=4 classes=3"
+        assert len(rows) == count
+        labels = np.array([int(r[0]) for r in rows])
+        x = np.array([[float(v) for v in r[1:]] for r in rows])
+        assert all(len(r) == nf + 1 for r in rows)
+        assert set(labels.tolist()) == {0, 1, 2}
+        assert np.all(np.bincount(labels) == count // 3)  # stratified
+        assert x.min() >= 0.0 and x.max() <= 1.0
+        raw = x * (hi - lo) + lo  # undo the scaling: Iris measurements are multiples of 0.1 cm
+        assert np.allclose(raw, np.round(raw, 1), atol=1e-6)
+        if split == "train":  # fitted on train: every feature spans exactly [0, 1]
+            assert np.allclose(x.min(axis=0), 0.0) and np.allclose(x.max(axis=0), 1.0)
+    assert meta["clipped_test_values"] <= nte * nf
+
+
+def test_committed_iris_regenerates_byte_for_byte_from_cached_archive(tmp_path):
+    sums = prepare.read_checksums(os.path.join(REPO_DATASETS, "checksums.sha256"))
+    archive = os.path.join(CACHE, "iris.zip")
+    if not os.path.exists(archive) or prepare.sha256_file(archive) != sums["iris.zip"]:
+        pytest.skip("verified iris.zip not in the cache %s" % CACHE)
+    # check_shape=True exercises the real EXPECTED_SHAPES path
+    prepare.prepare_dataset("iris", archive, str(tmp_path), sums["iris.zip"], check_shape=True)
+    for name in ("train.csv", "test.csv", "normalization.json"):
+        with open(os.path.join(REPO_DATASETS, "iris", name), "rb") as a, open(
+            tmp_path / "iris" / name, "rb"
+        ) as b:
+            assert a.read() == b.read(), name
+
+
+def test_unknown_dataset_name_is_rejected(tmp_path, fake_site):
+    base, checks = fake_site
+    with pytest.raises(SystemExit):
+        run(tmp_path, base, checks, "mnist")

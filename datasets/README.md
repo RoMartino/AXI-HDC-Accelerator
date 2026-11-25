@@ -56,7 +56,8 @@ small decoder, so no external tool is needed. Iris class names are mapped to 0 (
 1 (versicolor), 2 (virginica). The UCI copy of `iris.data` is used as distributed (its
 `iris.names` file notes two samples that differ from Fisher's original paper).
 
-The `datasets/iris/` files were produced by `prepare.py` and are reproducible byte for byte.
+The `datasets/iris/` files were produced by `prepare.py`. A test checks their structure always and,
+when the official archive is in the cache, regenerates them and compares the bytes.
 
 ## Licences and citations
 

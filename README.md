@@ -1,9 +1,10 @@
 # AXI HDC Accelerator
 
 An open-source FPGA accelerator for Hyperdimensional Computing (HDC) on Xilinx Zynq-7000 SoCs,
-controlled over AXI4-Lite and fed over AXI-Stream through an AXI DMA. The v2 rework adds a C++
-library, an executable Python reference model and a scripted build flow for the Digilent
-Zybo Z7-20 (see Status).
+controlled over AXI4-Lite and fed over AXI-Stream through an AXI DMA. The v2 rework aims to add
+a C++ library, an executable Python reference model and a scripted build flow for the Digilent
+Zybo Z7-20; these are being developed in separate work packages and are not all in the
+repository yet (see Status).
 
 ## Status
 
