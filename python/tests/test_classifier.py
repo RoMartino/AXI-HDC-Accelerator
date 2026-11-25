@@ -15,19 +15,47 @@ from hdcref.rng import Xoshiro128ss
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # The only place that knows where the Iris CSV files are. It points to the legacy v1 copy until
-# datasets/iris/ exists (orchestrator ruling for P1.4 / P7).
+# datasets/iris/ is on this branch (orchestrator ruling for P1.4 / P7); then set it to
+# REPO_ROOT / "datasets" / "iris". Both file layouts are understood by iris_files/load_csv.
 IRIS_DIR = REPO_ROOT / "lib" / "example" / "Classification" / "Dataset" / "iris"
 
 
+def iris_files(directory):
+    """Return (train, test) paths: datasets/iris (P7) or the legacy v1 names."""
+    for train_name, test_name in (("train.csv", "test.csv"),
+                                  ("train_preprocessed.csv", "test_preprocessed.csv")):
+        if (directory / train_name).is_file() and (directory / test_name).is_file():
+            return directory / train_name, directory / test_name
+    raise FileNotFoundError(f"no Iris train/test CSV in {directory}")
+
+
 def load_csv(path):
-    """Read a preprocessed CSV: one header line, numeric features, integer label last."""
+    """Read a preprocessed CSV in either layout, return (features, labels).
+
+    * datasets/ (P7): ``#`` comment lines, no header, label first;
+    * legacy v1: one header line ending with ``class``, label last.
+    """
     with open(path, newline="") as handle:
-        rows = list(csv.reader(handle))
-    header, body = rows[0], [row for row in rows[1:] if row]
-    assert header[-1] == "class"
-    x = np.array([[float(v) for v in row[:-1]] for row in body], dtype=np.float64)
-    y = np.array([int(row[-1]) for row in body], dtype=np.int64)
+        rows = [row for row in csv.reader(handle) if row and not row[0].startswith("#")]
+    if rows[0][-1] == "class":
+        body = rows[1:]
+        x = np.array([[float(v) for v in row[:-1]] for row in body], dtype=np.float64)
+        y = np.array([int(row[-1]) for row in body], dtype=np.int64)
+    else:
+        x = np.array([[float(v) for v in row[1:]] for row in rows], dtype=np.float64)
+        y = np.array([int(row[0]) for row in rows], dtype=np.int64)
     return x, y
+
+
+def test_load_csv_understands_both_layouts(tmp_path):
+    legacy = tmp_path / "legacy.csv"
+    legacy.write_text("a,b,class\n0.5,0.25,2\n0.0,1.0,0\n")
+    p7 = tmp_path / "p7.csv"
+    p7.write_text("# features=2 classes=3\n2,0.5,0.25\n0,0.0,1.0\n")
+    for path in (legacy, p7):
+        x, y = load_csv(path)
+        np.testing.assert_array_equal(x, [[0.5, 0.25], [0.0, 1.0]])
+        assert y.tolist() == [2, 0]
 
 
 def random_hvs(rng, n, d):
@@ -115,8 +143,9 @@ def test_predict_ties_go_to_the_lowest_class():
 
 
 def run_iris(seed, d=1024, levels=10, cb=16):
-    x_train, y_train = load_csv(IRIS_DIR / "train_preprocessed.csv")
-    x_test, y_test = load_csv(IRIS_DIR / "test_preprocessed.csv")
+    train_csv, test_csv = iris_files(IRIS_DIR)
+    x_train, y_train = load_csv(train_csv)
+    x_test, y_test = load_csv(test_csv)
     quant = Quantizer.fit(levels, x_train)
     rng = Xoshiro128ss(seed)
     bv = make_base_vectors(rng, x_train.shape[1], d)
@@ -128,8 +157,9 @@ def run_iris(seed, d=1024, levels=10, cb=16):
 
 
 def test_iris_csv_is_present_and_well_formed():
-    x_train, y_train = load_csv(IRIS_DIR / "train_preprocessed.csv")
-    x_test, y_test = load_csv(IRIS_DIR / "test_preprocessed.csv")
+    train_csv, test_csv = iris_files(IRIS_DIR)
+    x_train, y_train = load_csv(train_csv)
+    x_test, y_test = load_csv(test_csv)
     assert x_train.shape == (120, 4) and x_test.shape == (30, 4)
     assert set(y_train.tolist()) == {0, 1, 2} and set(y_test.tolist()) <= {0, 1, 2}
 
