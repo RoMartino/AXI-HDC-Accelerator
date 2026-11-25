@@ -35,6 +35,7 @@ include(cmake/HdcSanitizers.cmake)
 # --- library ------------------------------------------------------------------------------------
 add_library(hdc
   src/error.cpp
+  src/hypervector.cpp
   src/version.cpp
 )
 add_library(hdc::hdc ALIAS hdc)

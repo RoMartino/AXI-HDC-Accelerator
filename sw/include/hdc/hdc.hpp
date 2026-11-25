@@ -6,6 +6,7 @@
 #define HDC_HDC_HPP
 
 #include "hdc/error.hpp"
+#include "hdc/hypervector.hpp"
 #include "hdc/log.hpp"
 #include "hdc/span.hpp"
 #include "hdc/version.hpp"
