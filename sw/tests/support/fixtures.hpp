@@ -10,6 +10,7 @@
 
 #include "hdc/error.hpp"
 #include "hdc/hardware.hpp"
+#include "hdc/model_file.hpp"
 
 namespace hdc::testing {
 
@@ -22,6 +23,10 @@ bool contains(std::string_view text, std::string_view part);
 
 /// Identity of the Zybo configuration: 2.0.0, SIMD 16, SPM_NUM 4, COUNTER_BITS 16, ADDR_WIDTH 16.
 hdc::HardwareInfo zybo_info();
+
+/// A valid model with 1 feature, 2 levels, 1 class (dim >= 64: 2 features, 3 levels, 3 classes),
+/// generated from fixed seeds.
+hdc::Model tiny_model(std::uint32_t dim, std::uint32_t counter_bits);
 
 }  // namespace hdc::testing
 

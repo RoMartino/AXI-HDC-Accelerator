@@ -7,6 +7,9 @@
 #include <exception>
 #include <string>
 
+#include "hdc/encoder.hpp"
+#include "hdc/rng.hpp"
+
 namespace hdc::testing {
 
 hdc::Error capture_error(const std::function<void()>& f) {
@@ -36,6 +39,23 @@ hdc::HardwareInfo zybo_info() {
   hw.addr_width = 16;
   hw.perf_counters = true;
   return hw;
+}
+
+hdc::Model tiny_model(std::uint32_t dim, std::uint32_t counter_bits) {
+  const bool minimal = dim < 64;
+  const std::uint32_t features = minimal ? 1 : 2, levels = minimal ? 2 : 3,
+                      classes = minimal ? 1 : 3;
+  hdc::Model m;
+  m.config = hdc::EncoderConfig{dim, counter_bits, features, levels, 5};
+  m.quant_lo.assign(features, 0.0);
+  m.quant_hi.assign(features, 1.0);
+  m.quant_lo[0] = -0.25;
+  hdc::Xoshiro128ss g(11);
+  m.base_vectors = hdc::make_base_vectors(g, features, dim);
+  m.level_vectors = hdc::make_level_vectors(g, levels, dim);
+  m.prototypes = hdc::make_base_vectors(g, classes, dim);
+  for (std::uint32_t c = 0; c < classes; ++c) m.class_counts.push_back(c + 2);
+  return m;
 }
 
 }  // namespace hdc::testing

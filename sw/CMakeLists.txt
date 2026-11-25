@@ -38,6 +38,7 @@ add_library(hdc
   src/encoder.cpp
   src/error.cpp
   src/hardware.cpp
+  src/model_file.cpp
   src/hypervector.cpp
   src/ops.cpp
   src/rng.cpp

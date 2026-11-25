@@ -26,6 +26,7 @@ add_executable(hdc_unit_tests
   unit/test_axi_dma.cpp
   unit/test_spm_layout.cpp
   unit/test_encoder.cpp
+  unit/test_model_file.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
   golden/golden_encoder.cpp
@@ -62,6 +63,7 @@ hdc_add_suite(mmio)
 hdc_add_suite(axi_dma)
 hdc_add_suite(spm_layout)
 hdc_add_suite(encoder)
+hdc_add_suite(model_file)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()
