@@ -86,7 +86,8 @@ $(TEST_BUILD)/test_sim: $(TEST_BUILD)/obj/tests/test_sim.o $(TEST_LIB_OBJ)
 test: $(TEST_BUILD)/test_ref $(TEST_BUILD)/test_sim
 	$(TEST_BUILD)/test_ref
 	$(TEST_BUILD)/test_sim
-	sh src/tests/run_all_selftest.sh
+	bash src/tests/run_all_selftest.sh
+	bash src/tests/collect_selftest.sh
 
 clean:
 	rm -rf build
