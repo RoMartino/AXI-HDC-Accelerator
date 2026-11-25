@@ -32,6 +32,18 @@ set(HDC_VECTORS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vectors" CACHE PATH
 include(cmake/HdcCompilerFlags.cmake)
 include(cmake/HdcSanitizers.cmake)
 
+# --- library ------------------------------------------------------------------------------------
+add_library(hdc
+  src/error.cpp
+  src/version.cpp
+)
+add_library(hdc::hdc ALIAS hdc)
+target_include_directories(hdc PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+hdc_target_flags(hdc)
+hdc_target_tidy(hdc)
+
 if(HDC_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
