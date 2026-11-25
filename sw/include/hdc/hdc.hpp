@@ -8,6 +8,7 @@
 #include "hdc/error.hpp"
 #include "hdc/hypervector.hpp"
 #include "hdc/log.hpp"
+#include "hdc/ops.hpp"
 #include "hdc/span.hpp"
 #include "hdc/version.hpp"
 

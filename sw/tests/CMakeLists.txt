@@ -15,6 +15,7 @@ add_executable(hdc_unit_tests
   unit/test_smoke.cpp
   unit/test_basics.cpp
   unit/test_hypervector.cpp
+  unit/test_ops.cpp
 )
 target_link_libraries(hdc_unit_tests PRIVATE hdc_testsupport)
 hdc_target_flags(hdc_unit_tests)
@@ -27,3 +28,4 @@ endfunction()
 hdc_add_suite(smoke)
 hdc_add_suite(basics)
 hdc_add_suite(hypervector)
+hdc_add_suite(ops)
