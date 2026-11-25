@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "hdc/error.hpp"
+#include "hdc/hardware.hpp"
 
 namespace hdc::testing {
 
@@ -18,6 +19,9 @@ hdc::Error capture_error(const std::function<void()>& f);
 
 /// True if `part` occurs in `text`.
 bool contains(std::string_view text, std::string_view part);
+
+/// Identity of the Zybo configuration: 2.0.0, SIMD 16, SPM_NUM 4, COUNTER_BITS 16, ADDR_WIDTH 16.
+hdc::HardwareInfo zybo_info();
 
 }  // namespace hdc::testing
 

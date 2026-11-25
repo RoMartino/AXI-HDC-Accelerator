@@ -5,6 +5,7 @@
 add_library(hdc_testsupport STATIC
   support/fixtures.cpp
   support/hdcvec.cpp
+  support/layout_checker.cpp
 )
 target_include_directories(hdc_testsupport PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(hdc_testsupport SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party)
@@ -23,6 +24,7 @@ add_executable(hdc_unit_tests
   unit/test_memory_clock.cpp
   unit/test_mmio.cpp
   unit/test_axi_dma.cpp
+  unit/test_spm_layout.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
 )
@@ -56,6 +58,7 @@ hdc_add_suite(register_bus)
 hdc_add_suite(memory_clock)
 hdc_add_suite(mmio)
 hdc_add_suite(axi_dma)
+hdc_add_suite(spm_layout)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()

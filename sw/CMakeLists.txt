@@ -36,9 +36,11 @@ include(cmake/HdcSanitizers.cmake)
 add_library(hdc
   src/crc32.cpp
   src/error.cpp
+  src/hardware.cpp
   src/hypervector.cpp
   src/ops.cpp
   src/rng.cpp
+  src/spm_layout.cpp
   src/version.cpp
   src/hw/barrier.cpp
   src/hw/clock.cpp
