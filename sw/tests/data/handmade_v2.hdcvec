@@ -1,0 +1,56 @@
+hdcvec 1
+config d=64 simd=1 cb=4 layout=v2 seed=1
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+# Hand-computed cases (sw/tests): d = 64 (2 words), cb = 4 (counter block = 8 words), simd = 1.
+case bind-1 op=bind
+in a 0000ffff 12345678
+in b ffff0000 12345678
+out rd ffffffff 00000000
+end
+# every counter at 15; only dimension 0 is 1 in hv: counter 0 wraps to 0 and OVERFLOW is raised
+case bundle-wrap op=bundle
+in acc ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
+in hv 00000001 00000000
+out rd fffffff0 ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
+out overflow int 1
+end
+# zero counters; dimensions 0, 1 and 63: counters 0 and 1 are word 0 bits 0-3 and 4-7, counter 63
+# is word 7 bits 28-31
+case bundle-natural op=bundle
+in acc 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+in hv 00000003 80000000
+out rd 00000011 00000000 00000000 00000000 00000000 00000000 00000000 10000000
+out overflow int 0
+end
+# n = 2, threshold 1: counter 0 = 1 is a tie (bit 0), counter 1 = 2 is a majority (bit 1)
+case clip-tie op=clip n=2
+in acc 00000021 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+out rd 00000002 00000000
+end
+# n = 3, threshold 1: counter 0 = 2 -> 1, counter 1 = 1 -> 0
+case clip-odd op=clip n=3
+in acc 00000012 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+out rd 00000001 00000000
+end
+# two rows of one word: row r goes to row (r + k) mod 2
+case permute-1 op=permute k=1
+in hv aaaaaaaa bbbbbbbb
+out rd bbbbbbbb aaaaaaaa
+end
+case permute-3 op=permute k=3
+in hv aaaaaaaa bbbbbbbb
+out rd bbbbbbbb aaaaaaaa
+end
+case sim-33 op=sim
+in a ffffffff 00000000
+in b 00000000 00000001
+out distance int 33
+end
+# distances 32, 2, 2: the first class at the minimum wins
+case search-tie op=search classes=3
+in query 00000000 00000000
+in classes ffffffff 00000000 00000003 00000000 00000000 00000003
+out index int 1
+out distance int 2
+end

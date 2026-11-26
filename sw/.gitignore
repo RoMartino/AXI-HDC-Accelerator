@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+# Output of the native board build (make -f Makefile.native); CMake builds go to <repo>/build/.
+/build-native/
