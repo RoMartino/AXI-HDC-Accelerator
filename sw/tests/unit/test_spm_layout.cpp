@@ -286,6 +286,8 @@ TEST_SUITE("spm_layout") {
                 (void)ModelSpmLayout::plan(kZybo, ModelShape{dim, cb, f, lv, k, true});
                 ++fit;
               } catch (const hdc::Error& err) {
+                CHECK_MESSAGE(err.code() == Errc::LayoutDoesNotFit, "D ", dim, " CB ", cb, " F ", f,
+                              " L ", lv, " K ", k, ": ", err.what());
                 CHECK_MESSAGE(!contains(err.what(), "not proven infeasible"), "D ", dim, " CB ", cb,
                               " F ", f, " L ", lv, " K ", k);
                 ++proven;

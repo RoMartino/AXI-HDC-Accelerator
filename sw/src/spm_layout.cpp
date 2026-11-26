@@ -166,14 +166,17 @@ class Planner {
       best_failure_.push_back(os.str());
     }
     // Invariant: a new best failure always lists at least one array that is short.
-    //  - After the total-capacity precheck of plan(), the bytes still to place never exceed the
+    //  - After the total-capacity precheck of SpmLayout::plan() (the `total > capacity` test below,
+    //    "needs ... B in total"), the bytes still to place never exceed the
     //    free bytes (each placement subtracts the same amount from both), so feasible() fails only
     //    because some array's capacity in its allowed banks is below its size.
     //  - A node whose feasible() passes always tries at least one child (an allowed bank or count
     //    vector exists by the capacity condition, also under the symmetry breaking), and that child
     //    has strictly more placed bytes; so a node failing after its children never becomes the new
     //    best, and the new best is always a node where feasible() failed.
-    //  - The root is covered by the precheck (total size, one bank with separations).
+    //  - The root is covered by the prechecks of SpmLayout::plan(): oversized arrays, one bank with
+    //    separations ("with one bank these arrays cannot be kept in different banks") and the
+    //    total.
     if (best_failure_.empty()) {
       throw Error(
           Errc::Internal,

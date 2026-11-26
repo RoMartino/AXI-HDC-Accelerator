@@ -70,7 +70,8 @@ class SpmLayout {
   /// @param node_budget bound of the exact search.
   /// @throws hdc::Error (InvalidArgument) malformed geometry or requests (element not a multiple
   /// of the row, count 0, duplicate or unknown names), (LayoutDoesNotFit) no layout exists — the
-  /// message names every array that does not fit and by how many bytes — or the budget ran out.
+  /// message names every array that does not fit and by how many bytes — or the budget ran out,
+  /// (Internal) an invariant of the search was violated (a bug of the planner, never expected).
   static SpmLayout plan(const SpmGeometry& geometry, const std::vector<SpmRequest>& requests,
                         const std::vector<std::pair<std::string, std::string>>& separate,
                         std::uint64_t node_budget = 10000000);
