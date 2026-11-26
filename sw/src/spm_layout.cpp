@@ -170,15 +170,42 @@ class Planner {
       best_failure_.push_back(os.str());
     }
     if (best_failure_.empty()) {
-      best_failure_.push_back("the arrays " + list(fit_alone, ", ") +
-                              " fit one by one but not together with the arrays already placed");
+      std::vector<std::string> placed;
+      for (std::size_t q = 0; q < req_.size(); ++q) {
+        if (placed_[q]) placed.push_back(req_[q].name);
+      }
+      best_failure_.push_back(
+          "the arrays " + list(fit_alone, ", ") +
+          " fit one by one but not together with each other and with the arrays already placed (" +
+          list(placed, ", ") + ")");
     }
   }
 
   // Enumerates the element counts of splittable array i over `banks` (lexicographically
   // decreasing), then recurses on k + 1.
+  // Two banks are interchangeable if they have the same free space and hold the same arrays: the
+  // rest of the search cannot tell them apart, so only one ordering of them is explored.
+  bool same_bank(std::uint32_t a, std::uint32_t b) const {
+    return free_[a] == free_[b] && present_[a] == present_[b];
+  }
+
+  // twin[pos] = the previous position whose bank is interchangeable with banks[pos], or -1.
+  std::vector<long> twins(const std::vector<std::uint32_t>& banks) const {
+    std::vector<long> twin(banks.size(), -1);
+    for (std::size_t pos = 0; pos < banks.size(); ++pos) {
+      for (std::size_t q = pos; q-- > 0;) {
+        if (same_bank(banks[q], banks[pos])) {
+          twin[pos] = static_cast<long>(q);
+          break;
+        }
+      }
+    }
+    return twin;
+  }
+
   bool enumerate(std::size_t k, std::size_t i, const std::vector<std::uint32_t>& banks,
-                 std::size_t pos, std::uint32_t left, std::vector<std::uint32_t>& counts) {
+                 const std::vector<long>& twin, std::size_t pos, std::uint32_t left,
+                 std::vector<std::uint32_t>& counts) {
     if (left == 0) {
       place(i, counts);
       if (dfs(k + 1)) return true;
@@ -190,12 +217,15 @@ class Planner {
     std::uint64_t later = 0;
     for (std::size_t q = pos + 1; q < banks.size(); ++q) later += free_[banks[q]] / e;
     const std::uint32_t b = banks[pos];
-    const std::uint32_t here =
-        static_cast<std::uint32_t>(std::min<std::uint64_t>(left, free_[b] / e));
+    std::uint32_t here = static_cast<std::uint32_t>(std::min<std::uint64_t>(left, free_[b] / e));
+    if (twin[pos] >= 0) {
+      // symmetry breaking: counts non-increasing over interchangeable banks
+      here = std::min(here, counts[banks[static_cast<std::size_t>(twin[pos])]]);
+    }
     for (std::uint32_t take = here + 1; take-- > 0;) {
       if (left - take > later) break;  // the remaining banks cannot hold the rest
       counts[b] = take;
-      if (enumerate(k, i, banks, pos + 1, left - take, counts)) return true;
+      if (enumerate(k, i, banks, twin, pos + 1, left - take, counts)) return true;
       counts[b] = 0;
     }
     return false;
@@ -216,8 +246,14 @@ class Planner {
     const std::vector<std::uint32_t> banks = allowed(i);
     std::vector<std::uint32_t> counts(g_.banks, 0);
     if (!req_[i].splittable) {
+      std::vector<std::uint32_t> tried;
       for (std::uint32_t b : banks) {
         if (free_[b] < total(i)) continue;
+        // symmetry breaking: one representative of interchangeable banks
+        if (std::any_of(tried.begin(), tried.end(),
+                        [&](std::uint32_t t) { return same_bank(t, b); }))
+          continue;
+        tried.push_back(b);
         counts.assign(g_.banks, 0);
         counts[b] = req_[i].count;
         place(i, counts);
@@ -238,7 +274,7 @@ class Planner {
         if (dfs(k + 1)) return true;
         unplace(i);
       }
-    } else if (enumerate(k, i, banks, 0, req_[i].count, counts)) {
+    } else if (enumerate(k, i, banks, twins(banks), 0, req_[i].count, counts)) {
       return true;
     }
     record_failure();
@@ -418,7 +454,14 @@ ModelSpmLayout ModelSpmLayout::plan(const SpmGeometry& geometry, const ModelShap
                                            std::to_string(s.classes) + " classes)");
   }
   const std::uint32_t hv = s.dim / 8;
-  const std::uint32_t cv = hv * s.counter_bits;
+  const std::uint64_t cv64 = static_cast<std::uint64_t>(hv) * s.counter_bits;
+  if (cv64 > 0xFFFFFFFFull) {
+    throw Error(Errc::InvalidArgument, "model layout: a counter block of " + std::to_string(cv64) +
+                                           " B (D=" + std::to_string(s.dim) +
+                                           ", CB=" + std::to_string(s.counter_bits) +
+                                           ") exceeds 32-bit addressing");
+  }
+  const auto cv = static_cast<std::uint32_t>(cv64);
   const std::uint32_t row = geometry.row_bytes;
   if (row == 0 || hv % row != 0) {
     throw Error(Errc::InvalidArgument, "model layout: dimension " + std::to_string(s.dim) +

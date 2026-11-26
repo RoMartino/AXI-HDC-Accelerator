@@ -41,6 +41,29 @@ hdc::HardwareInfo zybo_info() {
   return hw;
 }
 
+hdc::Dataset make_clustered(std::uint32_t features, std::uint32_t classes, std::uint32_t per_class,
+                            std::uint64_t seed) {
+  hdc::Dataset d(features, classes);
+  hdc::Xoshiro128ss g(seed);
+  hdc::Xoshiro128ss centres(1000003);  // the same centres for every seed (train and test sets)
+  std::vector<std::vector<double>> centre(classes, std::vector<double>(features));
+  for (auto& c : centre) {
+    for (double& v : c) v = 0.1 + 0.8 * static_cast<double>(centres.next_below(1001)) / 1000.0;
+  }
+  std::vector<double> x(features);
+  for (std::uint32_t c = 0; c < classes; ++c) {
+    for (std::uint32_t s = 0; s < per_class; ++s) {
+      for (std::uint32_t f = 0; f < features; ++f) {
+        const double noise = (static_cast<double>(g.next_below(1001)) / 1000.0 - 0.5) * 0.1;
+        const double v = centre[c][f] + noise;
+        x[f] = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+      }
+      d.add(c, x);
+    }
+  }
+  return d;
+}
+
 hdc::Model tiny_model(std::uint32_t dim, std::uint32_t counter_bits) {
   const bool minimal = dim < 64;
   const std::uint32_t features = minimal ? 1 : 2, levels = minimal ? 2 : 3,

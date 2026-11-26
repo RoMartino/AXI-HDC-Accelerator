@@ -25,6 +25,10 @@ Quantizer::Quantizer(std::uint32_t levels, std::vector<double> lo, std::vector<d
       throw Error(Errc::InvalidArgument,
                   "Quantizer: feature " + std::to_string(f) + " needs finite bounds with hi > lo");
     }
+    if (!std::isfinite(hi_[f] - lo_[f])) {  // the level would be NaN for some x
+      throw Error(Errc::InvalidArgument,
+                  "Quantizer: feature " + std::to_string(f) + ": the range hi - lo overflows");
+    }
   }
 }
 
@@ -97,11 +101,37 @@ std::vector<Hypervector> make_level_vectors(Xoshiro128ss& rng, std::uint32_t lev
   return out;
 }
 
-Encoder Encoder::generate(const EncoderConfig& config, Quantizer quantizer) {
+void Encoder::check_config(const EncoderConfig& config, const Quantizer& quantizer) {
   if (config.dim == 0 || config.dim % 32 != 0) {
     throw Error(Errc::InvalidArgument, "Encoder: dimension " + std::to_string(config.dim) +
                                            " is not a positive multiple of 32");
   }
+  const std::uint32_t cb = config.counter_bits;
+  if (cb != 4 && cb != 8 && cb != 16 && cb != 32) {
+    throw Error(Errc::InvalidArgument,
+                "Encoder: counter_bits " + std::to_string(cb) + " is not 4, 8, 16 or 32");
+  }
+  const std::uint64_t max_n = cb >= 32 ? 0xFFFFFFFFull : (1ull << cb) - 1;
+  if (config.features == 0 || config.features > max_n) {
+    throw Error(Errc::InvalidArgument, "Encoder: " + std::to_string(config.features) +
+                                           " features do not fit in a " + std::to_string(cb) +
+                                           "-bit CLIP operand (need 1 <= F <= 2^CB - 1)");
+  }
+  if (config.levels == 0 || config.levels > config.dim / 2 + 1) {
+    throw Error(Errc::InvalidArgument, "Encoder: " + std::to_string(config.levels) +
+                                           " levels for dimension " + std::to_string(config.dim));
+  }
+  if (quantizer.features() != config.features || quantizer.levels() != config.levels) {
+    throw Error(Errc::DimensionMismatch,
+                "Encoder: quantiser has " + std::to_string(quantizer.features()) +
+                    " features and " + std::to_string(quantizer.levels()) +
+                    " levels, the configuration " + std::to_string(config.features) + " and " +
+                    std::to_string(config.levels));
+  }
+}
+
+Encoder Encoder::generate(const EncoderConfig& config, Quantizer quantizer) {
+  check_config(config, quantizer);  // before drawing (and allocating) any vector
   Xoshiro128ss rng(config.seed);
   std::vector<Hypervector> base = make_base_vectors(rng, config.features, config.dim);
   std::vector<Hypervector> lv = make_level_vectors(rng, config.levels, config.dim);
@@ -114,28 +144,7 @@ Encoder::Encoder(const EncoderConfig& config, Quantizer quantizer, std::vector<H
       quantizer_(std::move(quantizer)),
       base_(std::move(base)),
       levels_(std::move(levels)) {
-  const std::uint32_t cb = config_.counter_bits;
-  if (cb != 4 && cb != 8 && cb != 16 && cb != 32) {
-    throw Error(Errc::InvalidArgument,
-                "Encoder: counter_bits " + std::to_string(cb) + " is not 4, 8, 16 or 32");
-  }
-  const std::uint64_t max_n = cb >= 32 ? 0xFFFFFFFFull : (1ull << cb) - 1;
-  if (config_.features == 0 || config_.features > max_n) {
-    throw Error(Errc::InvalidArgument, "Encoder: " + std::to_string(config_.features) +
-                                           " features do not fit in a " + std::to_string(cb) +
-                                           "-bit CLIP operand (need 1 <= F <= 2^CB - 1)");
-  }
-  if (config_.levels == 0 || config_.levels > config_.dim / 2 + 1) {
-    throw Error(Errc::InvalidArgument, "Encoder: " + std::to_string(config_.levels) +
-                                           " levels for dimension " + std::to_string(config_.dim));
-  }
-  if (quantizer_.features() != config_.features || quantizer_.levels() != config_.levels) {
-    throw Error(Errc::DimensionMismatch,
-                "Encoder: quantiser has " + std::to_string(quantizer_.features()) +
-                    " features and " + std::to_string(quantizer_.levels()) +
-                    " levels, the configuration " + std::to_string(config_.features) + " and " +
-                    std::to_string(config_.levels));
-  }
+  check_config(config_, quantizer_);
   if (base_.size() != config_.features || levels_.size() != config_.levels) {
     throw Error(Errc::DimensionMismatch, "Encoder: " + std::to_string(base_.size()) + " base and " +
                                              std::to_string(levels_.size()) +

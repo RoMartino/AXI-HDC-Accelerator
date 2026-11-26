@@ -63,8 +63,9 @@ bool disjoint(const std::vector<std::uint32_t>& a, const std::vector<std::uint32
   return true;
 }
 
-bool brute_force_fits(const SpmGeometry& g, const std::vector<SpmRequest>& requests,
-                      const std::vector<std::pair<std::string, std::string>>& separate) {
+std::optional<std::string> brute_force_fits(
+    const SpmGeometry& g, const std::vector<SpmRequest>& requests,
+    const std::vector<std::pair<std::string, std::string>>& separate) {
   const std::size_t n = requests.size();
   std::vector<std::vector<std::uint32_t>> counts(n, std::vector<std::uint32_t>(g.banks, 0));
   std::vector<std::uint64_t> used(g.banks, 0);
@@ -96,10 +97,9 @@ bool brute_force_fits(const SpmGeometry& g, const std::vector<SpmRequest>& reque
       if (!requests[i].splittable && c != 0 && c != left) continue;
       counts[i][k] = c;
       used[k] += c * e;
-      const bool ok = distribute(i, k + 1, left - c);
+      if (distribute(i, k + 1, left - c)) return true;  // keep the solution in counts
       used[k] -= c * e;
       counts[i][k] = 0;
-      if (ok) return true;
     }
     return false;
   };
@@ -107,7 +107,13 @@ bool brute_force_fits(const SpmGeometry& g, const std::vector<SpmRequest>& reque
     if (i == n) return separations_ok();
     return distribute(i, 0, requests[i].count);
   };
-  return place_array(0);
+  if (!place_array(0)) return std::nullopt;
+  std::string out;
+  for (std::size_t i = 0; i < n; ++i) {
+    out += (i ? "; " : "") + requests[i].name + ":";
+    for (std::uint32_t k = 0; k < g.banks; ++k) out += " " + std::to_string(counts[i][k]);
+  }
+  return out;
 }
 
 }  // namespace hdc::testing

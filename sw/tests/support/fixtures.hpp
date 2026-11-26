@@ -8,6 +8,7 @@
 #include <functional>
 #include <string_view>
 
+#include "hdc/dataset.hpp"
 #include "hdc/error.hpp"
 #include "hdc/hardware.hpp"
 #include "hdc/model_file.hpp"
@@ -27,6 +28,11 @@ hdc::HardwareInfo zybo_info();
 /// A valid model with 1 feature, 2 levels, 1 class (dim >= 64: 2 features, 3 levels, 3 classes),
 /// generated from fixed seeds.
 hdc::Model tiny_model(std::uint32_t dim, std::uint32_t counter_bits);
+
+/// `per_class` samples of each class around a class-specific centre in [0, 1]^features (spread
+/// 0.05), in class order; deterministic for a seed.
+hdc::Dataset make_clustered(std::uint32_t features, std::uint32_t classes, std::uint32_t per_class,
+                            std::uint64_t seed);
 
 }  // namespace hdc::testing
 

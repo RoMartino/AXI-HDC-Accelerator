@@ -98,8 +98,9 @@ double parse_value(std::string_view field, const LineError& err, std::size_t j) 
   const double v = strtod_l(text.c_str(), &end, c_locale());
   if (end != text.c_str() + text.size())
     throw err.field(j, "'" + text + "' is not a decimal number");
-  if (!std::isfinite(v) || errno == ERANGE)
-    throw err.field(j, "'" + text + "' is not a finite number");
+  // overflow gives +-HUGE_VAL (not finite); underflow (subnormal or 0, errno ERANGE) is accepted,
+  // as Python's float() in datasets/prepare.py:verify_csv
+  if (!std::isfinite(v)) throw err.field(j, "'" + text + "' is not a finite number");
   if (v < 0.0 || v > 1.0)
     throw err.field(
         j, "value " + text + " outside [0, 1] (features are normalised by datasets/prepare.py)");

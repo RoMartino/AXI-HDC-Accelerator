@@ -146,6 +146,60 @@ TEST_SUITE("classifier") {
     }
   }
 
+  TEST_CASE("classifier_finalize_twice_is_rejected") {
+    RefBackend b1, b2;
+    Classifier c(Encoder::generate(EncoderConfig{1024, 16, 4, 10, 1}, Quantizer::unit(10, 4)), 3,
+                 b1);
+    c.train(tiny("tiny_train.csv"));
+    const auto protos = c.prototypes();
+    CHECK(capture_error([&] { c.finalize(); }).code() == Errc::InvalidArgument);
+    CHECK(c.prototypes() == protos);
+    Classifier d = Classifier::from_model(c.to_model(), b2);
+    CHECK(capture_error([&] { d.finalize(); }).code() == Errc::InvalidArgument);
+    const hdc::Evaluation ev = d.evaluate(tiny("tiny_test.csv"));
+    CHECK(ev.accuracy() > 0.8);  // the loaded prototypes are intact
+  }
+
+  TEST_CASE("evaluate_rejects_a_label_outside_the_classes") {
+    // a backend that misbehaves: evaluate must not index the confusion matrix with its label
+    struct BadBackend final : hdc::Backend {
+      RefBackend inner;
+      std::string name() const override { return "bad"; }
+      void setup(const Encoder& e, std::uint32_t k) override { inner.setup(e, k); }
+      Hypervector encode(hdc::Span<const std::uint32_t> l) override { return inner.encode(l); }
+      void accumulate(hdc::Span<const std::uint32_t> l, std::uint32_t y) override {
+        inner.accumulate(l, y);
+      }
+      std::vector<hdc::CounterVector> class_counters() override { return inner.class_counters(); }
+      std::vector<Hypervector> finalize(hdc::Span<const std::uint32_t> n) override {
+        return inner.finalize(n);
+      }
+      void set_prototypes(const std::vector<Hypervector>& p) override { inner.set_prototypes(p); }
+      hdc::Prediction predict(hdc::Span<const std::uint32_t> l, bool d) override {
+        hdc::Prediction p = inner.predict(l, d);
+        p.label = 7;
+        return p;
+      }
+    } backend;
+    Classifier c(Encoder::generate(EncoderConfig{1024, 16, 4, 10, 1}, Quantizer::unit(10, 4)), 3,
+                 backend);
+    c.train(tiny("tiny_train.csv"));
+    CHECK(capture_error([&] { (void)c.evaluate(tiny("tiny_test.csv")); }).code() == Errc::Internal);
+  }
+
+  TEST_CASE("classifier_learns_synthetic_clusters") {
+    const Dataset train = hdc::testing::make_clustered(8, 4, 20, 3);
+    const Dataset test = hdc::testing::make_clustered(8, 4, 10, 4);
+    CHECK(train.size() == 80u);
+    CHECK(train.class_histogram() == std::vector<std::size_t>{20, 20, 20, 20});
+    RefBackend backend;
+    Classifier c(Encoder::generate(EncoderConfig{1024, 16, 8, 10, 2}, Quantizer::unit(10, 8)), 4,
+                 backend);
+    c.train(train);
+    INFO("synthetic cluster accuracy (sanity check only): ", c.evaluate(test).accuracy());
+    CHECK(c.evaluate(test).accuracy() > 0.9);
+  }
+
   TEST_CASE("evaluation_confusion_matrix") {
     RefBackend backend;
     Classifier c(Encoder::generate(EncoderConfig{1024, 16, 4, 10, 1}, Quantizer::unit(10, 4)), 3,
@@ -193,7 +247,7 @@ TEST_SUITE("classifier") {
                  backend);
     c.train(tiny("tiny_train.csv"));
     const hdc::Evaluation ev = c.evaluate(tiny("tiny_test.csv"));
-    MESSAGE("tiny fixture accuracy (sanity check only): ", ev.accuracy());
+    INFO("tiny fixture accuracy (sanity check only): ", ev.accuracy());
     CHECK(ev.accuracy() > 0.8);
   }
 }

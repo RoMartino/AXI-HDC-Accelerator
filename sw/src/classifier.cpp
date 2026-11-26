@@ -134,6 +134,12 @@ void Classifier::add_sample(Span<const double> features, std::uint32_t label) {
 }
 
 void Classifier::finalize() {
+  if (finalized_) {
+    throw Error(Errc::InvalidArgument,
+                "Classifier::finalize: already finalized (a second finalize would clip the "
+                "counters again; a "
+                "classifier loaded from a model has none)");
+  }
   prototypes_ = backend_->finalize(counts_);
   finalized_ = true;
 }
@@ -156,6 +162,11 @@ Evaluation Classifier::evaluate(
   ev.confusion.assign(static_cast<std::size_t>(classes_) * classes_, 0);
   for (std::size_t i = 0; i < data.size(); ++i) {
     const Prediction p = predict(data.sample(i), with_distances);
+    if (p.label >= classes_) {
+      throw Error(Errc::Internal, "Classifier::evaluate: backend " + backend_->name() +
+                                      " predicted class " + std::to_string(p.label) + " of " +
+                                      std::to_string(classes_));
+    }
     ++ev.samples;
     ev.correct += p.label == data.label(i) ? 1u : 0u;
     ++ev.confusion[static_cast<std::size_t>(data.label(i)) * classes_ + p.label];

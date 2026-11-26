@@ -4,7 +4,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -175,6 +177,89 @@ TEST_SUITE("model_file") {
     b[48] = 7;  // unknown encoding
     fix_header_crc(b);
     CHECK(contains(read_error(b).what(), "encoding"));
+  }
+
+  TEST_CASE("model_file_rejects_quantizer_range_that_overflows") {
+    std::vector<std::uint8_t> b = ModelFile::serialize(tiny_model(64, 8));
+    const double lo = -1.7e308, hi = 1.7e308;  // finite bounds, infinite hi - lo
+    std::memcpy(b.data() + 64, &lo, 8);        // lo[0]
+    std::memcpy(b.data() + 64 + 16, &hi, 8);   // hi[0] (2 features: lo[0], lo[1], hi[0], hi[1])
+    put_u32(b, 56, hdc::crc32(hdc::Span<const std::uint8_t>(b.data() + 64, b.size() - 64)));
+    fix_header_crc(b);
+    const auto e = read_error(b);
+    CHECK(e.code() == Errc::FileFormat);
+    CHECK(contains(e.what(), "range"));
+  }
+
+  TEST_CASE("model_file_read_rejects_unusable_header") {
+    SUBCASE("a class count that does not fit the CLIP operand") {
+      Model m = tiny_model(64, 4);
+      std::vector<std::uint8_t> b = ModelFile::serialize(m);
+      const std::size_t counts = b.size() - 4 * m.classes();
+      put_u32(b, counts, 16);  // 16 samples with 4-bit counters
+      put_u32(b, 56, hdc::crc32(hdc::Span<const std::uint8_t>(b.data() + 64, b.size() - 64)));
+      fix_header_crc(b);
+      const auto e = read_error(b);
+      CHECK(e.code() == Errc::FileFormat);
+      CHECK(contains(e.what(), "class 0"));
+    }
+    SUBCASE("more features than the CLIP operand holds") {
+      Model m = tiny_model(64, 8);
+      while (m.config.features < 16) {  // 16 features with 4-bit counters (max 15)
+        m.base_vectors.push_back(m.base_vectors[0]);
+        m.quant_lo.push_back(0.0);
+        m.quant_hi.push_back(1.0);
+        ++m.config.features;
+      }
+      std::vector<std::uint8_t> b = ModelFile::serialize(m);
+      put_u32(b, 20, 4);
+      fix_header_crc(b);
+      const auto e = read_error(b);
+      CHECK(e.code() == Errc::FileFormat);
+      CHECK(contains(e.what(), "16 features"));
+    }
+  }
+
+  TEST_CASE("model_file_serialize_rejects_what_read_rejects") {
+    const Model good = tiny_model(64, 4);
+    Model m = good;
+    m.class_counts[0] = 16;  // > 2^4 - 1
+    CHECK(capture_error([&] { (void)ModelFile::serialize(m); }).code() == Errc::InvalidArgument);
+    m = good;
+    m.quant_lo[0] = -1.7e308;
+    m.quant_hi[0] = 1.7e308;
+    CHECK(capture_error([&] { (void)ModelFile::serialize(m); }).code() == Errc::InvalidArgument);
+    m = good;
+    m.quant_hi[0] = std::nan("");
+    CHECK(capture_error([&] { (void)ModelFile::serialize(m); }).code() == Errc::InvalidArgument);
+    m = good;
+    while (m.level_vectors.size() < 34)
+      m.level_vectors.push_back(m.level_vectors[0]);  // > dim/2 + 1 = 33
+    m.config.levels = 34;
+    CHECK(capture_error([&] { (void)ModelFile::serialize(m); }).code() == Errc::InvalidArgument);
+    m = good;
+    m.config.counter_bits = 4;
+    while (m.config.features < 16) {
+      m.base_vectors.push_back(m.base_vectors[0]);
+      m.quant_lo.push_back(0.0);
+      m.quant_hi.push_back(1.0);
+      ++m.config.features;
+    }
+    CHECK(capture_error([&] { (void)ModelFile::serialize(m); }).code() == Errc::InvalidArgument);
+  }
+
+  TEST_CASE("model_file_read_caps_the_file_size") {
+    TempDir dir;
+    const std::string path = dir.file("huge.hdcm");
+    {
+      std::FILE* f = std::fopen(path.c_str(), "wb");
+      REQUIRE(f != nullptr);
+      std::fclose(f);
+    }
+    REQUIRE(::truncate(path.c_str(), static_cast<off_t>(3ull << 30)) == 0);  // sparse 3 GiB
+    const auto e = capture_error([&] { (void)ModelFile::read(path); });
+    CHECK(e.code() == Errc::FileFormat);
+    CHECK(contains(e.what(), "larger than any"));
   }
 
   TEST_CASE("model_file_rejects_other_config") {

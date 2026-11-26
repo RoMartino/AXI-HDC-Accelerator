@@ -55,6 +55,15 @@ struct SpmArray {
   std::vector<std::uint32_t> banks() const;
 };
 
+/// Search (plan D7): non-splittable arrays first (each tried in every allowed bank), then the
+/// splittable ones; every splittable array except the last enumerates its element counts over the
+/// allowed banks, the last one is decided in closed form. Interchangeable banks (same free space,
+/// same arrays) are explored once. Nodes are bounded by
+///     B^(non-splittable arrays) * prod over splittable arrays but the last of C(count + B - 1, B -
+///     1) * B
+/// and in practice far fewer (necessary conditions prune at every node): 11 nodes for Iris, ISOLET
+/// and UCI HAR on the Zybo configuration. `node_budget` stops pathological searches with a
+/// distinct "not proven infeasible" error.
 class SpmLayout {
  public:
   /// Plans the layout (plan D7). @param separate pairs of arrays that must never share a bank.

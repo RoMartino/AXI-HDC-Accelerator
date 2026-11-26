@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 Rocco Martino
 #include "hdc/model_file.hpp"
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -145,29 +146,65 @@ std::uint64_t payload_size(std::uint32_t dim, std::uint32_t f, std::uint32_t l, 
   return 16ull * f + 4ull * h * (static_cast<std::uint64_t>(f) + l + k) + 4ull * k;
 }
 
+constexpr std::uint32_t kMaxHeaderBytes = 65536;
+
+// Everything that makes a model unusable; shared by serialize() and deserialize() so that the
+// writer never produces a file the reader rejects. "" if the model is fine.
+std::string usability_problem(const Model& m) {
+  const EncoderConfig& c = m.config;
+  if (c.dim == 0 || c.dim % 32 != 0)
+    return "dim " + std::to_string(c.dim) + " is not a positive multiple of 32";
+  if (!valid_cb(c.counter_bits))
+    return "counter_bits " + std::to_string(c.counter_bits) + " is not 4, 8, 16 or 32";
+  const std::uint64_t max_n = c.counter_bits >= 32 ? 0xFFFFFFFFull : (1ull << c.counter_bits) - 1;
+  if (c.features == 0 || c.features > max_n) {
+    return std::to_string(c.features) + " features do not fit a " + std::to_string(c.counter_bits) +
+           "-bit CLIP operand (1 .. " + std::to_string(max_n) + ")";
+  }
+  if (c.levels == 0 || c.levels > c.dim / 2 + 1) {
+    return std::to_string(c.levels) + " levels for dimension " + std::to_string(c.dim) + " (1 .. " +
+           std::to_string(c.dim / 2 + 1) + ")";
+  }
+  if (m.prototypes.empty()) return "no classes";
+  if (m.quant_lo.size() != c.features || m.quant_hi.size() != c.features ||
+      m.base_vectors.size() != c.features || m.level_vectors.size() != c.levels ||
+      m.class_counts.size() != m.prototypes.size()) {
+    return "array sizes do not match the configuration";
+  }
+  if (payload_size(c.dim, c.features, c.levels, m.classes()) > kMaxPayload)
+    return "payload larger than 1 GiB";
+  for (const auto* list : {&m.base_vectors, &m.level_vectors, &m.prototypes}) {
+    for (const Hypervector& h : *list) {
+      if (h.dim() != c.dim) {
+        return "vector of dimension " + std::to_string(h.dim()) + " in a " + std::to_string(c.dim) +
+               "-bit model";
+      }
+    }
+  }
+  for (std::uint32_t f = 0; f < c.features; ++f) {
+    const double lo = m.quant_lo[f], hi = m.quant_hi[f];
+    if (!std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo)) {
+      return "quantiser range of feature " + std::to_string(f) + " is not finite with hi > lo";
+    }
+    if (!std::isfinite(hi - lo))
+      return "quantiser range of feature " + std::to_string(f) + ": hi - lo overflows";
+  }
+  for (std::size_t k = 0; k < m.class_counts.size(); ++k) {
+    if (m.class_counts[k] > max_n) {
+      return "class " + std::to_string(k) + " has " + std::to_string(m.class_counts[k]) +
+             " training samples; a " + std::to_string(c.counter_bits) +
+             "-bit CLIP operand holds at most " + std::to_string(max_n);
+    }
+  }
+  return "";
+}
+
 }  // namespace
 
 std::vector<std::uint8_t> ModelFile::serialize(const Model& m) {
+  const std::string problem = usability_problem(m);
+  if (!problem.empty()) throw Error(Errc::InvalidArgument, "ModelFile: " + problem);
   const EncoderConfig& c = m.config;
-  const auto bad = [](const std::string& what) {
-    return Error(Errc::InvalidArgument, "ModelFile: " + what);
-  };
-  if (c.dim == 0 || c.dim % 32 != 0 || !valid_cb(c.counter_bits) || c.features == 0 ||
-      c.levels == 0) {
-    throw bad("invalid configuration");
-  }
-  if (m.quant_lo.size() != c.features || m.quant_hi.size() != c.features ||
-      m.base_vectors.size() != c.features || m.level_vectors.size() != c.levels ||
-      m.prototypes.empty() || m.class_counts.size() != m.prototypes.size()) {
-    throw bad("array sizes do not match the configuration");
-  }
-  for (const auto* list : {&m.base_vectors, &m.level_vectors, &m.prototypes}) {
-    for (const Hypervector& h : *list) {
-      if (h.dim() != c.dim)
-        throw bad("vector of dimension " + std::to_string(h.dim()) + " in a " +
-                  std::to_string(c.dim) + "-bit model");
-    }
-  }
   Writer payload;
   for (double v : m.quant_lo) payload.f64(v);
   for (double v : m.quant_hi) payload.f64(v);
@@ -262,16 +299,12 @@ Model ModelFile::deserialize(Span<const std::uint8_t> b, const std::string& sour
   Reader p(b, header);
   for (std::uint32_t f = 0; f < c.features; ++f) m.quant_lo.push_back(p.f64());
   for (std::uint32_t f = 0; f < c.features; ++f) m.quant_hi.push_back(p.f64());
-  for (std::uint32_t f = 0; f < c.features; ++f) {
-    if (!std::isfinite(m.quant_lo[f]) || !std::isfinite(m.quant_hi[f]) ||
-        !(m.quant_hi[f] > m.quant_lo[f])) {
-      throw fail("quantiser range of feature " + std::to_string(f) + " is not finite with hi > lo");
-    }
-  }
   for (std::uint32_t f = 0; f < c.features; ++f) m.base_vectors.push_back(p.hv(c.dim));
   for (std::uint32_t l = 0; l < c.levels; ++l) m.level_vectors.push_back(p.hv(c.dim));
   for (std::uint32_t k = 0; k < classes; ++k) m.prototypes.push_back(p.hv(c.dim));
   for (std::uint32_t k = 0; k < classes; ++k) m.class_counts.push_back(p.u32());
+  const std::string problem = usability_problem(m);
+  if (!problem.empty()) throw fail(problem);
   return m;
 }
 
@@ -297,13 +330,28 @@ void ModelFile::write(const std::string& path, const Model& model) {
 Model ModelFile::read(const std::string& path) {
   std::FILE* f = std::fopen(path.c_str(), "rb");
   if (f == nullptr) throw Error::system("cannot open model file " + path, errno);
+  struct stat st {};
+  if (::fstat(::fileno(f), &st) != 0) {
+    const int err = errno;
+    std::fclose(f);
+    throw Error::system("cannot stat model file " + path, err);
+  }
+  const std::uint64_t cap = kMaxHeaderBytes + kMaxPayload;
+  if (static_cast<std::uint64_t>(st.st_size) > cap) {
+    std::fclose(f);
+    throw Error(Errc::FileFormat, path + ": file of " + std::to_string(st.st_size) +
+                                      " bytes is larger than any valid model (at most " +
+                                      std::to_string(cap) + ")");
+  }
   std::vector<std::uint8_t> bytes;
+  bytes.reserve(static_cast<std::size_t>(st.st_size));
   std::uint8_t buf[65536];
   std::size_t n = 0;
   while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + n);
   const bool error = std::ferror(f) != 0;
+  const int err = errno;
   std::fclose(f);
-  if (error) throw Error(Errc::SystemError, "cannot read model file " + path);
+  if (error) throw Error::system("cannot read model file " + path, err);
   return deserialize(bytes, path);
 }
 

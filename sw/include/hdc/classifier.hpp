@@ -116,6 +116,8 @@ class Classifier {
   /// leaves the counters untouched. @throws hdc::Error (OutOfRange, DimensionMismatch,
   /// CounterOverflow, InvalidArgument if already finalized).
   void add_sample(Span<const double> features, std::uint32_t label);
+  /// Clips the class counters into the prototypes. @throws hdc::Error (InvalidArgument) if already
+  /// finalized (also after from_model()).
   void finalize();
   bool finalized() const noexcept { return finalized_; }
   /// @throws hdc::Error (InvalidArgument) before finalize().

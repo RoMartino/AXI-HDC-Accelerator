@@ -38,25 +38,50 @@ TEST_SUITE("encoder") {
   }
 
   TEST_CASE("quantizer_evaluates_in_hdcref_order") {
-    // hdcref: floor((x - lo) / (hi - lo) * L). Find inputs where the other association
-    // floor((x - lo) * L / (hi - lo)) gives a different level and check that hdcref's wins.
-    const double lo = 0.1, hi = 0.7;
-    const std::uint32_t levels = 10;
-    const Quantizer q(levels, {lo}, {hi});
+    // hdcref: floor((x - lo) / (hi - lo) * L). Search inputs near the bin edges where the other
+    // association floor((x - lo) * L / (hi - lo)) gives a different level, and check that the
+    // quantiser follows hdcref on each of them.
+    const double ranges[][2] = {{0.1, 0.7},   {0.0, 0.3}, {-1.0, 0.9},
+                                {0.05, 0.95}, {0.2, 0.9}, {-0.5, 0.5}};
     int found = 0;
-    for (std::uint32_t k = 1; k < levels; ++k) {
-      const double edge = lo + (hi - lo) * k / levels;
-      for (int step = -8; step <= 8; ++step) {
-        double xx = edge;
-        for (int u = 0; u < (step < 0 ? -step : step); ++u)
-          xx = std::nextafter(xx, step < 0 ? 0.0 : 1.0);
-        const double a = std::floor((xx - lo) / (hi - lo) * levels);
-        const double b = std::floor((xx - lo) * levels / (hi - lo));
-        CHECK(q(std::vector<double>{xx})[0] == static_cast<std::uint32_t>(a));
-        if (a != b) ++found;
+    for (const auto& r : ranges) {
+      const double lo = r[0], hi = r[1];
+      for (std::uint32_t levels : {3u, 7u, 10u, 13u, 26u}) {
+        const Quantizer q(levels, {lo}, {hi});
+        for (std::uint32_t k = 1; k < levels; ++k) {
+          const double edge = lo + (hi - lo) * k / levels;
+          for (int step = -8; step <= 8; ++step) {
+            double x = edge;
+            for (int u = 0; u < (step < 0 ? -step : step); ++u)
+              x = std::nextafter(x, step < 0 ? -2.0 : 2.0);
+            const double a = std::floor((x - lo) / (hi - lo) * levels);
+            const double b = std::floor((x - lo) * levels / (hi - lo));
+            const double clamped = a < 0 ? 0 : (a > levels - 1 ? levels - 1 : a);
+            CHECK(q(std::vector<double>{x})[0] == static_cast<std::uint32_t>(clamped));
+            if (a != b) ++found;
+          }
+        }
       }
     }
-    MESSAGE("inputs where the association matters: ", found);
+    INFO("inputs where the association matters: ", found);
+    CHECK(found >= 5);
+  }
+
+  TEST_CASE("quantizer_rejects_bounds_with_infinite_range") {
+    // hi - lo overflows to +inf: hdcref would produce NaN levels; the range must be finite
+    const auto e = capture_error([] { Quantizer q(4, {-1.7e308}, {1.7e308}); });
+    CHECK(e.code() == Errc::InvalidArgument);
+    CHECK(contains(e.what(), "range"));
+    CHECK_NOTHROW(Quantizer(4, {-0.8e308}, {0.8e308}));
+  }
+
+  TEST_CASE("encoder_generate_validates_before_drawing_vectors") {
+    // 2^31 features with 4-bit counters: rejected before trying to allocate 2^31 base vectors
+    const auto e = capture_error([] {
+      (void)hdc::Encoder::generate(EncoderConfig{1024, 4, 1u << 31, 10, 1}, Quantizer::unit(10, 1));
+    });
+    CHECK(e.code() == Errc::InvalidArgument);
+    CHECK(contains(e.what(), "features"));
   }
 
   TEST_CASE("quantizer_rejects_bad_bounds_and_nan") {

@@ -26,7 +26,7 @@ struct EncoderConfig {
 
 /// Uniform scalar quantiser with one range per feature (hdcref.encoder.Quantizer):
 /// q = floor((x - lo) / (hi - lo) * levels), evaluated in that order in double precision, then
-/// saturated to [0, levels - 1].
+/// saturated to [0, levels - 1]. hi - lo must be finite (otherwise some x would give NaN).
 class Quantizer {
  public:
   /// @throws hdc::Error (InvalidArgument) levels == 0, lo/hi empty, of different sizes, not finite
@@ -74,6 +74,10 @@ class Encoder {
   /// (DimensionMismatch) vectors or quantiser not matching the configuration.
   Encoder(const EncoderConfig& config, Quantizer quantizer, std::vector<Hypervector> base,
           std::vector<Hypervector> levels);
+
+  /// The checks of the constructor that do not need the vectors (generate() runs them before
+  /// drawing any vector). @throws hdc::Error (InvalidArgument, DimensionMismatch).
+  static void check_config(const EncoderConfig& config, const Quantizer& quantizer);
 
   const EncoderConfig& config() const noexcept { return config_; }
   const Quantizer& quantizer() const noexcept { return quantizer_; }

@@ -162,6 +162,14 @@ TEST_SUITE("dataset") {
             "header");
   }
 
+  TEST_CASE("dataset_loader_accepts_subnormal_values") {
+    const Dataset d = parse(std::string(kHeader) + "0,1e-310,4.9e-324,0.5,1\n");
+    CHECK(d.sample(0)[0] == 1e-310);
+    CHECK(d.sample(0)[1] > 0.0);
+    CHECK(parse(std::string(kHeader) + "0,1e-999999,0.5,0.5,1\n").sample(0)[0] ==
+          0.0);  // underflow to 0, as verify_csv
+  }
+
   TEST_CASE("dataset_loader_accepts_p7_number_forms") {
     const Dataset d = parse(std::string(kHeader) + "0,0,1,1e-05,0.142857143\n");
     CHECK(d.sample(0)[0] == 0.0);
