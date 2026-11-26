@@ -143,15 +143,11 @@ class Planner {
     have_failure_ = true;
     best_placed_ = placed_bytes;
     best_failure_.clear();
-    std::vector<std::string> fit_alone;
     for (std::size_t i = 0; i < req_.size(); ++i) {
       if (placed_[i]) continue;
       const std::vector<std::uint32_t> ok = allowed(i);
       const std::uint64_t cap = capacity(i, ok);
-      if (cap >= total(i)) {
-        fit_alone.push_back(req_[i].name);
-        continue;
-      }
+      if (cap >= total(i)) continue;  // fits on its own: not a culprit
       std::ostringstream os;
       os << req_[i].name << ": needs " << total(i) << " B"
          << (req_[i].splittable ? "" : " in one bank") << ", " << cap << " B free in allowed banks "
@@ -169,20 +165,23 @@ class Planner {
       os << ", short by " << (total(i) - cap) << " B";
       best_failure_.push_back(os.str());
     }
+    // Invariant: a new best failure always lists at least one array that is short.
+    //  - After the total-capacity precheck of plan(), the bytes still to place never exceed the
+    //    free bytes (each placement subtracts the same amount from both), so feasible() fails only
+    //    because some array's capacity in its allowed banks is below its size.
+    //  - A node whose feasible() passes always tries at least one child (an allowed bank or count
+    //    vector exists by the capacity condition, also under the symmetry breaking), and that child
+    //    has strictly more placed bytes; so a node failing after its children never becomes the new
+    //    best, and the new best is always a node where feasible() failed.
+    //  - The root is covered by the precheck (total size, one bank with separations).
     if (best_failure_.empty()) {
-      std::vector<std::string> placed;
-      for (std::size_t q = 0; q < req_.size(); ++q) {
-        if (placed_[q]) placed.push_back(req_[q].name);
-      }
-      best_failure_.push_back(
-          "the arrays " + list(fit_alone, ", ") +
-          " fit one by one but not together with each other and with the arrays already placed (" +
-          list(placed, ", ") + ")");
+      throw Error(
+          Errc::Internal,
+          "scratchpad layout: internal error: the search failed while every remaining array "
+          "fits on its own (invariant 'bytes to place <= free bytes' violated)");
     }
   }
 
-  // Enumerates the element counts of splittable array i over `banks` (lexicographically
-  // decreasing), then recurses on k + 1.
   // Two banks are interchangeable if they have the same free space and hold the same arrays: the
   // rest of the search cannot tell them apart, so only one ordering of them is explored.
   bool same_bank(std::uint32_t a, std::uint32_t b) const {
@@ -203,6 +202,8 @@ class Planner {
     return twin;
   }
 
+  // Enumerates the element counts of splittable array i over `banks` (lexicographically
+  // decreasing), then recurses on k + 1.
   bool enumerate(std::size_t k, std::size_t i, const std::vector<std::uint32_t>& banks,
                  const std::vector<long>& twin, std::size_t pos, std::uint32_t left,
                  std::vector<std::uint32_t>& counts) {
