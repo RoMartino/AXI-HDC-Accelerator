@@ -31,8 +31,23 @@ const GoldenHandler* golden_handler(const std::string& op);
 /// Ops whose handlers belong to plan tasks not implemented yet.
 std::set<std::string> golden_deferred_ops();
 
-/// Every vector file: the hand-made one first, then HDC_VECTORS_DIR (parsed once).
+/// Cases of one op found in the vector files.
+struct GoldenCounts {
+  std::size_t handmade = 0;        ///< in tests/data/handmade_v2.hdcvec
+  std::size_t external_plain = 0;  ///< in the hdcref files of HDC_VECTORS_DIR
+  std::size_t external_bulk = 0;
+};
+/// Coverage required of an op: with `required` (HDC_GOLDEN_VECTORS=ON) or when vector files are
+/// present, the hdcref files must have cases of the op and, for an op with a bulk form, bulk cases;
+/// in AUTO without vector files nothing is required. Returns the problems (empty = fine).
+std::vector<std::string> golden_coverage_problems(const std::string& op, const GoldenCounts& counts,
+                                                  bool required, bool have_external_files);
+
+/// Every vector file: the hand-made one first, then the hdcref files (parsed once). The directory
+/// is HDC_VECTORS_DIR, overridden at run time by the environment variable of the same name.
 const std::vector<HdcvecFile>& golden_files();
+std::string golden_vectors_dir();
+bool golden_required();
 std::size_t golden_external_files();
 /// Runs every v2 case of `op` and reports mismatches with file, line and case id.
 void run_golden(const std::string& op);

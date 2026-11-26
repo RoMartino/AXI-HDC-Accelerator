@@ -12,7 +12,14 @@ namespace hdc::ref {
 
 namespace {
 
+void check_not_empty(std::uint32_t dim, const char* what) {
+  if (dim == 0)
+    throw Error(Errc::InvalidArgument, std::string(what) + ": empty operand (dimension 0)");
+}
+
 void check_same_dim(std::uint32_t a, std::uint32_t b, const char* what) {
+  check_not_empty(a, what);
+  check_not_empty(b, what);
   if (a != b) {
     throw Error(Errc::DimensionMismatch, std::string(what) + ": dimensions " + std::to_string(a) +
                                              " and " + std::to_string(b) + " differ");
@@ -57,6 +64,7 @@ bool bundle(CounterVector& acc, const Hypervector& hv) {
 }
 
 Hypervector clip(const CounterVector& acc, std::uint32_t n) {
+  check_not_empty(acc.dim(), "clip");
   if (n > acc.max_counter()) {
     throw Error(Errc::InvalidArgument, "clip: n = " + std::to_string(n) + " does not fit in " +
                                            std::to_string(acc.counter_bits()) + " bits");
@@ -80,6 +88,7 @@ Hypervector clip(const CounterVector& acc, std::uint32_t n) {
 }
 
 Hypervector permute(const Hypervector& hv, std::uint32_t k, std::uint32_t simd) {
+  check_not_empty(hv.dim(), "permute");
   if (simd == 0 || simd > 32 || (simd & (simd - 1)) != 0) {
     throw Error(Errc::InvalidArgument,
                 "permute: simd " + std::to_string(simd) + " is not a power of two in [1, 32]");
@@ -108,6 +117,7 @@ std::uint32_t hamming(const Hypervector& a, const Hypervector& b) {
 
 SearchResult search(const Hypervector& query, Span<const Hypervector> classes) {
   if (classes.empty()) throw Error(Errc::InvalidArgument, "search: no classes");
+  check_not_empty(query.dim(), "search");
   SearchResult best{0, 0};
   for (std::size_t c = 0; c < classes.size(); ++c) {
     const std::uint32_t d = hamming(query, classes[c]);

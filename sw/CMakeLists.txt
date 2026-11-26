@@ -3,6 +3,14 @@
 cmake_minimum_required(VERSION 3.16...3.31)
 project(hdc VERSION 2.0.0 DESCRIPTION "Software library for the AXI HDC accelerator" LANGUAGES CXX)
 
+# The version constants of include/hdc/version.hpp must equal the project version.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/include/hdc/version.hpp HDC_VERSION_LINES REGEX "kVersion(Major|Minor|Patch) = ")
+string(REGEX REPLACE ".*kVersionMajor = ([0-9]+).*kVersionMinor = ([0-9]+).*kVersionPatch = ([0-9]+).*" "\\1.\\2.\\3"
+       HDC_HEADER_VERSION "${HDC_VERSION_LINES}")
+if(NOT HDC_HEADER_VERSION STREQUAL PROJECT_VERSION)
+  message(FATAL_ERROR "include/hdc/version.hpp says ${HDC_HEADER_VERSION}, project() says ${PROJECT_VERSION}")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -28,6 +36,10 @@ set(HDC_GOLDEN_VECTORS "AUTO" CACHE STRING "Golden-vector tests: AUTO, ON or OFF
 set_property(CACHE HDC_GOLDEN_VECTORS PROPERTY STRINGS AUTO ON OFF)
 set(HDC_VECTORS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vectors" CACHE PATH
     "Directory with the hdcvec golden vectors of hdcref")
+
+# 64-bit off_t on 32-bit ARM for every target: mmap offsets above 2 GiB (L2C at 0xF8F02000) and the
+# fake /dev/mem files of the tests. Makefile.native passes the same define.
+add_compile_definitions(_FILE_OFFSET_BITS=64)
 
 include(cmake/HdcCompilerFlags.cmake)
 include(cmake/HdcSanitizers.cmake)
@@ -60,12 +72,14 @@ target_include_directories(hdc PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
 target_include_directories(hdc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-# 64-bit off_t on 32-bit ARM: mmap offsets above 2 GiB (L2C at 0xF8F02000).
-target_compile_definitions(hdc PRIVATE _FILE_OFFSET_BITS=64)
 hdc_target_flags(hdc)
 hdc_target_tidy(hdc)
 
 # --- simulated accelerator and DMA (tests, programs with --sim) ------------------------------------
+if(HDC_BUILD_TESTS AND NOT HDC_WITH_SIM)
+  message(STATUS "hdc: HDC_WITH_SIM=OFF ignored, the unit tests need hdc::sim")
+endif()
+if(HDC_WITH_SIM OR HDC_BUILD_TESTS)
 add_library(hdc_sim
   src/sim/sim_dma.cpp
 )
@@ -73,6 +87,7 @@ add_library(hdc::sim ALIAS hdc_sim)
 target_link_libraries(hdc_sim PUBLIC hdc)
 target_include_directories(hdc_sim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 hdc_target_flags(hdc_sim)
+endif()
 
 if(HDC_BUILD_TESTS)
   enable_testing()

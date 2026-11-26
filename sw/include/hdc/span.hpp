@@ -28,24 +28,19 @@ class Span {
   /// View of a vector; Span<const T> also accepts a const vector.
   template <class U, class A,
             class = std::enable_if_t<std::is_convertible<U (*)[], T (*)[]>::value>>
-  Span(std::vector<U, A>& v) noexcept  // NOLINT(google-explicit-constructor): view conversion
-      : data_(v.data()), size_(v.size()) {}
+  Span(std::vector<U, A>& v) noexcept : data_(v.data()), size_(v.size()) {}
   template <class U, class A,
             class = std::enable_if_t<std::is_convertible<const U (*)[], T (*)[]>::value>>
-  Span(const std::vector<U, A>& v) noexcept  // NOLINT(google-explicit-constructor)
-      : data_(v.data()), size_(v.size()) {}
+  Span(const std::vector<U, A>& v) noexcept : data_(v.data()), size_(v.size()) {}
   template <class U, std::size_t N,
             class = std::enable_if_t<std::is_convertible<U (*)[], T (*)[]>::value>>
-  Span(std::array<U, N>& a) noexcept  // NOLINT(google-explicit-constructor)
-      : data_(a.data()), size_(N) {}
+  Span(std::array<U, N>& a) noexcept : data_(a.data()), size_(N) {}
   template <class U, std::size_t N,
             class = std::enable_if_t<std::is_convertible<const U (*)[], T (*)[]>::value>>
-  Span(const std::array<U, N>& a) noexcept  // NOLINT(google-explicit-constructor)
-      : data_(a.data()), size_(N) {}
+  Span(const std::array<U, N>& a) noexcept : data_(a.data()), size_(N) {}
   /// Span<T> converts to Span<const T>.
   template <class U, class = std::enable_if_t<std::is_convertible<U (*)[], T (*)[]>::value>>
-  constexpr Span(const Span<U>& other) noexcept  // NOLINT(google-explicit-constructor)
-      : data_(other.data()), size_(other.size()) {}
+  constexpr Span(const Span<U>& other) noexcept : data_(other.data()), size_(other.size()) {}
 
   constexpr T* data() const noexcept { return data_; }
   constexpr std::size_t size() const noexcept { return size_; }

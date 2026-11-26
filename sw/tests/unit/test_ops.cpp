@@ -215,6 +215,20 @@ TEST_SUITE("ops") {
     CHECK(ref::search(q, classes2).index == 0u);
   }
 
+  TEST_CASE("ops_reject_empty_operands") {
+    const Hypervector empty;
+    CounterVector no_counters;
+    CHECK(capture_error([&] { (void)ref::bundle(no_counters, empty); }).code() ==
+          Errc::InvalidArgument);
+    CHECK(capture_error([&] { (void)ref::clip(no_counters, 0); }).code() == Errc::InvalidArgument);
+    CHECK(capture_error([&] { (void)ref::permute(empty, 1, 1); }).code() == Errc::InvalidArgument);
+    CHECK(capture_error([&] { (void)ref::bind(empty, empty); }).code() == Errc::InvalidArgument);
+    CHECK(capture_error([&] { (void)ref::hamming(empty, empty); }).code() == Errc::InvalidArgument);
+    const std::vector<Hypervector> classes{empty};
+    CHECK(capture_error([&] { (void)ref::search(empty, classes); }).code() ==
+          Errc::InvalidArgument);
+  }
+
   TEST_CASE("search_rejects_empty_and_mismatch") {
     const Hypervector q(64);
     const std::vector<Hypervector> none;

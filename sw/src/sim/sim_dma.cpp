@@ -7,7 +7,7 @@
 namespace hdc::sim {
 
 using hw::DmaChannel;
-using namespace hw::axidma;  // NOLINT(google-build-using-namespace): register names
+using namespace hw::axidma;
 
 // ---- LoopbackStream ----
 
@@ -73,7 +73,8 @@ void SimDma::write_cr(DmaChannel ch, std::uint32_t value) {
   Channel& c = state(ch);
   c.cr = value;
   if ((value & kCrRunStop) != 0) {
-    if ((c.sr & kSrHalted) != 0) c.sr &= ~(kSrHalted | kSrIdle);  // running, no transfer yet
+    if ((c.sr & kSrHalted) != 0 && !c.faults.stuck_halted)
+      c.sr &= ~(kSrHalted | kSrIdle);  // running, no transfer yet
   } else {
     c.sr |= kSrHalted;
   }

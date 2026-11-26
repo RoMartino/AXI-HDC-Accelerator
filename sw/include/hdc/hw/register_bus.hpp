@@ -82,9 +82,10 @@ class Mapping;  // RAII mmap of /dev/mem (src/hw/mapping.hpp)
 /// file descriptor are released by the destructor. Not copyable; movable.
 class MmioBus final : public RegisterBus {
  public:
-  /// Maps `size` bytes at physical address `phys_addr` (any alignment: the mapping is extended to
-  /// whole pages). @throws hdc::Error (InvalidArgument) for a size that is 0 or not a multiple of
-  /// 4, (SystemError) if open or mmap fail (the message names device, address and errno).
+  /// Maps `size` bytes at physical address `phys_addr`, which must be 4-byte aligned (the mapping
+  /// is extended to whole pages). @throws hdc::Error (InvalidArgument) for a misaligned address or
+  /// a size that is 0 or not a multiple of 4, (SystemError) if open or mmap fail (the message names
+  /// device, address and errno). A moved-from MmioBus has size 0.
   MmioBus(std::uint64_t phys_addr, std::uint32_t size, const std::string& device = "/dev/mem");
   ~MmioBus() override;
   MmioBus(MmioBus&& other) noexcept;

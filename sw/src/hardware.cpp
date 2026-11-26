@@ -21,8 +21,7 @@ std::string HardwareInfo::to_string() const {
 }
 
 SpmAddr SpmAddr::at(std::uint32_t bank, std::uint32_t offset, std::uint32_t addr_width) {
-  const std::uint64_t limit = 1ull << addr_width;
-  if (addr_width >= 32 || offset >= limit ||
+  if (addr_width >= 32 || static_cast<std::uint64_t>(offset) >= (1ull << addr_width) ||
       static_cast<std::uint64_t>(bank) >= (1ull << (32 - addr_width))) {
     std::ostringstream os;
     os << "SpmAddr: bank " << bank << " offset 0x" << std::hex << offset

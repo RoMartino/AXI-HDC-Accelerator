@@ -5,7 +5,7 @@
 #include <unistd.h>
 
 #include <cerrno>
-#include <fstream>
+#include <cstdio>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -19,10 +19,18 @@ namespace {
 
 void check_fpga_state(const std::string& path) {
   if (path.empty()) return;
-  std::ifstream in(path);
-  if (!in) return;  // no fpga_manager: nothing to check
-  std::string state;
-  std::getline(in, state);
+  std::FILE* f = std::fopen(path.c_str(), "r");
+  if (f == nullptr) {
+    if (errno == ENOENT) return;  // no fpga_manager: nothing to check
+    throw Error::system("cannot read the fpga_manager state " + path, errno);
+  }
+  char buf[64] = {};
+  const bool ok = std::fgets(buf, sizeof buf, f) != nullptr || std::feof(f) != 0;
+  const int err = errno;
+  std::fclose(f);
+  if (!ok) throw Error::system("cannot read the fpga_manager state " + path, err);
+  std::string state(buf);
+  while (!state.empty() && (state.back() == '\n')) state.pop_back();
   while (!state.empty() && (state.back() == ' ' || state.back() == '\r' || state.back() == '\t')) {
     state.pop_back();
   }

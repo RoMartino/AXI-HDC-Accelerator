@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "hdc/hw/barrier.hpp"
@@ -42,8 +43,9 @@ TEST_SUITE("memory_clock") {
     std::vector<std::uint32_t> w(2);
     CHECK(capture_error([&] { m.write_words(2, w); }).code() == Errc::InvalidArgument);
     CHECK(capture_error([&] { m.read_words(60, w); }).code() == Errc::InvalidArgument);
-    CHECK(capture_error([&] { m.read_words(0xFFFFFFFFFFFFFFF0ull, w); }).code() ==
-          Errc::InvalidArgument);
+    CHECK(capture_error([&] {
+            m.read_words(std::numeric_limits<std::size_t>::max() - 15, w);
+          }).code() == Errc::InvalidArgument);
     CHECK(capture_error([] { HostMemory bad(0, 6); }).code() == Errc::InvalidArgument);
   }
 

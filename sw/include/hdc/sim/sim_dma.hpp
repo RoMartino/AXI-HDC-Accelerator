@@ -54,6 +54,7 @@ struct DmaFaults {
   std::uint32_t error_bits = 0;             ///< DMASR error bits raised by the next transfers
   std::optional<std::uint32_t> s2mm_bytes;  ///< LENGTH read back after S2MM (short packet)
   bool omit_ioc = false;                    ///< completion sets Idle without IOC
+  bool stuck_halted = false;                ///< RS = 1 does not take the channel out of Halted
 };
 
 class SimDma {

@@ -6,12 +6,15 @@
 
 #include <cerrno>
 #include <sstream>
+#include <utility>
 
 #include "hdc/error.hpp"
 #include "hdc/hw/barrier.hpp"
 #include "hdc/hw/memory.hpp"
 #include "hdc/hw/register_bus.hpp"
 #include "hw/mapping.hpp"
+
+static_assert(sizeof(off_t) == 8, "build with _FILE_OFFSET_BITS=64 (mmap offsets above 2 GiB)");
 
 namespace hdc::hw {
 
@@ -87,8 +90,23 @@ MmioBus::MmioBus(std::uint64_t phys_addr, std::uint32_t size, const std::string&
 }
 
 MmioBus::~MmioBus() = default;
-MmioBus::MmioBus(MmioBus&& other) noexcept = default;
-MmioBus& MmioBus::operator=(MmioBus&& other) noexcept = default;
+
+MmioBus::MmioBus(MmioBus&& other) noexcept
+    : map_(std::move(other.map_)), phys_(other.phys_), size_(other.size_) {
+  other.phys_ = 0;
+  other.size_ = 0;
+}
+
+MmioBus& MmioBus::operator=(MmioBus&& other) noexcept {
+  if (this != &other) {
+    map_ = std::move(other.map_);
+    phys_ = other.phys_;
+    size_ = other.size_;
+    other.phys_ = 0;
+    other.size_ = 0;
+  }
+  return *this;
+}
 
 volatile std::uint32_t* MmioBus::reg(std::uint32_t offset) const {
   if (offset % 4 != 0 || offset >= size_) {
@@ -114,8 +132,26 @@ MmioMemory::MmioMemory(std::uint64_t phys_addr, std::size_t size, OuterCache* ou
 }
 
 MmioMemory::~MmioMemory() = default;
-MmioMemory::MmioMemory(MmioMemory&& other) noexcept = default;
-MmioMemory& MmioMemory::operator=(MmioMemory&& other) noexcept = default;
+
+MmioMemory::MmioMemory(MmioMemory&& other) noexcept
+    : map_(std::move(other.map_)), outer_(other.outer_), phys_(other.phys_), size_(other.size_) {
+  other.outer_ = nullptr;
+  other.phys_ = 0;
+  other.size_ = 0;
+}
+
+MmioMemory& MmioMemory::operator=(MmioMemory&& other) noexcept {
+  if (this != &other) {
+    map_ = std::move(other.map_);
+    outer_ = other.outer_;
+    phys_ = other.phys_;
+    size_ = other.size_;
+    other.outer_ = nullptr;
+    other.phys_ = 0;
+    other.size_ = 0;
+  }
+  return *this;
+}
 
 volatile std::uint32_t* MmioMemory::at(std::size_t byte_offset, std::size_t words) const {
   if (byte_offset % 4 != 0 || byte_offset > size_ || words > (size_ - byte_offset) / 4) {

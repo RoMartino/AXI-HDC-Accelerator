@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 Rocco Martino
 #include <doctest/doctest.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdint>
@@ -23,6 +24,9 @@ using hdc::hw::MmioMemory;
 using hdc::testing::capture_error;
 using hdc::testing::contains;
 using hdc::testing::TempDir;
+
+// The fake /dev/mem files reach 0xF8F03000: off_t must be 64-bit everywhere (_FILE_OFFSET_BITS).
+static_assert(sizeof(off_t) == 8, "build with _FILE_OFFSET_BITS=64");
 
 namespace {
 
@@ -126,6 +130,24 @@ TEST_SUITE("mmio") {
     CHECK(c.phys_addr() == 0x1000u);
   }
 
+  TEST_CASE("mmio_moved_from_objects_are_empty") {
+    TempDir dir;
+    const std::string mem = fake_devmem(dir, 0x3000);
+    MmioBus a(0x1000, 0x100, mem);
+    MmioBus b(std::move(a));
+    CHECK(a.size() == 0u);  // NOLINT(bugprone-use-after-move): the moved-from state is the test
+    CHECK(capture_error([&] { (void)a.read32(0); }).code() == Errc::InvalidArgument);
+    MmioMemory m(0x2000, 0x100, nullptr, mem);
+    MmioMemory n(std::move(m));
+    CHECK(m.size() == 0u);
+    std::vector<std::uint32_t> w(1);
+    CHECK(capture_error([&] { m.read_words(0, w); }).code() == Errc::InvalidArgument);
+    MmioBus c(0x1000, 0x100, mem);
+    c = std::move(b);
+    CHECK(b.size() == 0u);
+    CHECK(c.size() == 0x100u);
+  }
+
   TEST_CASE("mmio_memory_word_round_trip") {
     TempDir dir;
     const std::string mem = fake_devmem(dir, 0x3000);
@@ -201,6 +223,22 @@ TEST_SUITE("mmio") {
     { std::ofstream(dir.file("state")) << "operating\n"; }
     CHECK(capture_error([&] { (void)hdc::hw::open_devmem_platform(config); }).code() ==
           Errc::SystemError);  // state accepted; now the missing device fails
+  }
+
+  TEST_CASE("devmem_platform_reports_unreadable_state_file") {
+    if (::geteuid() == 0) {
+      MESSAGE("running as root: permissions are not enforced, skipped");
+      return;
+    }
+    TempDir dir;
+    { std::ofstream(dir.file("state")) << "operating\n"; }
+    REQUIRE(::chmod(dir.file("state").c_str(), 0) == 0);
+    hdc::hw::DevMemConfig config = fake_config(dir, "/nonexistent/mem");
+    config.fpga_state_path = dir.file("state");
+    const auto e = capture_error([&] { (void)hdc::hw::open_devmem_platform(config); });
+    CHECK(e.code() == Errc::SystemError);
+    CHECK(contains(e.what(), "fpga_manager"));
+    CHECK(e.sys_errno() == EACCES);
   }
 
   TEST_CASE("devmem_platform_skips_state_check_when_file_absent") {

@@ -19,7 +19,8 @@ struct SearchResult {
 };
 
 /// Reference implementation of the accelerator operations. Every function throws hdc::Error
-/// (DimensionMismatch) when its operands have different dimensions or counter widths.
+/// (DimensionMismatch) when its operands have different dimensions or counter widths, and
+/// (InvalidArgument) for an empty (default-constructed, dimension 0) operand.
 namespace ref {
 
 /// BIND: rd[i] = a[i] XOR b[i].

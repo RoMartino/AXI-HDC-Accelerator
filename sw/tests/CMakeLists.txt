@@ -45,6 +45,7 @@ if(HDC_GOLDEN_MODE STREQUAL "ON")
   set(HDC_GOLDEN_REQUIRED 1)
 endif()
 target_compile_definitions(hdc_unit_tests PRIVATE
+  HDC_PROJECT_VERSION="${PROJECT_VERSION}"
   HDC_VECTORS_DIR="${HDC_VECTORS_DIR}"
   HDC_GOLDEN_REQUIRED=${HDC_GOLDEN_REQUIRED})
 target_compile_definitions(hdc_testsupport PUBLIC HDC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
@@ -60,6 +61,7 @@ hdc_add_suite(hypervector)
 hdc_add_suite(ops)
 hdc_add_suite(rng)
 hdc_add_suite(hdcvec)
+hdc_add_suite(golden_rules)
 hdc_add_suite(register_bus)
 hdc_add_suite(memory_clock)
 hdc_add_suite(mmio)
@@ -72,3 +74,9 @@ hdc_add_suite(classifier)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()
+# AUTO mode without hdcref vectors (e.g. a board build without tests/vectors): must pass on the
+# hand-made file alone.
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/no-vectors)
+add_test(NAME unit.golden_auto_without_vectors COMMAND hdc_unit_tests -ts=golden)
+set_tests_properties(unit.golden_auto_without_vectors PROPERTIES
+  ENVIRONMENT "HDC_VECTORS_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-vectors;HDC_GOLDEN_REQUIRED=0")

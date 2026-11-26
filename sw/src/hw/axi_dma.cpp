@@ -8,7 +8,7 @@
 
 namespace hdc::hw {
 
-using namespace axidma;  // NOLINT(google-build-using-namespace): register names
+using namespace axidma;
 
 namespace {
 
@@ -157,8 +157,12 @@ std::vector<DmaChunk> AxiDma::plan(std::uint32_t total_bytes, std::uint32_t gran
   }
   const std::uint32_t chunk = (options_.max_transfer_bytes / granule) * granule;
   std::vector<DmaChunk> out;
-  for (std::uint32_t off = 0; off < total_bytes; off += chunk) {
-    out.push_back(DmaChunk{off, total_bytes - off < chunk ? total_bytes - off : chunk});
+  std::uint32_t off = 0;
+  for (std::uint32_t left = total_bytes; left > 0;) {  // on the remaining count: no wrap near 2^32
+    const std::uint32_t n = left < chunk ? left : chunk;
+    out.push_back(DmaChunk{off, n});
+    off += n;
+    left -= n;
   }
   return out;
 }

@@ -23,6 +23,13 @@ namespace axidma = hdc::hw::axidma;
 
 namespace {
 
+// Short timeout: a timing-out wait records about 100 DMASR reads, not 10^6.
+hdc::hw::DmaOptions short_timeout() {
+  hdc::hw::DmaOptions o;
+  o.timeout = std::chrono::microseconds(100);
+  return o;
+}
+
 struct Rig {
   FakeBus regs{0x1000};
   hdc::hw::HostMemory tx{0x30000000, 1u << 20};
@@ -31,7 +38,7 @@ struct Rig {
   hdc::sim::SimDma sim{regs, tx, rx, stream};
   hdc::hw::FakeClock clock;
   std::vector<std::string> log;
-  AxiDma dma{regs, clock, hdc::hw::DmaOptions{},
+  AxiDma dma{regs, clock, short_timeout(),
              [this](hdc::LogLevel, std::string_view text) { log.emplace_back(text); }};
 };
 
@@ -168,11 +175,72 @@ TEST_SUITE("axi_dma") {
   TEST_CASE("dma_wait_returns_s2mm_length") {
     Rig r;
     r.dma.reset();
-    const std::vector<std::uint32_t> packet(64, 0xabcdu);
+    const std::vector<std::uint32_t> packet(16, 0xabcdu);  // 64 B, shorter than the 256 B buffer
     r.stream.push(packet, true);
-    r.sim.faults(DmaChannel::S2mm).s2mm_bytes = 64;
     r.dma.start(DmaChannel::S2mm, 0x34000000, 256);
     CHECK(r.dma.wait(DmaChannel::S2mm) == 64u);
+    CHECK(r.rx.raw()[15] == 0xabcdu);
+    CHECK(r.rx.raw()[16] == 0u);
+    r.stream.push(packet, true);
+    r.sim.faults(DmaChannel::S2mm).s2mm_bytes =
+        32;  // injected LENGTH read back (for the driver tests)
+    r.dma.start(DmaChannel::S2mm, 0x34000000, 256);
+    CHECK(r.dma.wait(DmaChannel::S2mm) == 32u);
+  }
+
+  TEST_CASE("dma_start_times_out_if_channel_stays_halted") {
+    Rig r;
+    r.dma.reset();
+    r.sim.faults(DmaChannel::Mm2s).stuck_halted = true;
+    const auto e = capture_error([&] { r.dma.start(DmaChannel::Mm2s, 0x30000000, 64); });
+    CHECK(e.code() == Errc::Timeout);
+    CHECK(contains(e.what(), "Halted"));
+  }
+
+  TEST_CASE("dma_s2mm_packet_longer_than_buffer_is_internal_error") {
+    Rig r;
+    r.dma.reset();
+    r.stream.push(std::vector<std::uint32_t>(128, 1u), true);  // 512 B into a 256 B buffer
+    r.dma.start(DmaChannel::S2mm, 0x34000000, 256);
+    const auto e = capture_error([&] { (void)r.dma.wait(DmaChannel::S2mm); });
+    CHECK(e.code() == Errc::DmaError);
+    CHECK(contains(e.what(), "DMAIntErr"));
+  }
+
+  TEST_CASE("dma_address_outside_buffers_is_decode_error") {
+    Rig r;
+    r.dma.reset();
+    r.dma.start(DmaChannel::Mm2s, 0x20000000, 64);
+    const auto e = capture_error([&] { (void)r.dma.wait(DmaChannel::Mm2s); });
+    CHECK(e.code() == Errc::DmaError);
+    CHECK(contains(e.what(), "DMADecErr"));
+    r.dma.reset();
+    r.dma.start(DmaChannel::S2mm, 0x3FFFFFC0, 64);
+    r.stream.push(std::vector<std::uint32_t>(16, 1u), true);
+    CHECK(contains(capture_error([&] { (void)r.dma.wait(DmaChannel::S2mm); }).what(), "DMADecErr"));
+  }
+
+  TEST_CASE("dma_timeouts_are_short_polls") {
+    Rig r;
+    r.dma.reset();
+    r.sim.faults(DmaChannel::Mm2s).never_complete = true;
+    r.dma.start(DmaChannel::Mm2s, 0x30000000, 64);
+    r.regs.clear_trace();
+    CHECK(capture_error([&] { (void)r.dma.wait(DmaChannel::Mm2s); }).code() == Errc::Timeout);
+    CHECK(r.regs.trace().size() < 200u);
+  }
+
+  TEST_CASE("dma_plan_handles_totals_near_2_pow_32") {
+    Rig r;
+    const auto chunks = r.dma.plan(0xFFFFFFFFu, 64);
+    std::uint64_t covered = 0;
+    for (const auto& c : chunks) {
+      CHECK(c.offset == covered);
+      covered += c.bytes;
+    }
+    CHECK(covered == 0xFFFFFFFFull);
+    CHECK(chunks.size() == (0xFFFFFFFFull + 65471) / 65472);
+    CHECK(chunks.back().bytes == 0xFFFFFFFFull % 65472);
   }
 
   TEST_CASE("dma_wait_times_out_with_decoded_status") {

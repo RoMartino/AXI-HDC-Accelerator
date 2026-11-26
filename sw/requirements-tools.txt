@@ -2,7 +2,8 @@
 # Copyright (c) 2025-2026 Rocco Martino
 #
 # Build and lint tools for sw/ (user space: pip3 install --user -r sw/requirements-tools.txt).
-# The system CMake of Ubuntu 20.04 (and the one shipped with Vitis 2022.1) is 3.3.2, too old.
+# Vitis 2022.1 puts its own CMake 3.3.2 on the PATH; Ubuntu 20.04 packages 3.16.3. The pinned
+# 3.31.10 is used everywhere (~/.local/bin comes first in PATH).
 cmake==3.31.10
 ninja==1.11.1.4
 clang-format==18.1.8

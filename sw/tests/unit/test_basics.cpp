@@ -85,6 +85,13 @@ TEST_SUITE("basics") {
     CHECK(capture_error([&] { (void)s.subspan(5, 0); }).code() == Errc::OutOfRange);
   }
 
+  TEST_CASE("version_matches_cmake_project") {
+    CHECK(std::string(hdc::version_string()) == HDC_PROJECT_VERSION);
+    CHECK(std::string(hdc::version_string()) == std::to_string(hdc::kVersionMajor) + "." +
+                                                    std::to_string(hdc::kVersionMinor) + "." +
+                                                    std::to_string(hdc::kVersionPatch));
+  }
+
   TEST_CASE("version_string_is_2_0_0") {
     CHECK(std::string(hdc::version_string()) == "2.0.0");
     CHECK(hdc::kVersionMajor == 2);
