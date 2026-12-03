@@ -16,11 +16,11 @@ Everything it generates goes under `build/`, which is not tracked by git.
 
 | What | Version / location | Notes |
 |---|---|---|
-| Vivado | **2022.1** exactly | Default `~/Programmi/Xilinx/Vivado/2022.1`; set `VIVADO_ROOT=` (or `VIVADO_SETTINGS=` to the `settings64.sh`) on the `make` command line otherwise. The scripts stop with an error on any other version. |
+| Vivado | **2022.1** exactly | Default `~/Programmi/Xilinx/Vivado/2022.1`; set a `vivado` already on `PATH` is used first; otherwise set `VIVADO_ROOT=` (or `VIVADO_SETTINGS=` to the `settings64.sh`) on the `make` command line. The scripts stop with an error on any other version. |
 | Digilent board files | `zybo-z7-20`, file version **1.2** | Board part `digilentinc.com:zybo-z7-20:part0:1.2`, installed under `<Vivado>/data/boards/board_files/zybo-z7-20/` (from [digilent/vivado-boards](https://github.com/Digilent/vivado-boards)). |
 | bootgen | from Vivado 2022.1 | Only for `make boot` / `make_bootbin.sh`; found in `PATH` or through `settings64.sh`. |
 | Python | ≥ 3.8 | Standard library only; `pytest` to run the tests. |
-| Host | Linux, ~4 GB of RAM and ~250 MB of disk per configuration | Each step runs one Vivado process at a time (see *Build time*). |
+| Host | Linux, about 4 GB of free RAM and 300 MB of disk per configuration | Each step runs one Vivado process at a time (see *Build time*). |
 
 No license is needed: the xc7z020 is covered by the free Vivado edition.
 
@@ -32,11 +32,14 @@ make -C fpga/zybo-z7-20 all SIMD=16 RTL=hdl
 
 # Only the bitstream:
 make -C fpga/zybo-z7-20 bitstream SIMD=16 RTL=hdl
+
+# Only the block design and its comparison with V9 (about a minute, no synthesis):
+make -C fpga/zybo-z7-20 bd-check SIMD=8 RTL=hdl
 ```
 
 `all` runs, in order: IP packaging, project, synthesis, implementation,
-bitstream, hardware export (XSA), reports, the checks against V9 and the boot
-files.  Every step is a separate `vivado -mode batch` run with its own log;
+reports, the timing gate, bitstream, hardware export (XSA), the checks against
+V9 and the boot files.  Every step is a separate `vivado -mode batch` run with its own log;
 `make` reruns only what is out of date (stamp files in the output directory).
 
 ## Configuration
@@ -46,9 +49,11 @@ files.  Every step is a separate `vivado -mode batch` run with its own log;
 | `RTL` | `hdl` | RTL tree to package: `hdl` (legacy, V9) or `rtl` (v2, top `rtl/hdc_accel_top.vhd`). |
 | `SIMD`, `CB`, `AW` | `16`, `16`, `16` | Accelerator generics `SIMD`, `COUNTER_BITS`, `ADDR_WIDTH`. The streams, FIFOs and DMA are `SIMD × 32` bits wide. |
 | `PROFILE` | `v9` if `RTL=hdl`, else `v2` | Platform settings, `fpga/zybo-z7-20/configs/<PROFILE>.tcl`. |
-| `CONFIG` | `<RTL>-simd<SIMD>-cb<CB>-aw<AW>` | Name of the output directory `build/fpga/<CONFIG>/`. |
+| `CONFIG` | `<RTL>-simd<SIMD>-cb<CB>-aw<AW>`, plus `-<PROFILE>` if the profile is not the default of `RTL` | Name of the output directory `build/fpga/<CONFIG>/`. Overrides of profile keys do not change the name: give such builds their own `CONFIG`. |
 | `THREADS` | `4` | `general.maxThreads` of the Vivado processes. |
 | `IMPL_STRATEGY` | `default` | Strategy of `impl_1` (`default` = Vivado Implementation Defaults; any Vivado strategy name without spaces, e.g. `Performance_Explore`). |
+| `POST_ROUTE_PHYS_OPT` | `1` | `1` runs `phys_opt_design` after `route_design`, `0` skips it. |
+| `ALLOW_TIMING_FAILURE` | `0` | `1` lets a design with negative slack through the timing gate (exploration only; never for boot files that will be used). |
 | `V9_XSA`, `V9_BOOTBIN` | `petalinux/hw/ZYNQ_HDC_HW_ACCL_V9.xsa`, `petalinux/boot/BOOT.BIN` | Reference V9 artefacts for the checks and the boot files (attached to the v2.0.0 release once `petalinux/` leaves the tree). |
 
 Profile keys, overridable as `KEY=VALUE` on the `make` command line:
@@ -65,30 +70,45 @@ Profile keys, overridable as `KEY=VALUE` on the `make` command line:
 | `IP_VLNV` | `user.org:user:HDC_HW_Accelerator_v1_0_wrapper:1.0` | `RoMartino:hdc:hdc_accel:2.0` | VLNV given to the packaged IP. |
 | `STREAM_RESET` | `system` | `gpio` | What AXI GPIO bit 0 resets; see *Stream reset* below. |
 
-The `v2` values of `ACCEL_IRQ` and `IP_VLNV` must match the v2 top level
-(`rtl/hdc_accel_top.vhd`); they are not used before that RTL exists.
+The `v2` values of `ACCEL_IRQ` and `IP_VLNV` are provisional until the v2 top
+level (`rtl/hdc_accel_top.vhd`) exists; `bd.tcl` requires that top to have the
+ports `clk_i`, `rst_ni`, `s00_axi_aclk`, `s00_axi_aresetn` and the interfaces
+`S00_AXI`, `S_AXIS`, `M_AXIS`, and stops otherwise. The `v2` platform can be
+built around the legacy RTL, whose spare output `done_hdc_o` stands in for the
+interrupt:
+
+```sh
+make -C fpga/zybo-z7-20 all RTL=hdl PROFILE=v2 ACCEL_IRQ=done_hdc_o SIMD=16
+```
 
 ## Targets
 
 | Target | Output (in `build/fpga/<CONFIG>/` unless noted) |
 |---|---|
-| `ip` | `build/ip/<RTL>/component.xml`: the IP, packaged from the sources (see below). |
-| `project` | `vivado/hdc_zybo.xpr` with the block design `design_1`, its wrapper and the constraints; `bd/design_1.tcl` (the block design as written back by Vivado, for review); `config.txt`. |
+| `ip` | `ip/component.xml`: the IP, packaged from the sources (see below and `ip/README.md`); one repository per configuration. |
+| `project` | `vivado/hdc_zybo.xpr` with the block design `design_1`, its wrapper and the constraints; `bd/design_1.tcl` (the block design as written back by Vivado, for review); `config.txt` (resolved configuration), `v9_deltas.txt` (design keys that differ from V9), `provenance.txt` (Vivado version, board part, git commit and whether the tree was modified). |
 | `synth` | Synthesis run `synth_1`. |
-| `impl` | Implementation run `impl_1` up to `route_design`. |
-| `bitstream` | `hdc_zybo.bit`. |
+| `impl` | Implementation run `impl_1`, up to the post-route `phys_opt_design` (or `route_design`). |
+| `bitstream` | `hdc_zybo.bit`, only if the timing gate passes (`reports/timing.ok`). |
 | `xsa` | `hdc_zybo.xsa` (fixed platform, bitstream included). |
 | `reports` | `reports/`: `utilization.rpt`, `utilization_hier.rpt`, `utilization_synth.rpt`, `timing_summary.rpt`, `power.rpt` (information only), `drc.rpt`, `methodology.rpt`, `clock_utilization.rpt`, `critical_warnings.txt` (all critical warnings of the logs) and `summary.tsv` (LUT, FF, BRAM, DSP, WNS/TNS/WHS/THS, DRC counts). |
-| `check` | `check-ps7`, `check-timing` and (profile `v9`) `compare-v9`; see below. |
-| `boot` | `boot/BOOT.BIN` and `boot/hdc_zybo.bit.bin`; see *Boot files*. |
+| `check` | `check-ps7`, `check-timing` and `compare-v9`, for every profile; see below. |
+| `boot` | `boot/BOOT.BIN` and `boot/hdc_zybo.bit.bin`, behind the same timing gate; see *Boot files*. |
+| `bd-check` | Project only, `hdc_zybo_presynth.xsa`, PS7 and block-design comparison with V9 (no resources, no timing). |
 | `all` | All of the above. |
 | `ps7-tcl` | Regenerates `fpga/zybo-z7-20/ps7_v9.tcl` from the V9 export. |
-| `test` | Unit tests of the Python tools (`pytest`). |
+| `test` | Unit tests of the Python tools and of the timing gate (`pytest`). |
 | `clean` | Removes `build/fpga/<CONFIG>/`. |
 
 Logs: `logs/<step>.log` (one per `make` step) and `logs/synth_1.log`,
 `logs/impl_1*.log` (copies of the Vivado run logs). `times.tsv` records the
 wall-clock time of every step.
+
+**What reruns.** A change of the RTL files (content or list), of a profile or
+of a design variable repackages the IP and rebuilds everything; a change of
+`IMPL_STRATEGY` or `POST_ROUTE_PHYS_OPT` reruns from `impl`; a change of
+`tcl/run.tcl` reruns from `synth`. `provenance.txt` is written by the `project`
+step: for a release build start from `make clean` on a clean tree.
 
 ## What the flow builds
 
@@ -123,44 +143,35 @@ except the ten read-only ones that Vivado derives from the connected nets
 interrupts connected as in V9, all 876 `PCW_*` parameters come out identical
 (`check-ps7`).
 
-**IP packaging.** `ip/package_ip.tcl RTL=hdl|rtl OUT=<dir>` packages the IP
-from the RTL tree: `component.xml` points to the files in `hdl/` (or `rtl/`)
+**IP packaging.** `ip/package_ip.tcl RTL=hdl|rtl VLNV=<v:l:n:v> OUT=<dir>`
+packages the IP from the RTL tree: `component.xml` points to the files in `hdl/` (or `rtl/`)
 through relative paths, there are no copies (Vivado copies the sources into
 `<OUT>/src` even with `-import_files false`; the script points the file entries
 back to the tree and removes the copies, hence the expected warning
 `IP_Flow 19-5905`). Files are VHDL-2008 except, for `hdl/`, the top wrapper,
-which V9 packaged as VHDL-93. The interfaces carry the V9 names `S00_AXI`,
+which is VHDL-93 as in the packaged copy `ip/HDC_ACCL_IP/component.xml`. The interfaces carry the V9 names `S00_AXI`,
 `S_AXIS`, `M_AXIS`, all associated with the clock `s00_axi_aclk`; `clk_i` and
 `rst_ni` stay plain ports, as in V9. `SIMD` is restricted to 1, 2, 4, 8, 16,
 32 and `COUNTER_BITS` to 4, 8, 16, 32.
 
 **Stream reset (`STREAM_RESET`).** AXI GPIO bit 0 (`0x41200000`, output,
-default 1) is the software reset of the accelerator.
+default 1) is the software reset of the accelerator. In both modes the
+AXI-Lite port `s00_axi_aresetn` and the DMA follow the system reset
+`peripheral_aresetn`.
 
-- `system` (profile `v9`, as V9): the two AXI-Stream FIFOs, the AXI-Lite slave
-  of the accelerator and the DMA follow the system reset `peripheral_aresetn`
-  only; GPIO bit 0 drives the accelerator core reset `rst_ni` directly (its
-  reset value is 1, so the system reset reaches the accelerator only through
-  `s00_axi_aresetn`).
+- `system` (profile `v9`, as V9): the two AXI-Stream FIFOs follow the system
+  reset only; GPIO bit 0 drives the accelerator core reset `rst_ni` directly
+  (the reset value of the bit is 1).
 - `gpio` (profile `v2`): a 1-bit AND (`util_vector_logic` cell
   `stream_rst_and`) of GPIO bit 0 and `peripheral_aresetn` drives the reset of
-  **both FIFOs and of the accelerator core** (`rst_ni`; for an IP without
-  `rst_ni`, its single reset `s00_axi_aresetn`). Writing 0 then 1 to bit 0
-  therefore drops any stale stream data left by an aborted transfer, in the
-  FIFOs and inside the accelerator, and the system reset now resets the
-  accelerator too. The DMA is not affected: the driver resets it through its
-  own control register (`DMACR.Reset`) before or together with the stream path,
-  so that no channel is left waiting for data. The FIFOs (XPM, common clock;
-  PG085) need the reset low for a few cycles and keep `s_axis_tready` low for
-  a few cycles after it rises, so the driver should hold bit 0 low across at
-  least one read-back of the GPIO register (tens of FCLK0 cycles) and restart
-  the DMA only afterwards.
-
-Only `gpio` changes the topology: one extra cell and the FIFO and accelerator
-reset nets (`compare-v9` would list exactly these; it is run for profile `v9`
-only). Built with the legacy IP (`STREAM_RESET=gpio`, otherwise profile `v9`):
-PS7 and `ps7_init` identical to V9, 28 248 LUT, 26 043 FF, WNS +0.016 ns,
-WHS +0.055 ns.
+  **both FIFOs and of the accelerator core** (`rst_ni`). The intent is that
+  writing 0 then 1 to bit 0 drops the stream data left by an aborted transfer,
+  and that the system reset reaches the core too. The build flow checks the
+  wiring only; the behaviour has to be shown on the board. Software has to
+  reset the DMA itself (`DMACR.Reset`), keep bit 0 low for several FCLK0 cycles
+  (a read-back of the GPIO register is a simple way) and, following the XPM
+  FIFO reset requirements, allow some cycles after the release before
+  restarting the DMA.
 
 **Constraints.** `constraints/zybo-z7-20.xdc` places `rst_status_0` on LED LD0
 (M14, LVCMOS33). The PS7 IP constrains DDR and MIO and creates the FCLK_CLK0
@@ -171,10 +182,11 @@ clock (period 11.000 ns) from the PS7 configuration.
 single synthesis process, which keeps a build within one Vivado job.
 
 **Implementation.** Vivado Implementation Defaults plus post-route
-`phys_opt_design`. Without the post-route step the legacy RTL misses
-90.909 MHz by 0.120 ns on 3 endpoints (paths from the `HVSIZE` register to the
-scratchpad BRAM enables, 14 logic levels); this is a property of the legacy
-RTL (no timing work is in scope) and of placement, not of the platform.
+`phys_opt_design` (`POST_ROUTE_PHYS_OPT=1`). In the first V9 rebuild of
+25 November 2026 the routed design missed 90.909 MHz by 0.120 ns on 3
+endpoints (paths from the `HVSIZE` register to the scratchpad BRAM enables, 14
+logic levels) and the post-route step closed them. The margin of the legacy RTL
+is a few tens of picoseconds and depends on placement.
 
 ## Checking a build against V9
 
@@ -185,40 +197,50 @@ make -C fpga/zybo-z7-20 check SIMD=16 RTL=hdl
 1. **`check-ps7`**: `check_ps7.py compare <V9.xsa> <build.xsa>` compares all
    876 `PCW_*` parameters of the PS7 and, byte for byte, the generated PS
    initialisation files (`ps7_init.c/.h/.tcl`, `ps7_init_gpl.c/.h`) of the two
-   exports (exit status 1 on any difference; output in `reports/check_ps7.txt`). With an accelerator interrupt on `IRQ_F2P[2]`
-   (`ACCEL_IRQ` ≠ `none`), `PCW_NUM_F2P_INTR_INPUTS` becomes 3: the target
-   passes `--ignore PCW_NUM_F2P_INTR_INPUTS` and lists it as *ignored*. It only
-   sizes the `IRQ_F2P` port; it does not enter `ps7_init` or the FSBL.
+   exports (output in `reports/check_ps7.txt`).
 2. **`check-timing`**: WNS ≥ 0 and WHS ≥ 0 at FCLK0 = 90.909 MHz
-   (`reports/summary.tsv`).
-3. **`compare-v9`** (profile `v9`): `compare_hwh.py <V9.xsa> <build.xsa>`
-   compares, between the two hardware handoffs, the IP cells and their VLNV,
-   all IP parameters (PS7 `PCW_*` excluded, `Component_Name` ignored), port
-   and bus-interface connectivity, the address map and the used resources that
-   Vivado records in `sysdef.xml` (LUT, FF, BRAM, DSP; tolerance ±5 %).
-   A port missing on one side and unconnected on the other counts as equal.
-   Output in `reports/compare_v9.txt`.
+   (`reports/summary.tsv`), whatever `ALLOW_TIMING_FAILURE` says.
+3. **`compare-v9`**: `compare_hwh.py <V9.xsa> <build.xsa>` compares, between the
+   two hardware handoffs, the IP cells and their VLNV, all IP parameters (PS7
+   `PCW_*` excluded, `Component_Name` ignored), port connections (as a set of
+   edges), bus interfaces, the address map and the used resources that Vivado
+   records in `sysdef.xml` (LUT, FF, BRAM, DSP; tolerance ±5 %). A port that
+   exists on one side only and is unconnected counts as equal. Output in
+   `reports/compare_v9.txt`.
 
-Expected, documented differences of the rebuild (listed as *ignored* or not
-reported):
+**Expected differences.** Both comparisons read
+`fpga/zybo-z7-20/expected/v9-rebuild.txt` and one file `expected/<key>.txt`
+for every design key whose value differs from `configs/v9.tcl`. A differing key
+without a file is an error. Entries either tolerate a difference or require a
+change (value of a parameter, new or removed connection; syntax in
+`expected_diffs.py`), so that, for instance, a `v2` build fails if the
+accelerator interrupt is not on `IRQ_F2P[2]`, if the DMA length register does
+not have `DMA_LEN_WIDTH` bits or if a FIFO is not reset by `stream_rst_and`.
+Addresses have no tolerated difference.
 
-- `axi_mem_intercon` M02/M03 and PS7 `S_AXI_HP2/HP3` ID ports: the rebuilt
-  interconnect boundary has 1-bit ID ports on M02/M03 wired to the HP2/HP3 ID
-  inputs, V9 has none. Inside the interconnect the four master couplers are
-  identical (512→64 bit width converter followed by an AXI4→AXI3 protocol
-  converter with `ID_WIDTH` 0), so the ports carry nothing; the order in which
-  V9 was assembled interactively is not reproducible from a script.
-  `compare-v9` passes these 16 port entries with `--ignore-port`.
-- The legacy wrapper in `hdl/` has the outputs `done_hdc_o` and `busy_hdc_o`,
-  which the IP used for V9 did not have. They stay unconnected, as do
-  `load_store_busy_o` (V9 too).
-- `rst_status_0` is placed on LED LD0. V9 left it unconstrained (DRC
-  `NSTD-1`/`UCIO-1` would stop `write_bitstream`, and an unplaced output may
-  drive any free pin).
+| File | Differences |
+|---|---|
+| `v9-rebuild.txt` | The eight PS7 `S_AXI_HP2/HP3` ID pins, wired in the rebuild to 1-bit ID ports of `axi_mem_intercon` M02/M03 and unconnected in V9. The XSA does not show the inside of the interconnect; connecting the interfaces in another order did not remove the difference. |
+| `simd.txt` | Stream width of FIFOs, DMA and accelerator (`SIMD × 32` bits); resources not compared. |
+| `perf.txt` | `PERFORMANCE_COUNTER`. |
+| `dma_len_width.txt` | `c_sg_length_width`. |
+| `accel_irq.txt` | Third interrupt: `xlconcat_0`, `IRQ_F2P` width, `PCW_NUM_F2P_INTR_INPUTS` = 3 (it only sizes the port; `ps7_init` is unchanged). |
+| `stream_reset.txt` | The cell `stream_rst_and` and the reset connections around it. |
+| `ip_vlnv.txt` | VLNV of the accelerator IP. |
+| `rtl.txt` | Empty until `rtl/` is first built. |
 
-The bitstream is not expected to be bit-identical to V9 (different RTL
-snapshot, synthesis mode and placement seed). The reference numbers of V9 are
-those of its `sysdef.xml`: 29 082 LUT, 26 676 FF, 111 BRAM tiles, 0 DSP.
+There are no files for `CB`, `AW`, `SPM_NUM`, `FIFO_DEPTH`, `DMA_BURST` and
+`FCLK0_MHZ`: a build that changes them fails `check` until the differences are
+listed.
+
+Differences that need no entry: the legacy wrapper in `hdl/` has the outputs
+`done_hdc_o` and `busy_hdc_o`, which the V9 IP did not have (unconnected unless
+`ACCEL_IRQ` names one); `rst_status_0` is placed on LED LD0, while V9 left it
+unconstrained (a constraint, not part of the hardware handoff).
+
+The bitstream is not expected to be bit-identical to V9. The reference numbers
+of V9 are those of its `sysdef.xml`: 29 082 LUT, 26 676 FF, 111 BRAM tiles,
+0 DSP.
 
 ## Boot files
 
@@ -228,6 +250,8 @@ make -C fpga/zybo-z7-20 boot SIMD=16 RTL=hdl
 scripts/release/make_bootbin.sh --bit build/fpga/hdl-simd16-cb16-aw16/hdc_zybo.bit \
     --out build/fpga/hdl-simd16-cb16-aw16/boot [--ref petalinux/boot/BOOT.BIN]
 ```
+
+Boot files are built only when the timing gate passes.
 
 - `boot/BOOT.BIN`: the V9 `BOOT.BIN` (FSBL, U-Boot, device tree) with only the
   bitstream partition replaced. `bootgen -split` in 2022.1 splits partitions
@@ -248,9 +272,9 @@ scripts/release/make_bootbin.sh --bit build/fpga/hdl-simd16-cb16-aw16/hdc_zybo.b
 
 The device tree inside the V9 image describes the DMA with
 `xlnx,sg-length-width = <16>`; with `DMA_LEN_WIDTH=23` (profile `v2`) the
-kernel DMA driver still limits itself to 16 bits, while the v2 user-space
-driver programs the DMA registers directly, splits transfers and validates
-their length.
+kernel DMA driver would still assume 16 bits; the v2 user-space driver (separate
+work package) is meant to program the DMA registers directly and to split and
+validate transfers.
 
 ## Regenerating `ps7_v9.tcl`
 
@@ -266,18 +290,25 @@ export.
 ## Tests
 
 ```sh
-make -C fpga/zybo-z7-20 test        # python3 -m pytest fpga/zybo-z7-20/tests scripts/release/tests
+make -C fpga/zybo-z7-20 test        # pytest -rs on fpga/zybo-z7-20/tests and scripts/release/tests
 ```
 
 - `test_check_ps7.py`: V9 against itself (0 differences), doctored copies
-  (changed and missing parameter, changed `ps7_init.tcl` reported, `--ignore`),
-  and `ps7_v9.tcl` against the V9 export.
+  (changed and missing parameter, changed or absent `ps7_init` files,
+  `--ignore`, expected files), and `ps7_v9.tcl` against the V9 export.
 - `test_compare_hwh.py`: V9 against itself, doctored parameter, address, VLNV,
-  connection and utilization (±5 %).
+  connection and utilization (±5 %), expected-differences files and required
+  changes.
+- `test_check_timing.py`, `test_flow.py`: the timing gate, alone and through
+  the Makefile (no Vivado needed), and the files in `expected/`.
 - `test_package_ip.py` (after `make ip`): VLNV, file references into the tree,
   VHDL standards, no test-bench files, interfaces, parameter restrictions.
 - `test_bootbin.py`: partition table of the V9 image; `make_bootbin.sh` round
   trip (byte-identical `BOOT.BIN`) and replacement of the bitstream only.
+
+Tests that need the V9 files, bootgen or a packaged IP are skipped when those
+are missing; `-rs` prints why. The integration test of the `bd.tcl` parameters
+is `make bd-check` (needs Vivado), not part of `make test`.
 
 ## Results of the V9 rebuild
 
