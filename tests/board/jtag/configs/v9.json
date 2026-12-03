@@ -1,0 +1,56 @@
+{
+  "name": "v9",
+  "description": "Deployed V9 bitstream (RTL v1 snapshot without done/busy ports), FCLK0 from its ps7_init (IO PLL / 11 = 90.909 MHz)",
+  "xsa": "petalinux/hw/ZYNQ_HDC_HW_ACCL_V9.xsa",
+  "bitstream": null,
+  "ps7_init": null,
+  "ps_clk_hz": 33333333,
+  "fclk0": {
+    "divisor0": null,
+    "divisor1": null,
+    "expected_hz": 90909090
+  },
+  "jtag": {
+    "cable_serial": "210351B04BDB",
+    "fpga": "xc7z020"
+  },
+  "memory": {
+    "prog": "0x01000000",
+    "prog_max_bytes": "0x01000000",
+    "res": "0x02000000",
+    "res_max_bytes": "0x01000000",
+    "tx": "0x30000000",
+    "rx": "0x34000000",
+    "buf_bytes": "0x04000000"
+  },
+  "accel": {
+    "layout": "v1",
+    "base": "0x40000000",
+    "regs": {
+      "HVSIZE": "0x00", "HVTYPE": "0x04", "RS1": "0x08", "RS2": "0x0C", "RD": "0x10",
+      "INSTR": "0x14", "HVCLASS": "0x18", "HDC_REQ": "0x1C", "RSIZE": "0x20", "WSIZE": "0x24",
+      "INTERRUPT": "0x28", "SIMD": "0x2C", "SPM_NUM": "0x30",
+      "PERF_BUNDLE": "0x34", "PERF_BIND": "0x38", "PERF_SIM": "0x3C", "PERF_CLIP": "0x40",
+      "PERF_PERM": "0x44", "PERF_SEARCH": "0x48", "TEST": "0x7C"
+    },
+    "opcodes": {
+      "BIND": "0x01", "BUNDLE": "0x02", "CLIP": "0x04", "PERM": "0x08", "SIM": "0x10",
+      "SEARCH": "0x20", "MEMLD": "0x40", "MEMSTR": "0x80"
+    },
+    "generics": {
+      "SIMD": 16, "SPM_NUM": 4, "COUNTER_BITS": 16, "ADDR_WIDTH": 16, "FIFO_BEATS": 1024
+    }
+  },
+  "dma": {
+    "base": "0x40400000",
+    "length_bits": 16
+  },
+  "gpio": {
+    "base": "0x41200000",
+    "reset_bit": 0
+  },
+  "timeouts": {
+    "batch_s": 120,
+    "dma_us": 200000
+  }
+}
