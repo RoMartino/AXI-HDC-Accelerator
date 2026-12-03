@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# Simulation outputs go to build/sim/ (ignored at the root). These catch the outputs of a
+# cocotb run started by hand from a test directory instead of through sim/Makefile.
+sim_build/
+results.xml
+*.ghw
+*.vcd
+*.fst
+e~*.o
+__pycache__/
