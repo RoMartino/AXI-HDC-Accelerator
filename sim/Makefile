@@ -95,7 +95,7 @@ define cocotb_run
 	$(MAKE) --no-print-directory -f $(SIM_DIR)/cocotb.mk \
 	  SIM_DIR=$(SIM_DIR) REPO=$(REPO) BUILD=$(BUILD) \
 	  RUN_NAME=$(1)_$(RTL)_$(CFG) TOPLEVEL=$(2) MODULE=$(3) TEST_DIR=$(4) \
-	  VHDL_SOURCES="$(5)" GENERICS="$(6)" $(EXTRA_LIBS) \
+	  VHDL_SOURCES="$(5)" GENERICS="$(6)" $(EXTRA_LIBS) $(EXTRA_ENV) \
 	  HDC_SIMD=$(SIMD) HDC_CB=$(CB) HDC_AW=$(AW) HDC_SPM_NUM=$(SPM_NUM) HDC_RTL=$(RTL) \
 	  HDC_PROTOCOL=$(PROTOCOL) HDC_LAYOUT=$(LAYOUT) HDC_CASES=$(CASES) HDC_SUITE=$(1) HDC_PERF=$(PERF) \
 	  RANDOM_SEED=$(SEED) TESTCASE=$(TESTCASE) HDC_FUZZ_ACTIONS=$(FUZZ_ACTIONS) \
@@ -107,7 +107,7 @@ define cocotb_run
 	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
 endef
 
-.PHONY: help smoke char bugs golden unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate \
+.PHONY: help smoke char bugs golden unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate lint \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
 help:
@@ -164,7 +164,15 @@ gate: lockstep-selftest $(addprefix lockstep@,$(GATE_MATRIX))
 V1_PKG := $(REPO)/hdl/Packages/HDC_PKG.vhd
 UNIT_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB)
 
+ifeq ($(RTL),v2)
+# The functional units of rtl/fu/ share one interface: one test module drives any of them.
+unit: unit-v2-bind unit-v2-bundle unit-v2-clip unit-v2-sim unit-v2-search
+unit-v2-%: EXTRA_ENV = HDC_FU=$*
+unit-v2-%:
+	$(call cocotb_run,unit_$*,hdc_fu_$*,test_fu_v2,$(SIM_DIR)/unit/v2,$(REPO)/rtl/hdc_pkg.vhd $(REPO)/rtl/fu/hdc_fu_$*.vhd,$(UNIT_GENERICS))
+else
 unit: unit-binding unit-bundling unit-clipping unit-similarity unit-search
+endif
 
 unit-binding:
 	$(call cocotb_run,unit_binding,hdc_v1_binding_wrap,test_binding_v1,$(SIM_DIR)/unit/binding,$(V1_PKG) $(REPO)/hdl/FUs/binding_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_binding_wrap.vhd,$(UNIT_GENERICS))
@@ -176,6 +184,17 @@ unit-similarity:
 	$(call cocotb_run,unit_similarity,hdc_v1_similarity_wrap,test_similarity_v1,$(SIM_DIR)/unit/similarity,$(V1_PKG) $(REPO)/hdl/FUs/similarity_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_similarity_wrap.vhd,$(UNIT_GENERICS))
 unit-search:
 	$(call cocotb_run,unit_search,hdc_v1_search_wrap,test_search_v1,$(SIM_DIR)/unit/search,$(V1_PKG) $(REPO)/hdl/FUs/search_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_search_wrap.vhd,$(UNIT_GENERICS))
+
+# --- lint: GHDL -Wall on rtl/, any warning is an error ------------------------------------------
+LINT_DIR := $(BUILD)/lint
+lint:
+	@mkdir -p $(LINT_DIR)
+	@cd $(LINT_DIR) && rm -f *.cf && out=$$(for f in $(RTL_SOURCES); do \
+	  ghdl -a --std=08 -Wall --workdir=$(LINT_DIR) $$f 2>&1; done; \
+	  ghdl -e --std=08 -Wall --workdir=$(LINT_DIR) -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) \
+	    -gADDR_WIDTH=$(AW) hdc_accel_top 2>&1); \
+	if [ -n "$$out" ]; then echo "$$out"; echo "lint: FAIL (GHDL -Wall output above)"; exit 1; \
+	else echo "lint: GHDL -Wall clean on $(words $(RTL_SOURCES)) files (SIMD=$(SIMD) CB=$(CB) AW=$(AW))"; fi
 
 # --- configuration matrix --------------------------------------------------------------------
 # P2.3: SIMD {4, 8, 16, 32} x CB {4, 8, 16} x AW 16, plus AW 20 on SIMD 16.

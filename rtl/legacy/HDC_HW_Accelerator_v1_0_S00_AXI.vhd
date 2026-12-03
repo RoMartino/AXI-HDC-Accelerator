@@ -341,6 +341,14 @@ architecture arch_imp of HDC_HW_Accelerator_v1_0_S00_AXI is
 	signal class_index_reg_2            : integer := 0;
 	signal class_index_reg_3            : integer := 0;
 
+	-- P3 step 3: functional units of rtl/fu/
+	signal fu_gate, sel_bind, sel_bundle, sel_clip, sel_sim : std_logic;
+	signal rd_done, class_end           : std_logic;
+	signal class_idx                    : std_logic_vector(31 downto 0);
+	signal bundle_phase                 : std_logic_vector(7 downto 0);
+	signal sim_result_row               : std_logic_vector(SIMD*DATA_WIDTH-1 downto 0);
+	signal search_result_row            : std_logic_vector(SIMD*DATA_WIDTH-1 downto 0);
+
 	----------------------------------------------------------------------------------------------------------------------------
 	-- ██████╗ ███████╗██████╗ ███████╗ ██████╗ ██████╗ ███╗   ███╗ █████╗ ███╗   ██╗ ██████╗███████╗                        --
 	-- ██╔══██╗██╔════╝██╔══██╗██╔════╝██╔═══██╗██╔══██╗████╗ ████║██╔══██╗████╗  ██║██╔════╝██╔════╝                        --
@@ -808,23 +816,23 @@ begin
 		halt_hdc_lat          => halt_hdc_lat,
 
 		bundle_stage_1_en     => bundle_stage_1_en,
-		bundle_stage_2_en     => bundle_stage_2_en,
+		bundle_stage_2_en     => open,  -- P3 step 3: generated in the FU
 
 		bind_stage_1_en       => bind_stage_1_en,
-		bind_stage_2_en       => bind_stage_2_en,
+		bind_stage_2_en       => open,  -- P3 step 3: generated in the FU
 
 		sim_stage_1_en        => sim_stage_1_en,
-		sim_stage_2_en        => sim_stage_2_en,
+		sim_stage_2_en        => open,  -- P3 step 3: generated in the FU
 
 		clip_stage_1_en       => clip_stage_1_en,
-		clip_stage_2_en       => clip_stage_2_en,
+		clip_stage_2_en       => open,  -- P3 step 3: generated in the FU
 
 		perm_stage_1_en       => perm_stage_1_en,
 		perm_stage_2_en       => perm_stage_2_en,
 
 		as_stage_1_en         => as_stage_1_en,
-		as_stage_2_en         => as_stage_2_en,
-		as_stage_3_en         => as_stage_3_en,
+		as_stage_2_en         => open,  -- P3 step 3: generated in the FU
+		as_stage_3_en         => open,  -- P3 step 3: generated in the FU
 
 		bundle_en             => bundle_en,
 		bind_en               => bind_en,
@@ -894,176 +902,71 @@ begin
 
 	----------------------------------------------------------------------------------------------------------
 		-------------------------------FUNCTIONAL UNITS--------------------------------------------
-	-- Binding Unit
-	u_binding_unit : entity work.HDCU_binding_unit
-    generic map (
-		ADDR_WIDTH          => ADDR_WIDTH,
-        SPM_NUM             => SPM_NUM,
-        SIMD                => SIMD,
-        SIMD_BITS           => SIMD_BITS,
-        SIMD_WIDTH          => SIMD_WIDTH
-	)
+	-- P3 step 3: functional units of rtl/fu/ (uniform interface). Each one gates its own
+	-- operands and generates its own write-back strobe.
+	fu_gate <= '1' when (unsigned(AXI_HDC_INSTR_replicate) /= 0 or busy_hdc_internal_lat = '1')
+	                    and state_HDC = HDC_EXEC else '0';
+	sel_bind   <= fu_gate and AXI_HDC_INSTR_replicate_lat(HVBIND_bit_position);
+	sel_bundle <= fu_gate and AXI_HDC_INSTR_replicate_lat(HVBUNDLE_bit_position);
+	sel_clip   <= fu_gate and AXI_HDC_INSTR_replicate_lat(HVCLIP_bit_position);
+	sel_sim    <= fu_gate and (AXI_HDC_INSTR_replicate_lat(HVSIM_bit_position) or
+	                           AXI_HDC_INSTR_replicate_lat(HVSEARCH_bit_position));
+	rd_done    <= '1' when unsigned(HVSIZE_READ_lat(ADDR_WIDTH-1 downto 0)) = 0 else '0';
+	class_end  <= '1' when unsigned(AMSIZE_READ_lat) = 0 else '0';
+	class_idx  <= std_logic_vector(to_unsigned(class_index, 32)) when class_index >= 0 else (others => '0');  -- integer'left before time 0
+
+	u_fu_bind : entity work.hdc_fu_bind
+	generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
 	port map (
-		clk_i                 => clk_i,
-		rst_ni                => rst_ni,
-		halt_hdc_lat          => halt_hdc_lat,
-		bind_en               => bind_en,
-		bind_stage_1_en       => bind_stage_1_en,
-		recover_state_wires   => recover_state_wires,
-		hdcu_in_bind_operands => hdcu_in_bind_operands,
-		hdcu_out_bind_results => hdcu_out_bind_results
-	);
+		clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => bind_en, sel_i => sel_bind,
+		valid_i => bind_stage_1_en, last_i => '0', scalar_i => (others => '0'),
+		a_i => hdc_sc_data_read(0), b_i => hdc_sc_data_read(1),
+		result_o => hdcu_out_bind_results, valid_o => bind_stage_2_en, done_o => open,
+		v1_stall_i => halt_hdc_lat, v1_replay_i => recover_state_wires);
 
-	-- Bundling Unit
-	u_bundling_unit : entity work.HDCU_bundling_unit
-    generic map (
-		ADDR_WIDTH          => ADDR_WIDTH,
-        SPM_NUM             => SPM_NUM,
-        SIMD                => SIMD,
-		COUNTER_BITS        => COUNTER_BITS,
-        COUNTERS_NUMBER     => COUNTERS_NUMBER,
-        SIMD_BITS           => SIMD_BITS,
-        SIMD_WIDTH          => SIMD_WIDTH
-	)
+	u_fu_bundle : entity work.hdc_fu_bundle
+	generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
 	port map (
-		clk_i                   => clk_i,
-		rst_ni                  => rst_ni,
-		halt_hdc_lat            => halt_hdc_lat,
-		bundle_en               => bundle_en,
-		bundle_stage_1_en       => bundle_stage_1_en,
-		recover_state_wires     => recover_state_wires,
-		hdcu_in_bundle_operands => hdcu_in_bundle_operands,
-		hdcu_out_bundle_results => hdcu_out_bundle_results,
-		bundle_processed_bytes  => bundle_processed_bytes
-	);
+		clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => bundle_en, sel_i => sel_bundle,
+		valid_i => bundle_stage_1_en, last_i => '0', scalar_i => (others => '0'),
+		a_i => hdc_sc_data_read(0), b_i => hdc_sc_data_read(1),
+		result_o => hdcu_out_bundle_results, valid_o => bundle_stage_2_en, done_o => open,
+		v1_stall_i => halt_hdc_lat, v1_replay_i => recover_state_wires, v1_phase_o => bundle_phase);
+	bundle_processed_bytes <= to_integer(unsigned(bundle_phase));
 
-    -- Clipping Unit
-	u_clipping_unit : entity work.HDCU_clipping_unit
-    generic map (
-		ADDR_WIDTH          => ADDR_WIDTH,
-        SPM_NUM             => SPM_NUM,
-        SIMD                => SIMD,
-		COUNTER_BITS        => COUNTER_BITS,
-        COUNTERS_NUMBER     => COUNTERS_NUMBER,
-        SIMD_BITS           => SIMD_BITS,
-        SIMD_WIDTH          => SIMD_WIDTH
-	)
+	u_fu_clip : entity work.hdc_fu_clip
+	generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
 	port map (
-		clk_i                  => clk_i,
-		rst_ni                 => rst_ni,
-		halt_hdc_lat           => halt_hdc_lat,
-		clip_en                => clip_en,
-		clip_stage_1_en        => clip_stage_1_en,
-		recover_state_wires    => recover_state_wires,
-		hdcu_in_clip_operand_0 => hdcu_in_clip_operand_0,
-		hdcu_in_clip_operand_1 => hdcu_in_clip_operand_1,
-		hdcu_out_clip_results  => hdcu_out_clip_results,
-		clip_processed_bytes   => clip_processed_bytes
-	);
+		clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => clip_en, sel_i => sel_clip,
+		valid_i => clip_stage_1_en, last_i => '0', scalar_i => AXI_RS2,
+		a_i => hdc_sc_data_read(0), b_i => hdc_sc_data_read(1),
+		result_o => hdcu_out_clip_results, valid_o => clip_stage_2_en, done_o => open,
+		v1_stall_i => halt_hdc_lat, v1_replay_i => recover_state_wires);
 
-    -- intervento di Marco P per spezzare il percorso critico
-    process(clk_i, rst_ni)
-    begin
-        if rst_ni = '0' then
-            hdcu_in_sim_operands_reg    <= (others => (others => '0'));
-
-            sim_en_reg              <= '0';
-            sim_stage_1_en_reg      <= '0';
-            sim_stage_2_en_reg      <= '0';
-            sim_stage_2_en_reg_2    <= '0';
-            as_en_reg               <= '0';
-            as_en_reg_2             <= '0';
-            as_stage_1_en_reg       <= '0';
-            as_stage_1_en_reg_2     <= '0';
-            as_stage_1_en_reg_3     <= '0';
-            as_stage_2_en_reg       <= '0';
-            as_stage_3_en_reg       <= '0';
-            as_stage_3_en_reg_2     <= '0';
-            as_stage_3_en_reg_3     <= '0';
-
-            AMSIZE_READ_lat_reg         <= (others => '0');
-            AMSIZE_READ_lat_reg_2       <= (others => '0');
-            AMSIZE_READ_lat_reg_3       <= (others => '0');
-            hamming_distance_wire_reg   <= (others => '0');
-            class_index_reg             <= 0;
-            class_index_reg_2           <= 0;
-            class_index_reg_3           <= 0;
-
-        elsif rising_edge(clk_i) then
-            hdcu_in_sim_operands_reg    <= hdcu_in_sim_operands;
-
-            sim_en_reg           <= sim_en;
-            sim_stage_1_en_reg   <= sim_stage_1_en;
-            sim_stage_2_en_reg   <= sim_stage_2_en;
-            sim_stage_2_en_reg_2 <= sim_stage_2_en_reg;
-            as_en_reg            <= as_en;
-            as_en_reg_2          <= as_en_reg;
-            as_stage_1_en_reg    <= as_stage_1_en;
-            as_stage_1_en_reg_2  <= as_stage_1_en_reg;
-            as_stage_1_en_reg_3  <= as_stage_1_en_reg_2;
-            as_stage_2_en_reg    <= as_stage_2_en;
-            as_stage_3_en_reg    <= as_stage_3_en;
-            as_stage_3_en_reg_2  <= as_stage_3_en_reg;
-            as_stage_3_en_reg_3  <= as_stage_3_en_reg_2;
-
-            AMSIZE_READ_lat_reg         <= AMSIZE_READ_lat;
-            AMSIZE_READ_lat_reg_2       <= AMSIZE_READ_lat_reg;
-            AMSIZE_READ_lat_reg_3       <= AMSIZE_READ_lat_reg_2;
-            hamming_distance_wire_reg   <= hamming_distance_wire;
-
-            class_index_reg     <= class_index;
-            class_index_reg_2   <= class_index_reg;
-            class_index_reg_3   <= class_index_reg_2;
-        end if;
-    end process;
-
-
-  	-- Similarity Unit
-	u_similarity_unit : entity work.HDCU_similarity_unit
-	generic map (
-        ADDR_WIDTH          => ADDR_WIDTH,
-        SPM_NUM             => SPM_NUM,
-        SIMD                => SIMD,
-        SIMD_BITS           => SIMD_BITS,
-        SIMD_WIDTH          => SIMD_WIDTH,
-		C_S_AXI_DATA_WIDTH => C_S_AXI_DATA_WIDTH
-	)
+	u_fu_sim : entity work.hdc_fu_sim
+	generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
 	port map (
-		clk_i                       => clk_i,
-		rst_ni                      => rst_ni,
-		halt_hdc_lat                => halt_hdc_lat,
-		sim_en                      => sim_en_reg,
-		sim_stage_1_en              => sim_stage_1_en_reg,
-		AXI_HDC_INSTR_replicate_lat => AXI_HDC_INSTR_replicate_lat(HDC_UNIT_INSTR_SET_SIZE-1 downto 0),
-		AMSIZE_READ_lat             => AMSIZE_READ_lat_reg,
-		recover_state_wires         => recover_state_wires,
-		hdcu_in_sim_operands        => hdcu_in_sim_operands_reg,
-		hdcu_out_sim_results        => hdcu_out_sim_results,
-		hamming_distance_wire       => hamming_distance_wire
-	);
+		clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => sim_en, sel_i => sel_sim,
+		valid_i => sim_stage_1_en, last_i => '0', scalar_i => (others => '0'),
+		a_i => hdc_sc_data_read(0), b_i => hdc_sc_data_read(1),
+		result_o => sim_result_row, valid_o => sim_stage_2_en_reg_2, done_o => open,
+		v1_stall_i => halt_hdc_lat, v1_replay_i => recover_state_wires,
+		v1_rd_done_i => rd_done, v1_class_end_i => class_end,
+		v1_search_i => AXI_HDC_INSTR_replicate_lat(HVSEARCH_bit_position),
+		v1_hvsize_i => AXI_HVSIZE);
+	hdcu_out_sim_results <= sim_result_row(SIMILARITY_BITS-1 downto 0);
 
-	-- Search Unit
-	u_search_unit : entity work.HDCU_search_unit
-	generic map (
-        ADDR_WIDTH          => ADDR_WIDTH,
-        SPM_NUM             => SPM_NUM,
-        SIMD                => SIMD,
-        SIMD_BITS           => SIMD_BITS,
-        SIMD_WIDTH          => SIMD_WIDTH,
-		C_S_AXI_DATA_WIDTH  => C_S_AXI_DATA_WIDTH
-	)
+	u_fu_search : entity work.hdc_fu_search
+	generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
 	port map (
-		clk_i                 => clk_i,
-		rst_ni                => rst_ni,
-		halt_hdc_lat          => halt_hdc_lat,
-		as_en                 => as_en_reg_2,
-		as_stage_1_en         => as_stage_1_en_reg_3,
-		recover_state_wires   => recover_state_wires,
-		AMSIZE_READ_lat       => AMSIZE_READ_lat_reg_3,
-		hamming_distance_wire => hamming_distance_wire_reg,
-		class_index           => class_index_reg_3,
-		temp_best_class_index => temp_best_class_index
-	);
+		clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => as_en, sel_i => '0',
+		valid_i => as_stage_1_en, last_i => '0', scalar_i => class_idx,
+		a_i => sim_result_row, b_i => (others => '0'),
+		result_o => search_result_row, valid_o => as_stage_3_en_reg_3, done_o => open,
+		v1_stall_i => halt_hdc_lat, v1_replay_i => recover_state_wires,
+		v1_rd_done_i => rd_done, v1_class_end_i => class_end,
+		v1_class_step_o => as_stage_3_en_reg);
+	temp_best_class_index <= to_integer(unsigned(search_result_row(31 downto 0)));
 
 	----------------------------------------------------------------------------------------------------------------------------
 	-- ██████╗ ███████╗██████╗ ███████╗ ██████╗ ██████╗ ███╗   ███╗ █████╗ ███╗   ██╗ ██████╗███████╗                        --

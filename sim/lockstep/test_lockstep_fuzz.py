@@ -29,7 +29,6 @@ from __future__ import annotations
 import os
 
 import cocotb
-import numpy as np
 from cocotb.triggers import ReadOnly, RisingEdge
 from hdc_tb import HdcEnv, regs
 
@@ -41,6 +40,8 @@ WRITABLE = [regs.HVSIZE, regs.HVTYPE, regs.RS1, regs.RS2, regs.RD, regs.INSTR, r
 
 
 class Fuzzer:
+    """Random stimulus for the harness, inside the limits of the module docstring."""
+
     def __init__(self, env: HdcEnv) -> None:
         self.env = env
         self.cfg = env.cfg

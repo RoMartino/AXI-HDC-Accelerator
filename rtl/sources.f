@@ -9,11 +9,11 @@ axi/hdc_axil_regs.vhd
 legacy/exec_ctrl.vhd
 legacy/exception_ctrl.vhd
 legacy/pipeline_ctrl.vhd
-legacy/binding_unit.vhd
-legacy/bundling_unit.vhd
-legacy/clipping_unit.vhd
-legacy/similarity_unit.vhd
-legacy/search_unit.vhd
+fu/hdc_fu_bind.vhd
+fu/hdc_fu_bundle.vhd
+fu/hdc_fu_clip.vhd
+fu/hdc_fu_sim.vhd
+fu/hdc_fu_search.vhd
 mem/hdc_spm_bank.vhd
 mem/hdc_spm.vhd
 mem/hdc_stream_if.vhd

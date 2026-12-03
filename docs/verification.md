@@ -45,11 +45,18 @@ make -C sim unit                     # unit tests of the functional units (secti
 make -C sim ci                       # CI-reduced suite (< 10 minutes on one core)
 make -C sim -j4 full                 # every suite on every configuration (section 4)
 make -C sim report                   # one line per JUnit file
+make -C sim fuzz                     # register fuzzer on the lockstep harness (section 10)
+make -C sim lockstep                 # fuzzer, characterisation and bugs on the harness
+make -C sim lockstep-selftest        # the lockstep checker must catch an injected fault
+make -C sim -j3 gate                 # the check of every P3 step (self-test + lockstep, 2 configs)
+make -C sim lint                     # GHDL -Wall on rtl/; any warning fails
 ```
 
 Parameters: `SIMD` (16), `CB` = COUNTER_BITS (16), `AW` = ADDR_WIDTH (16), `SPM_NUM` (4),
 `SEED` (1, the cocotb random seed), `CASES` (200 random cases per operation), `RTL` (`v1` =
-`hdl/`), `TESTCASE` (run one test), `PERF` (performance counters, `true`).
+`hdl/`, `v2` = `rtl/`, `lockstep` = both side by side), `TESTCASE` (run one test), `PERF`
+(performance counters, `true`), `FUZZ_ACTIONS` (400). With `RTL=v2`, `make -C sim unit` tests
+the functional units of `rtl/fu/` instead of the v1 ones.
 
 Outputs, under `build/sim/`: `results/<suite>_<rtl>_s<SIMD>_cb<CB>_aw<AW>.xml` (JUnit),
 `logs/` (one log per run), `cycles_v1.json` (section 5.4), `work/` (GHDL libraries).
@@ -168,7 +175,7 @@ simulation with "overflow detected" (a 32-bit size wraps below zero and is conve
 `make -C sim bugs TESTCASE=test_bug_A6_search_packed_classes HDC_RUN_FATAL=1` reproduces the
 stop.
 
-The table of tests, with the behaviour observed on v1, is in section 10.
+The table of tests, with the behaviour observed on v1, is in section 11.
 
 ## 8. Unit tests of the functional units (`sim/unit/`)
 
@@ -189,7 +196,34 @@ The similarity unit also carries `test_bug_AS3_sim_gap_clears_accumulator` (sect
 every output a unit test reads. With it, every characterisation, golden and unit test must
 fail; if one passed, it would not be checking anything.
 
-## 10. Status on v1 (3 December 2026, seed 1)
+## 10. The restructured RTL: lockstep harness and register fuzzer (P3)
+
+P3 rewrote the RTL into `rtl/` (one entity per file, docs/microarchitecture.md) without changing
+its behaviour, cycle by cycle. Two kinds of evidence:
+
+* every suite of this page runs on `rtl/` with `RTL=v2`, with the same expected failures as v1;
+* the lockstep harness `sim/lockstep/hdc_lockstep.vhd` runs `hdl/` (compiled into library
+  `hdc_v1`) and `rtl/` side by side on the same inputs. Its outputs are those of v1, so every
+  test of this page also runs on it unchanged (`RTL=lockstep`). At every rising edge of either
+  clock it compares every output of the two tops and, through VHDL-2008 external names, the
+  write port (enable, address, data) of every lane RAM; the scratchpads start at zero, so equal
+  write ports mean equal scratchpad contents. The first difference stops the simulation with the
+  signal name and the time.
+
+The fuzzer (`sim/lockstep/test_lockstep_fuzz.py`) needs no model, because v1 is the reference.
+It writes random registers at random times, also while an instruction runs; issues
+instructions with short or no waits, multi-bit opcodes, transfers with packets shorter or longer
+than the size register, stream bubbles and backpressure; applies GPIO and AXI resets; and reads
+registers. It stays inside the limits where v1 itself does not stop GHDL with an integer
+overflow (whole-row HVSIZE and HVCLASS, no multi-bit opcode that contains SEARCH, AXI reset only
+while idle): outside them nothing could be compared. Partial rows are still covered on the
+harness by the bug reproductions. The fuzzer reports how many cycles the v1 core spent in its
+"halt" state, the only way to reach the halt/recover logic.
+
+`make -C sim lockstep-selftest` builds the harness with `SELF_TEST=true` (bit 0 of every AXI
+write flipped on the `rtl/` side only) and requires the checker to report the difference.
+
+## 11. Status on v1 (3 December 2026, seed 1)
 
 `make -C sim -j4 full` on `hdl/`: **927 tests in 120 result files, 0 failed, 15 skipped** (the
 simulator-stopping test of section 7, once per configuration). Wall time 20 min 26 s with 4
@@ -257,9 +291,9 @@ What the bug tests show on v1 (every row holds in all 15 configurations):
 A.11 (dead logic) is not a behaviour and has no test; P3 removes the dead code only where the
 regression shows it is unreachable.
 
-## 11. To be completed
+## 12. To be completed
 
-* v2 protocol (`V2Protocol`, STATUS register) and the v2 RTL in the Makefile (`RTL=v2`): P3, P4.
+* v2 protocol (`V2Protocol`, STATUS register): P4.
 * xsim: the same top-level regression on the Zybo configuration, and the post-synthesis netlist
   on a subset (design spec 10.3).
 * Top-level random valid/ready and backpressure on stores, exceptions with codes and recovery,
