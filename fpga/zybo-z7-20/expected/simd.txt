@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# SIMD differs from V9: the stream path is SIMD x 32 bits wide.
+param HDC_HW_Accelerator_v_0.SIMD = ${SIMD}
+param AXI_STREAM_PL_TO_PS.C_AXIS_TDATA_WIDTH = ${STREAM_BITS}
+param AXI_STREAM_PL_TO_PS.TDATA_NUM_BYTES = ${STREAM_BYTES}
+param AXI_STREAM_PS_TO_PL.C_AXIS_TDATA_WIDTH = ${STREAM_BITS}
+param AXI_STREAM_PS_TO_PL.TDATA_NUM_BYTES = ${STREAM_BYTES}
+param axi_dma_0.C_M_AXIS_MM2S_TDATA_WIDTH = ${STREAM_BITS}
+param axi_dma_0.C_M_AXI_MM2S_DATA_WIDTH = ${STREAM_BITS}
+param axi_dma_0.C_M_AXI_S2MM_DATA_WIDTH = ${STREAM_BITS}
+param axi_dma_0.C_S_AXIS_S2MM_TDATA_WIDTH = ${STREAM_BITS}
+param axi_dma_0.c_m_axi_mm2s_data_width = ${STREAM_BITS}
+param axi_dma_0.c_m_axi_s2mm_data_width = ${STREAM_BITS}
+param axi_dma_0.c_m_axis_mm2s_tdata_width = ${STREAM_BITS}
+param axi_dma_0.c_s_axis_s2mm_tdata_width = ${STREAM_BITS}
+# The resources follow SIMD.
+utilization skip

@@ -9,7 +9,8 @@ every ``PCW_*`` parameter of the ``processing_system7`` cell identical to the
 reference export, and generates ``ps7_v9.tcl`` from that export.
 
 Usage:
-  check_ps7.py compare REF DUT [--ignore PCW_NAME ...]
+  check_ps7.py compare REF DUT [--ignore PCW_NAME ...] [--expected FILE ...]
+                    [--config FILE]
       REF, DUT: a Vivado .xsa (the hardware handoff inside is read) or a .hwh.
       With two .xsa, the generated ps7_init files are compared byte for byte too.
       Exit status: 0 identical, 1 differences found, 2 unreadable input.
@@ -26,6 +27,10 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from expected_diffs import (InputError, is_expected, read_config,  # noqa: E402
+                            read_expected, unmet_values)
+
 # Parameters that Vivado 2022.1 refuses to set by hand (BD 41-737): they are
 # propagated from the clock and interrupt nets connected to the PS7.  They are
 # still compared, but never written into ps7_v9.tcl.
@@ -37,10 +42,6 @@ READ_ONLY = frozenset([
     "PCW_S_AXI_HP2_FREQMHZ", "PCW_S_AXI_HP3_FREQMHZ",
     "PCW_NUM_F2P_INTR_INPUTS",
 ])
-
-
-class InputError(Exception):
-    """An input file cannot be read or does not contain a PS7."""
 
 
 def read_hwh_bytes(path):
@@ -92,7 +93,7 @@ def ps7_params(path):
     return params
 
 
-def compare(ref, dut, ignore=()):
+def compare(ref, dut, ignore=(), required=()):
     """Return (differences, ignored) between two {name: value} maps.
 
     Each difference is (name, ref_value, dut_value); a missing parameter is
@@ -103,7 +104,8 @@ def compare(ref, dut, ignore=()):
         a, b = ref.get(name), dut.get(name)
         if a == b:
             continue
-        (ignored if name in ignore else diffs).append((name, a, b))
+        expected = is_expected(name, dut, ignore, required)
+        (ignored if expected else diffs).append((name, a, b))
     return diffs, ignored
 
 
@@ -112,21 +114,25 @@ PS7_INIT_FILES = ("ps7_init.c", "ps7_init.h", "ps7_init.tcl",
 
 
 def ps7_init_diffs(ref, dut):
-    """Compare the PS initialisation files of two .xsa (None if not both .xsa).
+    """Compare the PS initialisation files of two .xsa.
 
+    Return None if the inputs are not both .xsa, else (differing, absent):
+    files that differ or exist on one side only, and files absent from both.
     These files (register writes for clocks, DDR, MIO) are generated from the
     PS7 configuration; the FSBL is built from them.
     """
     if not (zipfile.is_zipfile(ref) and zipfile.is_zipfile(dut)):
         return None
-    diffs = []
+    diffs, absent = [], []
     with zipfile.ZipFile(ref) as za, zipfile.ZipFile(dut) as zb:
         for name in PS7_INIT_FILES:
             a = za.read(name) if name in za.namelist() else None
             b = zb.read(name) if name in zb.namelist() else None
-            if a != b:
+            if a is None and b is None:
+                absent.append(name)
+            elif a != b:
                 diffs.append(name)
-    return diffs
+    return diffs, absent
 
 
 def tcl_brace(value):
@@ -177,25 +183,36 @@ def show(value):
 
 
 def cmd_compare(args):
+    exp = read_expected(args.expected, read_config(args.config) if args.config else None)
     ref = ps7_params(args.ref)
     dut = ps7_params(args.dut)
-    diffs, ignored = compare(ref, dut, set(args.ignore))
+    required = exp["require"]["pcw"]
+    diffs, ignored = compare(ref, dut, list(args.ignore) + exp["pcw"], required)
+    unmet = unmet_values(dut, required)
     print("check_ps7: %s (reference) vs %s" % (args.ref, args.dut))
+    for f in exp["files"]:
+        print("check_ps7: expected differences from %s" % f)
     print("check_ps7: %d PCW_* parameters compared, %d differences, %d ignored"
           % (len(set(ref) | set(dut)), len(diffs), len(ignored)))
     for name, a, b in diffs:
         print("  DIFF    %s: reference=%s design=%s" % (name, show(a), show(b)))
     for name, a, b in ignored:
         print("  ignored %s: reference=%s design=%s" % (name, show(a), show(b)))
+    for name, wanted, found in unmet:
+        print("  REQUIRED %s = %s: design=%s" % (name, wanted, show(found)))
     init = ps7_init_diffs(args.ref, args.dut)
     if init is None:
         print("check_ps7: ps7_init: not compared (needs two .xsa)")
-    elif init:
-        for name in init:
-            print("  DIFF    %s differs" % name)
-    else:
-        print("check_ps7: ps7_init: %d files identical" % len(PS7_INIT_FILES))
-    return 1 if diffs or init else 0
+        return 1 if diffs or unmet else 0
+    differing, absent = init
+    for name in differing:
+        print("  DIFF    %s differs (or exists in one export only)" % name)
+    same = len(PS7_INIT_FILES) - len(differing) - len(absent)
+    if absent:
+        print("check_ps7: ps7_init: %s absent in both exports (not compared)" % ", ".join(absent))
+    if same:
+        print("check_ps7: ps7_init: %d files identical" % same)
+    return 1 if diffs or unmet or differing else 0
 
 
 def cmd_extract(args):
@@ -218,7 +235,11 @@ def main(argv=None):
     c.add_argument("ref")
     c.add_argument("dut")
     c.add_argument("--ignore", action="append", default=[], metavar="PCW_NAME",
-                   help="expected difference, reported but not counted")
+                   help="expected difference (glob), reported but not counted")
+    c.add_argument("--expected", action="append", default=[], metavar="FILE",
+                   help="expected-differences file; its 'pcw' entries are expected")
+    c.add_argument("--config", metavar="FILE",
+                   help="OUT/config.txt: values of ${KEY} in the expected files")
     e = sub.add_parser("extract", help="write ps7_v9.tcl from REF")
     e.add_argument("ref")
     e.add_argument("--defaults", required=True)

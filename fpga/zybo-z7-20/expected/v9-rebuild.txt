@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# Differences of every scripted rebuild against the V9 export, whatever the
+# configuration (docs/hardware-build.md, "Checking a build against V9").
+#
+# axi_mem_intercon M02/M03 <-> PS7 S_AXI_HP2/HP3 ID ports: the rebuilt
+# interconnect boundary has these ID ports, V9 leaves the PS7 inputs and
+# outputs unconnected.  Listed one by one: nothing else on HP2/HP3 may differ.
+port processing_system7_0.S_AXI_HP2_ARID
+port processing_system7_0.S_AXI_HP2_AWID
+port processing_system7_0.S_AXI_HP2_BID
+port processing_system7_0.S_AXI_HP2_RID
+port processing_system7_0.S_AXI_HP3_ARID
+port processing_system7_0.S_AXI_HP3_AWID
+port processing_system7_0.S_AXI_HP3_BID
+port processing_system7_0.S_AXI_HP3_RID

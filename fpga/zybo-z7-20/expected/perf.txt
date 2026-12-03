@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# PERF differs from V9: performance counters of the accelerator.
+param HDC_HW_Accelerator_v_0.PERFORMANCE_COUNTER = ${PERF}

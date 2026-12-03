@@ -115,6 +115,56 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("ps7_init.tcl differs", out)
 
+    def strip_ps7_init(self, src, dst):
+        with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
+            for item in zin.infolist():
+                if not item.filename.startswith("ps7_init"):
+                    zout.writestr(item, zin.read(item.filename))
+
+    def test_ps7_init_absent_in_both_is_reported_as_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = os.path.join(tmp, "bare.xsa")
+            self.strip_ps7_init(V9_XSA, bare)
+            code, out = run_tool("compare", bare, bare)
+            self.assertEqual(code, 0, out)
+            self.assertIn("absent", out)
+            self.assertNotIn("identical", out)
+            code, out = run_tool("compare", V9_XSA, bare)
+            self.assertEqual(code, 1, out)
+            self.assertIn("ps7_init.c differs", out)
+
+    def test_expected_file_pcw_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = os.path.join(tmp, "doctored.xsa")
+            doctor_xsa(V9_XSA, bad, [
+                ('NAME="PCW_NUM_F2P_INTR_INPUTS" VALUE="2"',
+                 'NAME="PCW_NUM_F2P_INTR_INPUTS" VALUE="3"')])
+            exp = os.path.join(tmp, "irq.txt")
+            with open(exp, "w") as f:
+                f.write("# accelerator interrupt\npcw PCW_NUM_F2P_INTR_INPUTS\nparam x.y\n")
+            code, out = run_tool("compare", V9_XSA, bad, "--expected", exp)
+            self.assertEqual(code, 0, out)
+            self.assertIn("1 ignored", out)
+            with open(exp, "w") as f:
+                f.write("pcw PCW_UART1_BAUD_RATE\n")
+            code, out = run_tool("compare", V9_XSA, bad, "--expected", exp)
+            self.assertEqual(code, 1, out)
+
+    def test_expected_pcw_value_is_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exp = os.path.join(tmp, "irq.txt")
+            with open(exp, "w") as f:
+                f.write("pcw PCW_NUM_F2P_INTR_INPUTS = 3\n")
+            code, out = run_tool("compare", V9_XSA, V9_XSA, "--expected", exp)
+            self.assertEqual(code, 1, out)       # still 2: the interrupt is missing
+            self.assertIn("REQUIRED", out)
+            bad = os.path.join(tmp, "doctored.xsa")
+            doctor_xsa(V9_XSA, bad, [
+                ('NAME="PCW_NUM_F2P_INTR_INPUTS" VALUE="2"',
+                 'NAME="PCW_NUM_F2P_INTR_INPUTS" VALUE="3"')])
+            code, out = run_tool("compare", V9_XSA, bad, "--expected", exp)
+            self.assertEqual(code, 0, out)
+
     def test_unreadable_input_is_a_usage_error(self):
         code, out = run_tool("compare", V9_XSA, "/nonexistent.xsa")
         self.assertEqual(code, 2, out)

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# ACCEL_IRQ differs from V9: the accelerator interrupt on IRQ_F2P[2].
+# PCW_NUM_F2P_INTR_INPUTS only sizes the port; it does not enter ps7_init.
+pcw PCW_NUM_F2P_INTR_INPUTS = 3
+param processing_system7_0.C_NUM_F2P_INTR_INPUTS = 3
+param xlconcat_0.NUM_PORTS = 3
+param xlconcat_0.dout_width = 3
+edge HDC_HW_Accelerator_v_0.${ACCEL_IRQ} xlconcat_0.In2
