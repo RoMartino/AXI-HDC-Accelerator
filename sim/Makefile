@@ -107,7 +107,7 @@ define cocotb_run
 	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
 endef
 
-.PHONY: help smoke char bugs golden unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate lint \
+.PHONY: help smoke char bugs golden unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate lint lockstep-full \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
 help:
@@ -131,6 +131,7 @@ golden:
 #   lockstep           fuzzer, characterisation and bug reproductions on the harness
 #   lockstep-selftest  the checker must detect a fault injected into rtl/ only
 #   gate               the check of every P3 integration step (see GATE_MATRIX)
+#   lockstep-full      the lockstep suites on every configuration of the matrix
 FUZZ_ACTIONS ?= 400
 fuzz:
 ifneq ($(RTL),lockstep)
@@ -216,6 +217,10 @@ smoke@%:
 
 # The functional units do not depend on ADDR_WIDTH: AW 16 only.
 UNIT_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16,s$(s)_cb$(c)_aw16))
+
+# The lockstep suites on every configuration of the matrix.
+lockstep-full: lockstep-selftest $(addprefix lockstep@,$(MATRIX))
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
 
 # Every suite on every configuration. The cycle file is rebuilt at the end because parallel
 # char runs may each have merged a partial view.

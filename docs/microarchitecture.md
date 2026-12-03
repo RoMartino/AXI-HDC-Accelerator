@@ -1,11 +1,14 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright (c) 2025-2026 Rocco Martino -->
-# Microarchitecture (draft for work package P3)
+# Microarchitecture
 
-**Status: draft, written before any v2 RTL (P3.1).** It describes the v1 RTL in `hdl/` as it
-behaves today, measured in simulation, and the plan to restructure it into `rtl/` without changing
-its behaviour (P3). The correction work (P4) will turn this page into the reference for the v2
-timing: cycles per instruction, order of scratchpad accesses and which units switch in each phase.
+**Status: P3 done (3 December 2026).** `rtl/` is the restructured RTL: one entity per file
+(section 2.2), with exactly the behaviour of the v1 RTL in `hdl/`, cycle by cycle, defects
+included (section 6). This page describes v1 as measured in simulation (section 3), where every
+piece of v1 went (section 4), the interface of the functional units (section 5), how the
+restructuring was done and checked (sections 6 and 7), and the timing work ahead (section 8).
+P4 corrects the defects; from then on the page becomes the reference for the v2 timing: cycles
+per instruction, order of scratchpad accesses and which units switch in each phase.
 
 Contents:
 
@@ -15,10 +18,10 @@ Contents:
 4. [Old to new map](#4-old-to-new-map)
 5. [Uniform interface of the functional units](#5-uniform-interface-of-the-functional-units)
 6. [What "same behaviour" means in P3](#6-what-same-behaviour-means-in-p3)
-7. [Incremental integration plan](#7-incremental-integration-plan)
+7. [Incremental integration, as done](#7-incremental-integration-as-done)
 8. [Timing: paths that will limit 100 MHz and where the pipeline stages go](#8-timing-paths-that-will-limit-100-mhz-and-where-the-pipeline-stages-go)
 9. [Risks](#9-risks)
-10. [Open points](#10-open-points)
+10. [Open points for P4](#10-open-points-for-p4)
 
 ## 1. Terms
 
@@ -79,10 +82,10 @@ Data path of one compute row in v1 (two read ports, one write port):
  RD_lat ──► exception_ctrl (we mask from HVSIZE_WRITE) ──► BRAM (bank of RD) ◄── mapping ◄──────┘
 ```
 
-### 2.2 v2 target structure (spec §6), as P3 will build it
+### 2.2 v2 structure (spec §6), as built in P3
 
-Every box is one entity in one file. P3 keeps the v1 port names on `hdc_accel_top` and the two
-clock ports (see §6 and §10). Widths: `ROW = 32·SIMD`, `AW = ADDR_WIDTH`.
+Every box is one entity in one file under `rtl/`. P3 keeps the v1 port names on `hdc_accel_top`
+and the two clock ports (see §6 and §10). Widths: `ROW = 32·SIMD`, `AW = ADDR_WIDTH`.
 
 ```
  hdc_accel_top  (v1 wrapper ports in P3)
@@ -354,7 +357,8 @@ not listed.
 | 885-931 | mapping instance | FUs + `hdc_sequencer` | |
 | 936-1000 | binding, bundling, clipping instances | `hdc_fu_bind/bundle/clip` | |
 | 1002-1056 | "Marco P" registers: `hdcu_in_sim_operands_reg`, `sim_*_reg` | `hdc_fu_sim` (input stage) | |
-| 1002-1056 | same process: `as_*_reg*`, `AMSIZE_READ_lat_reg*`, `class_index_reg*`, `hamming_distance_wire_reg` | `hdc_fu_search` (alignment stage) | |
+| 1002-1056 | same process: `as_*_reg*`, `AMSIZE_READ_lat_reg*`, `class_index_reg*` | `hdc_fu_search` (alignment stage) | |
+| 1002-1056 | `hamming_distance_wire_reg`: the same register as the SIM result register | `hdc_fu_search` reads `hdc_fu_sim.result_o` | |
 | 1060-1104 | similarity, search instances | `hdc_fu_sim`, `hdc_fu_search` | |
 | 1126-1302 | performance counters (generate) | `hdc_core` (generate block) | counters per op type (4.2.9) |
 
@@ -531,21 +535,30 @@ that v1 never resets would change behaviour once it wraps (risk 5 in §9), so it
 
 ### 5.3 Compatibility ports in P3 only
 
-To be cycle-exact with v1, some FUs need signals that v2 will not have. They get explicit names
-with the `v1_` prefix so that P4 can delete them one by one:
+To be cycle-exact with v1, some FUs need signals that v2 will not have. They have names that
+start with `v1_`, so that P4 can delete them one by one:
 
 | Port | FUs | v1 signal | Removed in |
 |---|---|---|---|
-| `v1_rd_done_i` | sim, search | `HVSIZE_READ_lat = 0` (gates stage_2/3) | P4: replaced by `last_i` carried with the row |
-| `v1_class_end_i` | sim, search | `AMSIZE_READ_lat = 0` | P4: `last_i` |
-| `v1_hvsize_i` | sim | live HVSIZE for the partial-row mask | P4.2.4 (whole rows only) |
-| `v1_is_search_i` | sim | latched opcode is SEARCH | P4: separate `sel_i` per chained FU |
-| `v1_stall_i`, `v1_replay_i` | all | `halt_hdc_lat`, `recover_state_wires` | P4.2.10 |
-| `v1_phase_o` | bundle | `bundle_processed_bytes` (the sequencer steps RS2 when it equals CB−3) | P4.2.4 (`start_i` clears it, the sequencer counts rows) |
+| `v1_stall_i`, `v1_replay_i` | all | `halt_hdc_lat`, `recover_state_wires` | P4.2.10 (the halt path becomes unreachable after P4.2.1) |
+| `v1_rd_done_i` | sim, search | `HVSIZE_READ_lat = 0`, which gates their final strobe | P4: replaced by `last_i` carried with the row |
+| `v1_class_end_i` | sim, search | `AMSIZE_READ_lat = 0` (end of a SEARCH class) | P4: `last_i` |
+| `v1_search_i` | sim | latched opcode is SEARCH (clears the lane sums at each class end) | P4 |
+| `v1_hvsize_i` | sim | live HVSIZE, for the partial-row mask of SEARCH | P4.2.4 (whole rows only) |
+| `v1_phase_o` | bundle | `bundle_processed_bytes`: the sequencer steps RS2 when it equals CB−3 | P4.2.4 (`start_i` clears it, the sequencer counts rows) |
+| `v1_class_step_o` | search | `as_stage_3_en_reg`: the sequencer uses it to count classes | P4.2.2 |
 
 `start_i` exists from P3 on but FUs ignore it where v1 keeps state; P4.2.2 (search) and P4.2.4
 (bundle phase) connect it. `scalar_i` is permanent, but in P3 the core wires the CLIP threshold
 to the live RS2 register, as v1 does; P4.2.1 wires it to the operand captured at issue.
+`done_o` is driven only by SIM and SEARCH (one result per instruction); BIND, BUNDLE and CLIP
+drive it once the last-row tag exists (P4).
+
+Two internal registers of v1 hold a 32-bit byte count that is only ever compared with zero
+(the delayed copies of `AMSIZE_READ_lat` in the SIM/SEARCH path). P3 delays the result of the
+comparison instead (1 bit). This is exact in hardware; the only difference is that GHDL no
+longer stops when that count wraps below zero (it still stops in v1, see
+docs/verification.md section 10).
 
 ### 5.4 Rules every FU follows
 
@@ -563,88 +576,65 @@ The plan (3.3) asks that the P2 characterisation passes identically on `rtl/` an
 bug tests (`test_bug_*`, strict expected failures) still fail. Many of those tests check an
 **exact signature** of the bug (for example A.2: the second search must return exactly the old
 best index; N1, N3: errors caused by stale delayed byte counters). Only a port that keeps every
-v1 register and its next-state function keeps all those signatures.
+v1 register and its next-state function keeps all those signatures, so P3 is a **faithful,
+cycle-exact port** (decided with the orchestrator, 3 December 2026).
 
-Proposal: **P3 is a faithful, cycle-exact port.** Each v1 register maps to exactly one register
-in a new entity, with the same next-state function. Only the file and entity boundaries change,
-plus a few removals that are exact by construction (§4): two always-true conditions, one
-unreachable branch, and signals that drive nothing. Proof, at every step:
+Each v1 register maps to one register of a new entity, with the same next-state function. The
+only changes are exact by construction:
 
-1. **Lockstep simulation.** One harness instantiates the v1 top (`hdl/`, compiled into a
-   separate library `hdc_v1`) and the `rtl/` top side by side, with the same inputs. The harness
-   outputs are those of v1, so every P2 test runs on it unchanged; a checker compares all
-   outputs of the two tops at every rising edge (AXI4-Lite R and B channels, `m_axis`,
-   `s_axis_tready`, busy, done, `load_store_busy_o`) and raises a sticky mismatch flag with the
-   cycle and the signal. At the end of each test both scratchpads are dumped with MEMSTR (again
-   compared as outputs). Internal probes (RAM write enables, `state_HDC`) are compared through
-   VHDL-2008 external names where the types allow it (checked: GHDL 4.1 supports them when they
-   are declared inside a process, after the instance).
-2. **A register fuzzer** on the lockstep harness: random register writes at random times,
-   including during execution (INSTR = 0, MEMLD or MEMSTR opcodes, RD outside the banks), random
-   stream gaps and backpressure, random GPIO resets. No reference model is needed: v1 is the
-   reference. It reports how often `halt_hdc` fired, so that the halt/recover port is exercised.
-3. The P2 suites on `RTL=v2`: characterisation (identical results), bugs (all still
-   "reproduced"), golden vectors, and the FU unit tests rewritten against the new interface.
+* removed: two always-true conditions, one branch that cannot be reached (the INIT branch "with
+  grant" of `exec_ctrl`: the grant is zero in INIT), the local "halt" of `SPM_Interface` (its
+  condition cannot hold), the always-zero lane offsets of the commented-out rotation network,
+  signals that drive nothing, and duplicate registers with the same input (busy, the SIM and
+  SEARCH read strobe);
+* one address per scratchpad bank instead of one per lane (v1 drove the same address on every
+  lane of a bank);
+* the delayed copies of a 32-bit byte count that is only compared with zero carry the
+  comparison (1 bit) instead (section 5.3);
+* the v1 combinational process that read back its own outputs (`exception_ctrl`) is computed
+  in the order it settles to.
 
-The alternative, a result-equivalent rewrite with cleaner control from the start, would make
-some bug tests pass in P3 (A.1, N1, N3 at least). That would mix restructuring and fixes, which
-the spec lists as an anti-goal.
+Evidence (3 December 2026, seed 1; numbers in the P3 report):
 
-## 7. Incremental integration plan
+1. **Lockstep simulation** (`sim/lockstep/hdc_lockstep.vhd`, `RTL=lockstep`): `hdl/`, compiled
+   into library `hdc_v1`, and `rtl/` run side by side; at every rising edge of either clock a
+   checker compares every output of the two tops and the write port of every lane RAM (through
+   VHDL-2008 external names). Since both scratchpads start at zero, equal write ports mean equal
+   scratchpad contents at all times. The harness outputs are those of v1, so every P2 test runs
+   on it unchanged. A self-test injects a fault into `rtl/` only and requires the checker to see
+   it.
+2. **Register fuzzer** on the harness (`sim/lockstep/test_lockstep_fuzz.py`): random register
+   writes at random times, also during execution, multi-bit opcodes, back-to-back instructions,
+   transfers with wrong packet lengths, stream bubbles and backpressure, GPIO and AXI resets,
+   register reads. v1 is the reference, so no model is needed. It reaches the v1 halt/recover
+   logic (about 40 cycles of halt per run). Limits: see docs/verification.md section 10.
+3. **The P2 suites on `rtl/`** (`RTL=v2`) in all 15 configurations: smoke, characterisation,
+   golden vectors, bug reproductions (same strict expected failures), and the unit tests of the
+   new functional units against `hdcref` (`sim/unit/v2/`).
+4. **GHDL `-Wall`** without warnings (`make -C sim lint`) and **out-of-context synthesis** within
+   5 % of `hdl/` (P3 report).
 
-The idea is "strangler fig": start from a copy of v1 that already passes everything, then move
-code out of the copy into the new entities one block at a time, checking after each move.
+## 7. Incremental integration, as done
 
-**Step 0, scaffolding (no logic change).**
+The approach was "strangler fig": start from a copy of v1 that already passed everything, then
+move the code out of the copy into the new entities a block at a time, with a gate after every
+step: lockstep self-test, then fuzzer, characterisation and bug reproductions on the harness, at
+SIMD 4/CB 4 and SIMD 16/CB 16 (`make -C sim -j3 gate`, about 8 minutes).
 
-* `rtl/hdc_pkg.vhd`: content of `HDC_PKG` plus the new helper functions, SPDX header, English
-  comments.
-* `rtl/legacy/`: verbatim copies of the other `hdl/` files. They compile against `rtl/hdc_pkg`
-  unchanged (`work.HDC_PKG` and `work.hdc_pkg` are the same name). This directory is temporary
-  and is empty at the end of P3; its files keep the v1 headers until they are deleted.
-* `rtl/hdc_accel_top.vhd`: the v1 wrapper ports, instantiating the legacy hierarchy.
-* `sim/Makefile`: an `RTL=v2` block with the `rtl/` source list (P2 already reserves it), and a
-  `lockstep` target with `VHDL_SOURCES_hdc_v1` for `hdl/` (cocotb 1.9 supports one source list
-  per library).
-* `sim/lockstep/hdc_lockstep.vhd` and the fuzzer test. Sanity check of the checker: run it once
-  with different generics on the two sides and see it fail.
-* Gate: everything green; the lockstep is trivially equal.
+| Step | Commit subject (branch `wip/p3-rtl`) | What moved |
+|---|---|---|
+| 0 | rtl: start the P3 restructuring with a lockstep harness | `rtl/hdc_pkg.vhd` (superset of `HDC_PKG`), verbatim copies of v1 in `rtl/legacy/`, `hdc_accel_top` with the v1 wrapper ports, `RTL=v2`/`RTL=lockstep`, harness, fuzzer |
+| 1 | rtl: scratchpad and stream engines as separate entities | `mem/hdc_spm_bank`, `mem/hdc_spm`, `mem/hdc_stream_if` replace `SPM_Interface` and `Scratchpad_memory` |
+| 2 | rtl: register file as its own entity | `axi/hdc_axil_regs` replaces `HDCU_axi_regs` |
+| 3 | rtl: functional units with a uniform interface | the five `fu/` entities replace the v1 units, their operand mapping, their stage logic and the retiming registers; the legacy controllers still drive them |
+| 4 | rtl: issue stage, sequencer and core replace the v1 controllers | `core/hdc_issue`, `core/hdc_sequencer`, `core/hdc_core`; `rtl/legacy/` deleted |
 
-**Step 1, memory and stream.** `mem/hdc_spm_bank`, `mem/hdc_spm`, `mem/hdc_stream_if` replace
-`SPM_Interface` and `Scratchpad_memory`. Engines and port mux are split in one step because v1
-mixes them in the same two processes. Unit tests: bank latency and lane write enables; port
-priority; stream engines against the v1 behaviours of §3.10.
-
-**Step 2, register file.** `axi/hdc_axil_regs` replaces `HDCU_axi_regs` (ARREADY bug and pulse
-semantics kept).
-
-**Step 3, functional units, one per commit:** bind (smallest, validates the interface), bundle,
-clip, sim, search. Each FU takes its unit, its slice of `mappings` and its stage logic (§4.8);
-the matching lines are deleted from the legacy controllers in the same commit. Unit test of
-each FU against `hdcref` (layout v1) through the uniform interface, plus a cycle comparison
-with the P2 v1 FU wrappers.
-
-**Step 4, `core/hdc_issue`.** Bank decode, checks, FSM, FU enables, done FSM, transfer command.
-
-**Step 5, `core/hdc_sequencer`.** What is left of `exec_ctrl`, `exception_ctrl`,
-`pipeline_ctrl` and `mappings`. The legacy controllers are gone after this step.
-
-**Step 6, `core/hdc_core`.** Assembles issue, sequencer, FUs, spm, stream and the performance
-counters; `S00` and `HDC_HW_Accelerator` disappear; `rtl/legacy/` is deleted.
-
-**Step 7, clean-up and P3.4.** Prune `hdc_pkg`, GHDL `-Wall` clean, final pass on this page,
-out-of-context synthesis of `hdc_accel_top` and of `hdl/` with the same script (SIMD 16, CB 16,
-AW 16, xc7z020, 11.0 ns) to check resources and WNS within 5 %.
-
-Gates (every step, about 10 minutes): lockstep with the fuzzer on SIMD {4, 16} × CB {4, 16},
-AW 16; characterisation and bugs on SIMD 16, CB 16 and on SIMD 4, CB 4; unit tests of the
-entities touched. At the end of steps 3 and 6: the full P2 matrix (`make -C sim -j4 full
-RTL=v2`), golden vectors, lockstep on the whole matrix.
-
-The order differs from the one written in plan item 3.2 (spm, FUs, sequencer, issue, stream,
-core, regs, top) in three places: the top shell comes first (so every later step is tested at
-top level), the stream engine moves together with the scratchpad (they share processes in v1),
-and the register file moves early (it is independent and small).
+Two deviations from the plan of the draft, both to avoid throwaway code: the five FUs moved in
+one step (each one also has its own unit test), and issue, sequencer and core moved together,
+because the one combinational process of `exception_ctrl` feeds all three and any in-between
+state would have needed temporary glue. The lockstep checker pointed to the first differing
+cycle and signal, which made a larger step safe; in the event, step 4 matched v1 on its first
+run.
 
 ## 8. Timing: paths that will limit 100 MHz and where the pipeline stages go
 
@@ -729,32 +719,30 @@ already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isola
 
 ## 9. Risks
 
-| # | Risk | Effect | Mitigation |
-|---|---|---|---|
-| 1 | v1 control hidden in delayed counters (`HVSIZE_READ_lat` gating, `AMSIZE` delays, the CB−3 step of RS2, PERM wrap on live RS2) | a port that "simplifies" one of them changes cycles or results in rare cases | cycle-exact port, lockstep at every step, list in §3.12 used as a checklist |
-| 2 | live register reads in about ten places | the A.1 and A.7 bug signatures change if one is "fixed" early | keep them as explicit wires from the register file in P3; P4.2.1 rewires them to the captured operands |
-| 3 | `hdc_pkg` and `HDC_PKG` are the same VHDL name | v1 and v2 cannot share one library in the lockstep harness | v1 in library `hdc_v1`; during P3 `hdc_pkg` is a superset of `HDC_PKG` |
-| 4 | GHDL VPI cannot index array ports | cocotb cannot drive or watch array ports | flat ports on every entity (already a global rule); the harness compares internal arrays with external names |
-| 5 | v1 uses 32-bit `integer` signals (class index, step counters, DMA counters) | narrowing them changes behaviour when a never-reset counter wraps | keep 32 bits in P3; narrow in P4 after the resets are fixed |
-| 6 | reset style and two clocks | a synchronous reset or one clock changes the first cycles after reset and the A.9 signature | keep asynchronous `rst_ni` and the two clock ports in P3; change in P4.2.9 |
-| 7 | `exception_ctrl` reads its own outputs (`wb_ready`, `hdc_sci_we`, `hdc_sc_write_addr`) in one combinational process | when split across entities the evaluation order must be made explicit, or a loop or a one-cycle shift appears | compute those signals once, in order, in the sequencer; lockstep; Vivado loop check in P3.4 |
-| 8 | halt/recover reachable only through mid-instruction register writes | the port of that logic is untested by the P2 suites | the fuzzer exercises it and reports how often it fired |
-| 9 | P3.4 compares out-of-context synthesis, while the real margin at 90.9 MHz is 0.066 ns after implementation | a correct P3 could still miss timing in the block design by placement noise | report both the OOC numbers and one implementation run through the P5 flow (`RTL=rtl`) |
-| 10 | P2's bench is not yet in `v2` (it sits uncommitted in the P2 worktree) | P3.2 has no gates | P3.2 starts after P2 is merged, or P3 merges `wip/p2-cocotb` once it is committed |
-| 11 | simulation time: lockstep doubles the simulated hardware | slower gates | reduced matrix per step, full matrix only at the two milestones |
-| 12 | SIM and SEARCH share the similarity unit in v1 | splitting them into two FUs could duplicate the popcount and add area | `hdc_fu_search` consumes `hdc_fu_sim.result_o`; P3.4 checks resources |
+| # | Risk | Effect | Mitigation | Outcome in P3 |
+|---|---|---|---|---|
+| 1 | v1 control hidden in delayed counters (`HVSIZE_READ_lat` gating, `AMSIZE` delays, the CB−3 step of RS2, PERM wrap on live RS2) | a port that "simplifies" one of them changes cycles or results in rare cases | cycle-exact port, lockstep at every step, list in §3.12 used as a checklist | held: the lockstep never found a difference after a step was committed |
+| 2 | live register reads in about ten places | the A.1 and A.7 bug signatures change if one is "fixed" early | keep them as explicit wires from the register file in P3; P4.2.1 rewires them to the captured operands | held: the live reads are wired from the register file; the A.1 and A.7 tests still reproduce |
+| 3 | `hdc_pkg` and `HDC_PKG` are the same VHDL name | v1 and v2 cannot share one library in the lockstep harness | v1 in library `hdc_v1`; during P3 `hdc_pkg` is a superset of `HDC_PKG` | held: v1 in library `hdc_v1`; `rtl/hdc_pkg.vhd` was a superset until the legacy copies left |
+| 4 | GHDL VPI cannot index array ports | cocotb cannot drive or watch array ports | flat ports on every entity (already a global rule); the harness compares internal arrays with external names | held: flat ports everywhere; external names work in GHDL 4.1 when declared in a process |
+| 5 | v1 uses 32-bit `integer` signals (class index, step counters, DMA counters) | narrowing them changes behaviour when a never-reset counter wraps | keep 32 bits in P3; narrow in P4 after the resets are fixed | held: 32-bit integers kept |
+| 6 | reset style and two clocks | a synchronous reset or one clock changes the first cycles after reset and the A.9 signature | keep asynchronous `rst_ni` and the two clock ports in P3; change in P4.2.9 | held: asynchronous reset and two clocks kept; A.9 still reproduces |
+| 7 | `exception_ctrl` reads its own outputs (`wb_ready`, `hdc_sci_we`, `hdc_sc_write_addr`) in one combinational process | when split across entities the evaluation order must be made explicit, or a loop or a one-cycle shift appears | compute those signals once, in order, in the sequencer; lockstep; Vivado loop check in P3.4 | held: computed in settling order in `hdc_sequencer` |
+| 8 | halt/recover reachable only through mid-instruction register writes | the port of that logic is untested by the P2 suites | the fuzzer exercises it and reports how often it fired | held: the fuzzer reaches halt about 40 cycles per run |
+| 9 | P3.4 compares out-of-context synthesis, while the real margin at 90.9 MHz is 0.066 ns after implementation | a correct P3 could still miss timing in the block design by placement noise | report both the OOC numbers and one implementation run through the P5 flow (`RTL=rtl`) | open: OOC numbers in the P3 report; the implementation run is P5.5 |
+| 10 | P2's bench is not yet in `v2` (it sits uncommitted in the P2 worktree) | P3.2 has no gates | P3.2 starts after P2 is merged, or P3 merges `wip/p2-cocotb` once it is committed | closed: P2 merged into `wip/p3-rtl` (245ecd4) |
+| 11 | simulation time: lockstep doubles the simulated hardware | slower gates | reduced matrix per step, full matrix only at the two milestones | held: gate about 8 minutes; full matrices run once at the end |
+| 12 | SIM and SEARCH share the similarity unit in v1 | splitting them into two FUs could duplicate the popcount and add area | `hdc_fu_search` consumes `hdc_fu_sim.result_o`; P3.4 checks resources | held: no extra popcount; LUTs went down |
 
-## 10. Open points
+## 10. Open points for P4
 
-To be decided by the orchestrator before P3.2 (the P3 report gives a recommendation for each):
-
-1. P3 equivalence level: cycle-exact faithful port with lockstep (§6), or result equivalence.
-2. Lockstep harness and fuzzer as permanent verification assets in `sim/lockstep/`.
-3. Integration order of §7 instead of the order written in plan item 3.2.
-4. FU interface of §5 (three extra inputs, `v1_*` compatibility ports, SEARCH chained to SIM).
-5. `hdc_accel_top` keeps the v1 wrapper port names in P3; renaming waits for P4.2.9 (one clock),
-   together with the P5 block design.
-6. Performance counters in `hdc_core` and the done FSM in `hdc_issue` for P3; both move to the
-   register file (STATUS, IRQ) in P4.
-7. Simulation switch name: `RTL=v2` (P2's Makefile) rather than `RTL=rtl` (plan text).
-8. Temporary `rtl/legacy/` with verbatim v1 files (v1 headers and comments) during P3.
+* The `v1_*` ports and the live register reads go away as P4 fixes the defects (section 5.3).
+* `done_o` of BIND, BUNDLE and CLIP needs the last-row tag (P4 sequencer, section 8.4).
+* `hdc_accel_top` keeps the v1 wrapper ports and the two clocks until P4.2.9.
+* The exception code (`exc_code_o` of `hdc_issue`) is computed but not stored, as in v1; P4.2.3
+  stores it in `EXC_CODE`.
+* The SEARCH with classes shorter than a row stops GHDL in v1; its bug test stays skipped on
+  `rtl/` in P3, because the reference cannot be simulated there (P4.2.4 turns it into an
+  exception).
+* The out-of-context synthesis does not see the block design; one implementation run through the
+  P5 flow on `rtl/` remains to be done (P5.5).
