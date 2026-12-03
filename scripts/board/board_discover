@@ -1,0 +1,125 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+# Finds the board's IP address (neighbour table, NetworkManager leases, UART).
+set -euo pipefail
+# shellcheck source=lib/common.sh
+. "$(dirname "$(readlink -f "$0")")/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: board_discover [options]
+
+Looks for the board and prints its IPv4 address. Sources, in order:
+  1. the kernel neighbour table (ip neigh), matching BOARD_MAC
+     (00:0a:35:00:1e:53 for this image) or the Xilinx OUI 00:0a:35;
+  2. the dnsmasq leases of a NetworkManager "shared" connection
+     (/var/lib/NetworkManager/dnsmasq-<iface>.leases);
+  3. --scan: one ping to every address of a /24 subnet first (fills the
+     neighbour table), default the subnet of BOARD_NET_IF;
+  4. --uart: ask the board itself over the serial console (needs a logged-in
+     shell on the UART).
+Each candidate is checked for an ssh server (dropbear banner on port 22).
+
+options:
+  --iface IF       host interface for --scan (default BOARD_NET_IF)
+  --scan           ping-sweep the /24 of --iface before reading the table
+  --uart           also ask over the UART (board_uart.py ip)
+  --write          store BOARD_HOST=<ip> in scripts/board/board.env.local
+  -h, --help       this help
+
+Exit: 0 one board found, 1 none, 3 several candidates (prints them).
+EOF
+}
+
+board_load_config
+iface="$BOARD_NET_IF" scan=0 uart=0 write=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --iface) iface="${2:?}"; shift 2 ;;
+    --scan) scan=1; shift ;;
+    --uart) uart=1; shift ;;
+    --write) write=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "board_discover: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+mac_lc="$(printf '%s' "$BOARD_MAC" | tr 'A-F' 'a-f')"
+declare -A found=()   # ip -> source list
+
+add() { found["$1"]="${found[$1]:+${found[$1]},}$2"; }
+
+if [ "$scan" -eq 1 ]; then
+  [ -n "$iface" ] || board_die "--scan needs an interface: --iface IF or BOARD_NET_IF in board.env.local"
+  cidr="$(ip -4 -o addr show dev "$iface" 2>/dev/null | awk '{print $4}' | head -n1)"
+  if [ -z "$cidr" ]; then
+    board_warn "no IPv4 address on $iface (cable? NetworkManager connection '$BOARD_NET_CON' up?)"
+  else
+    prefix="${cidr%.*}"
+    board_info "ping sweep of $prefix.0/24 on $iface"
+    for i in $(seq 1 254); do ping -c1 -W1 -I "$iface" "$prefix.$i" >/dev/null 2>&1 & done
+    wait
+  fi
+fi
+
+while read -r ip dev lladdr state; do
+  case "$state" in FAILED|INCOMPLETE) continue ;; esac
+  l="$(printf '%s' "$lladdr" | tr 'A-F' 'a-f')"
+  if [ "$l" = "$mac_lc" ]; then
+    add "$ip" "neigh:$dev:mac"
+  elif [ "${l:0:8}" = "00:0a:35" ]; then
+    add "$ip" "neigh:$dev:xilinx-oui"
+  fi
+done < <(ip -4 neigh show 2>/dev/null |
+  awk '{ dev=""; mac=""; for (i = 2; i <= NF; i++) { if ($i == "dev") dev = $(i+1); if ($i == "lladdr") mac = $(i+1) }
+         if (mac != "") print $1, dev, mac, $NF }')
+
+# BOARD_NM_LEASES: glob of lease files (overridable for tests)
+# shellcheck disable=SC2094  # the lease file is only read; basename does not write it
+for lease in ${BOARD_NM_LEASES:-/var/lib/NetworkManager/dnsmasq-*.leases}; do
+  [ -r "$lease" ] || continue
+  while read -r _ lmac lip lhost _; do
+    l="$(printf '%s' "$lmac" | tr 'A-F' 'a-f')"
+    if [ "$l" = "$mac_lc" ] || [ "$lhost" = "$BOARD_HOSTNAME" ]; then add "$lip" "lease:$(basename "$lease")"; fi
+  done < "$lease"
+done
+
+if [ "$uart" -eq 1 ]; then
+  if uip="$(python3 "$BOARD_TOOLS_DIR/board_uart.py" ip 2>/dev/null)"; then add "$uip" "uart"; else board_warn "UART query failed (logged in on the console?)"; fi
+fi
+
+ssh_banner() {  # prints the ssh banner of $1:BOARD_SSH_PORT or nothing
+  # shellcheck disable=SC2016  # $1/$2 are the inner shell's arguments
+  timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 64 <&3 | tr -d "\r" | head -n1' _ "$1" "$BOARD_SSH_PORT" 2>/dev/null || true
+}
+
+confirmed=()
+for ip in "${!found[@]}"; do
+  banner="$(ssh_banner "$ip")"
+  printf '%-16s %-36s %s\n' "$ip" "${found[$ip]}" "${banner:-no ssh answer on port $BOARD_SSH_PORT}"
+  case "$banner" in SSH-*) confirmed+=("$ip") ;; esac
+done
+
+if [ ${#found[@]} -eq 0 ]; then
+  board_info "board not found. Try --scan (direct cable) or --uart (serial console logged in); see docs/board-lab.md"
+  exit 1
+fi
+if [ ${#confirmed[@]} -eq 1 ]; then
+  pick="${confirmed[0]}"
+elif [ ${#confirmed[@]} -eq 0 ] && [ ${#found[@]} -eq 1 ]; then
+  pick="${!found[*]}"
+  board_warn "$pick has no ssh server answering yet (still booting? dropbear down?)"
+else
+  board_info "several candidates; set BOARD_HOST explicitly"
+  exit 3
+fi
+echo "BOARD_HOST=$pick"
+if [ "$write" -eq 1 ]; then
+  local_env="$BOARD_TOOLS_DIR/board.env.local"
+  touch "$local_env"
+  grep -v '^BOARD_HOST=' "$local_env" > "$local_env.tmp" || true
+  echo "BOARD_HOST=\"$pick\"" >> "$local_env.tmp"
+  mv "$local_env.tmp" "$local_env"
+  board_info "wrote BOARD_HOST=$pick to $local_env"
+fi

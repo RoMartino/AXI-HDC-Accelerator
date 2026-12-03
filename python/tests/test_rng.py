@@ -120,3 +120,10 @@ def test_next_below_rejects_a_draw_when_needed():
 def test_next_below_range(n):
     with pytest.raises(ValueError):
         Xoshiro128ss(1).next_below(n)
+
+
+def test_from_state_error_types():
+    with pytest.raises(TypeError):
+        Xoshiro128ss.from_state((1.0, 2, 3, 4))
+    with pytest.raises(ValueError):
+        Xoshiro128ss.from_state((1, 2, 3))

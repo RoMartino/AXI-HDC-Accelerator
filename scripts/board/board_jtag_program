@@ -1,0 +1,185 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+# JTAG access through xsct/hw_server: read-only chain listing, and (with --yes)
+# PL programming for recovery when the board cannot load a bitstream itself.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+. "$(dirname "$(readlink -f "$0")")/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: board_jtag_program --list
+       board_jtag_program [--yes] [--serial SERIAL] FILE.bit
+
+--list   read-only: show every Digilent JTAG cable, its FTDI serial, the
+         devices on its chain, whether it is a Zynq-7020 (Zybo Z7-20), and
+         the matching UART device. Nothing is written to any device.
+
+FILE.bit programs the PL of the single xc7z020 found (or of the one on the
+cable whose serial starts with SERIAL). SAFE BY DEFAULT: without --yes the
+generated xsct script is printed, not run. Refuses when the file is not an
+xc7z020 bitstream (bitinfo.py), when no xc7z020 is on the chain (e.g. only a
+Basys3 is attached) or when several are and --serial is not given.
+
+Programming over JTAG does not tell Linux: stop programs using the
+accelerator first (an AXI access during configuration hangs the bus).
+
+options:
+  --serial S        JTAG cable serial prefix (default BOARD_JTAG_SERIAL)
+  --hw-server URL   default BOARD_HW_SERVER (TCP:127.0.0.1:3121); a server
+                    already listening there is reused, otherwise one is
+                    started for the duration of the command and stopped after
+  --yes             really program
+  -h, --help        this help
+EOF
+}
+
+board_load_config
+mode="" yes=0 serial="$BOARD_JTAG_SERIAL" url="$BOARD_HW_SERVER" bit=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --list) mode=list; shift ;;
+    --yes) yes=1; shift ;;
+    --serial) serial="${2:?}"; shift 2 ;;
+    --hw-server) url="${2:?}"; shift 2 ;;
+    -n|--dry-run) yes=0; shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*) echo "board_jtag_program: unknown option '$1'" >&2; usage >&2; exit 2 ;;
+    *) [ -z "$bit" ] || { usage >&2; exit 2; }; bit="$1"; mode=program; shift ;;
+  esac
+done
+[ -n "$mode" ] || { usage >&2; exit 2; }
+case "$serial" in *[!A-Za-z0-9]*) board_die "--serial must be alphanumeric" ;; esac
+
+xsct="${BOARD_XSCT:-$(board_vitis_bin xsct)}"
+hw_server="${BOARD_HW_SERVER_BIN:-$(board_vitis_bin hw_server)}"
+work="$(mktemp -d)"
+hs_started=0 hs_wrapper=""
+host_port="${url#*:}"
+hs_host="${host_port%%:*}" hs_port="${host_port##*:}"
+
+# shellcheck disable=SC2317  # invoked through the EXIT trap
+cleanup() {
+  if [ "$hs_started" -eq 1 ]; then
+    [ -z "$hs_wrapper" ] || kill "$hs_wrapper" 2>/dev/null || true
+    local p
+    for p in $(pgrep -f "hw_server -s tcp:$hs_host:$hs_port -I 45" 2>/dev/null || true); do
+      kill "$p" 2>/dev/null || true
+    done
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+port_open() { (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null; }
+
+ensure_hw_server() {
+  if port_open "$hs_host" "$hs_port"; then
+    board_info "using the hw_server already listening on $hs_host:$hs_port"
+    return
+  fi
+  [ -x "$hw_server" ] || board_die "hw_server not found at $hw_server (set XILINX_VITIS)"
+  "$hw_server" -s "tcp:$hs_host:$hs_port" -I 45 > "$work/hw_server.log" 2>&1 &
+  hs_wrapper=$!
+  hs_started=1
+  for _ in $(seq 1 40); do
+    port_open "$hs_host" "$hs_port" && return
+    sleep 0.5
+  done
+  cat "$work/hw_server.log" >&2
+  board_die "hw_server did not start on $hs_host:$hs_port"
+}
+
+run_xsct() {  # run_xsct script.tcl
+  [ -x "$xsct" ] || board_die "xsct not found at $xsct (set XILINX_VITIS)"
+  timeout 300 "$xsct" "$1"
+}
+
+if [ "$mode" = list ]; then
+  cat > "$work/list.tcl" <<EOF
+# read-only listing
+if {[catch {connect -url $url} msg]} { puts "ERROR connect: \$msg"; exit 1 }
+foreach t [jtag targets -target-properties] {
+  set s ""; if {[dict exists \$t jtag_cable_serial]} { set s [dict get \$t jtag_cable_serial] }
+  if {[dict get \$t level] == 0} {
+    puts "CABLE|[dict get \$t name]|\$s"
+  } else {
+    set id ""; if {[dict exists \$t idcode]} { set id [dict get \$t idcode] }
+    puts "DEVICE|[dict get \$t name]|\$id|\$s"
+  }
+}
+disconnect
+exit 0
+EOF
+  ensure_hw_server
+  out="$(run_xsct "$work/list.tcl" 2>&1)" || { echo "$out" >&2; board_die "xsct failed"; }
+  ncab=0 nzynq=0
+  while IFS='|' read -r kind a b _; do
+    case "$kind" in
+      CABLE)
+        ncab=$((ncab + 1))
+        ftdi="${b%A}"
+        uart="$(ls /dev/serial/by-id/*"${ftdi}"-if01-port0 2>/dev/null || true)"
+        echo "cable  $a  (jtag serial $b, UART ${uart:-not found})"
+        ;;
+      DEVICE)
+        z=""
+        case "$a" in xc7z020*) z="  <- Zynq-7020: this is a Zybo Z7-20 chain"; nzynq=$((nzynq + 1)) ;; esac
+        echo "  device $a idcode $b$z"
+        ;;
+      ERROR*) echo "$kind $a" >&2 ;;
+    esac
+  done <<< "$out"
+  if [ "$ncab" -eq 0 ]; then
+    board_info "no JTAG cable found (USB connected? board powered?)"
+    exit 1
+  fi
+  if [ "$nzynq" -eq 0 ]; then
+    board_info "no xc7z020 on any chain: the Zybo Z7-20 is not attached or not powered"
+    exit 1
+  fi
+  exit 0
+fi
+
+# ---- program
+[ -f "$bit" ] || board_die "no such file: $bit"
+case "$bit" in *.bit) ;; *) board_die "xsct 'fpga -file' wants a .bit file" ;; esac
+python3 "$BOARD_TOOLS_DIR/lib/bitinfo.py" "$bit" --expect-part "$BOARD_PART" >/dev/null ||
+  board_die "refusing $bit: not a bitstream for $BOARD_PART"
+abs_bit="$(readlink -f "$bit")"
+case "$abs_bit" in *[\{\}\[\]\$\\\"]*) board_die "path contains characters unsafe for Tcl: $abs_bit" ;; esac
+cat > "$work/program.tcl" <<EOF
+# generated by board_jtag_program
+if {[catch {connect -url $url} msg]} { puts "ERROR connect: \$msg"; exit 1 }
+set want "$serial"
+set cands {}
+foreach t [targets -target-properties] {
+  set n [dict get \$t name]
+  set s ""; if {[dict exists \$t jtag_cable_serial]} { set s [dict get \$t jtag_cable_serial] }
+  if {[string match -nocase "xc7z020*" \$n] && (\$want eq "" || [string first \$want \$s] == 0)} {
+    lappend cands [list [dict get \$t target_id] \$s]
+  }
+}
+if {[llength \$cands] != 1} {
+  puts "ABORT: expected exactly one xc7z020 target, found [llength \$cands] (use --serial)"
+  disconnect
+  exit 3
+}
+targets -set [lindex [lindex \$cands 0] 0]
+puts "programming [lindex [lindex \$cands 0] 1] with {$abs_bit}"
+fpga -file {$abs_bit}
+puts "PROGRAMMED"
+disconnect
+exit 0
+EOF
+if [ "$yes" -ne 1 ]; then
+  board_info "dry run (add --yes to program). The xsct script would be:"
+  cat "$work/program.tcl"
+  exit 0
+fi
+ensure_hw_server
+out="$(run_xsct "$work/program.tcl" 2>&1)" && rc=0 || rc=$?
+echo "$out"
+case "$out" in *PROGRAMMED*) board_info "done (DONE LED should be on)"; exit 0 ;; esac
+board_die "programming did not complete (xsct exit $rc)"

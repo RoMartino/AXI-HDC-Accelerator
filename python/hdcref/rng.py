@@ -87,6 +87,11 @@ class SplitMix64:
 class Xoshiro128ss:
     """xoshiro128** 1.1 generator seeded with SplitMix64 (see the module docstring).
 
+    Seed to state: with ``a``, ``b`` the first two outputs of ``SplitMix64(seed)``,
+    ``s[0] = a & 0xFFFFFFFF``, ``s[1] = a >> 32``, ``s[2] = b & 0xFFFFFFFF``, ``s[3] = b >> 32``.
+    Example: seed 0 gives the state ``(2065550767, 3793791033, 2713282036, 1853398634)`` and
+    the first output 3737715805.
+
     Parameters
     ----------
     seed : 64-bit seed, ``0 <= seed < 2**64``.
@@ -103,7 +108,10 @@ class Xoshiro128ss:
 
         Meant for reference tests; the state must not be all zero.
         """
-        words = [int(w) for w in state]
+        words = list(state)
+        if any(isinstance(w, bool) or not isinstance(w, (int, np.integer)) for w in words):
+            raise TypeError("state must contain integers")
+        words = [int(w) for w in words]
         if len(words) != 4 or any(not 0 <= w <= _MASK32 for w in words):
             raise ValueError("state must be four integers in [0, 2**32)")
         if not any(words):

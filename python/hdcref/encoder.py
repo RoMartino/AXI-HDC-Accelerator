@@ -35,8 +35,10 @@ from .rng import Xoshiro128ss
 
 
 def _check_count(value: int, name: str, minimum: int = 1) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
-        raise ValueError(f"{name} must be an integer >= {minimum}, got {value!r}")
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be an integer, got {type(value).__name__}")
+    if value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}, got {value}")
     return int(value)
 
 
@@ -56,7 +58,8 @@ class Quantizer:
         q = min(max(q, 0), levels - 1)                         # saturation
 
     so the ``levels`` intervals have equal width ``(hi - lo) / levels``; ``x <= lo`` gives 0 and
-    ``x >= hi`` gives ``levels - 1`` (values outside the range saturate). The expression is
+    ``x >= hi`` gives ``levels - 1`` (values outside the range saturate, also when ``x - lo``
+    overflows to infinity). ``hi - lo`` must be finite. The expression is
     evaluated exactly in that order (subtract, subtract, divide, multiply), which an
     implementation in another language reproduces bit for bit with ``double`` arithmetic.
 
@@ -78,6 +81,11 @@ class Quantizer:
         if np.any(hi <= lo):
             bad = np.flatnonzero(hi <= lo).tolist()
             raise ValueError(f"hi must be greater than lo for every feature; not true for {bad}")
+        with np.errstate(over="ignore"):
+            width = hi - lo
+        if not np.all(np.isfinite(width)):
+            bad = np.flatnonzero(~np.isfinite(width)).tolist()
+            raise ValueError(f"hi - lo overflows float64 for features {bad}")
         self.levels = levels
         self.lo = lo.copy()
         self.hi = hi.copy()
@@ -107,7 +115,8 @@ class Quantizer:
                              f"(n, {self.n_features}), got {x.shape}")
         if not np.all(np.isfinite(x)):
             raise ValueError("x contains NaN or infinite values")
-        scaled = np.floor((x - self.lo) / (self.hi - self.lo) * self.levels)
+        with np.errstate(over="ignore"):   # x - lo may overflow to +-inf: it saturates
+            scaled = np.floor((x - self.lo) / (self.hi - self.lo) * self.levels)
         return np.clip(scaled, 0, self.levels - 1).astype(np.int64)
 
 
@@ -193,11 +202,15 @@ def encode(q: np.ndarray, bv: np.ndarray, lv: np.ndarray, cb: int) -> np.ndarray
         The encoded HV of ``d`` dimensions.
     """
     q = np.asarray(q)
-    if q.ndim != 1 or q.size == 0 or not np.issubdtype(q.dtype, np.integer):
-        raise ValueError(f"q must be a non-empty 1-D integer array, got {q.dtype} {q.shape}")
+    if not np.issubdtype(q.dtype, np.integer):
+        raise TypeError(f"q must contain integers, got dtype {q.dtype}")
+    if q.ndim != 1 or q.size == 0:
+        raise ValueError(f"q must be a non-empty 1-D array, got shape {q.shape}")
     for name, arr in (("bv", bv), ("lv", lv)):
-        if not isinstance(arr, np.ndarray) or arr.dtype != np.uint32 or arr.ndim != 2:
-            raise ValueError(f"{name} must be a 2-D uint32 array")
+        if not isinstance(arr, np.ndarray) or arr.dtype != np.uint32:
+            raise TypeError(f"{name} must be a numpy.ndarray of dtype uint32")
+        if arr.ndim != 2:
+            raise ValueError(f"{name} must be 2-D, got shape {arr.shape}")
     features = q.size
     if bv.shape[0] != features:
         raise ValueError(f"{features} features but {bv.shape[0]} base vectors")

@@ -1,0 +1,119 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+# Loads a full PL bitstream on the running board with fpgautil (FPGA manager).
+set -euo pipefail
+# shellcheck source=lib/common.sh
+. "$(dirname "$(readlink -f "$0")")/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: board_fpga_load [options] FILE.bit | FILE.bit.bin
+
+Reconfigures the PL of the running board through the Linux FPGA manager:
+  1. validates FILE (bitinfo.py: header part and the IDCODE inside the
+     bitstream must be BOARD_PART, xc7z020);
+  2. converts a .bit to the byte-swapped .bit.bin the Zynq FPGA manager needs:
+       bootgen -image x.bif -arch zynq -process_bitstream bin -w on
+     with x.bif = "all: { FILE.bit }" (Vitis/Vivado 2022.1 bootgen);
+  3. copies it to BOARD_REMOTE_DIR/fpga/ and runs
+       sudo -n fpgautil -b <file>.bit.bin -f Full [-o overlay.dtbo]
+  4. checks /sys/class/fpga_manager/fpga0/state == operating.
+
+SAFE BY DEFAULT: without --yes it only validates, converts and prints the
+plan. Stop every program that uses the accelerator first: an AXI access to
+the PL during reconfiguration hangs the bus (only a power cycle recovers).
+
+options:
+  --yes            really push and load
+  --dtbo FILE      also apply a device-tree overlay (new address map)
+  --part PART      expected device (default BOARD_PART)
+  --check-reg ADDR=VALUE
+                   after loading, read ADDR with devmem and compare (e.g. for
+                   V1: 0x4000002C=16, the SIMD register)
+  --host HOST      override BOARD_HOST
+  -h, --help       this help
+EOF
+}
+
+board_load_config
+yes=0 dtbo="" part="$BOARD_PART" checks=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yes) yes=1; shift ;;
+    --dtbo) dtbo="${2:?}"; shift 2 ;;
+    --part) part="${2:?}"; shift 2 ;;
+    --check-reg) checks+=("${2:?}"); shift 2 ;;
+    --host) BOARD_HOST="${2:?}"; shift 2 ;;
+    -n|--dry-run) yes=0; shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*) echo "board_fpga_load: unknown option '$1'" >&2; usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 1 ] || { usage >&2; exit 2; }
+file="$1"
+[ -f "$file" ] || board_die "no such file: $file"
+[ -z "$dtbo" ] || [ -f "$dtbo" ] || board_die "no such overlay: $dtbo"
+for c in "${checks[@]}"; do
+  [[ "$c" =~ ^0x[0-9a-fA-F]{8}=(0x[0-9a-fA-F]+|[0-9]+)$ ]] || board_die "--check-reg wants 0xADDRESS=VALUE, got '$c'"
+done
+
+python3 "$BOARD_TOOLS_DIR/lib/bitinfo.py" "$file" --expect-part "$part" --fpga-manager >/dev/null ||
+  board_die "refusing $file: not a valid .bit/.bit.bin for $part (run lib/bitinfo.py --fpga-manager $file for details)"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+case "$file" in
+  *.bit.bin|*.bin) bin="$file" ;;
+  *.bit)
+    bootgen="$(board_vitis_bin bootgen)"
+    [ -x "$bootgen" ] || board_die "bootgen not found at $bootgen (set XILINX_VITIS)"
+    cp "$file" "$work/design.bit"
+    printf 'all:\n{\n  %s\n}\n' "$work/design.bit" > "$work/design.bif"
+    (cd "$work" && "$bootgen" -image design.bif -arch zynq -process_bitstream bin -w on > bootgen.log 2>&1) ||
+      { cat "$work/bootgen.log" >&2; board_die "bootgen failed"; }
+    bin="$work/design.bit.bin"
+    python3 "$BOARD_TOOLS_DIR/lib/bitinfo.py" "$bin" --expect-part "$part" >/dev/null ||
+      board_die "converted file failed validation"
+    ;;
+  *) board_die "expected a .bit or .bit.bin file" ;;
+esac
+
+name="$(basename "$file")"
+name="${name%.bin}"
+name="${name%.bit}.bit.bin"
+remote_dir="$(board_remote_path fpga)"
+remote_bin="$remote_dir/$name"
+load_cmd=(fpgautil -b "$remote_bin" -f Full)
+if [ -n "$dtbo" ]; then load_cmd+=(-o "$remote_dir/$(basename "$dtbo")"); fi
+
+board_info "validated $file for $part ($(stat -c %s "$bin") bytes as .bit.bin)"
+export BOARD_DRY_RUN=0
+if [ "$yes" -ne 1 ]; then
+  export BOARD_DRY_RUN=1
+  [ -n "$BOARD_HOST" ] || export BOARD_HOST="<BOARD_HOST>"
+  board_info "dry run (add --yes to load). Plan:"
+fi
+board_require_host
+"$BOARD_TOOLS_DIR/board_push" "$bin" "$remote_dir"
+if [ "$BOARD_DRY_RUN" != "1" ] && [ "$(basename "$bin")" != "$name" ]; then
+  "$BOARD_TOOLS_DIR/board_run" mv "$remote_dir/$(basename "$bin")" "$remote_bin"
+elif [ "$BOARD_DRY_RUN" = "1" ]; then
+  echo "[dry-run] (rename on the board to $remote_bin)"
+fi
+if [ -n "$dtbo" ]; then "$BOARD_TOOLS_DIR/board_push" "$dtbo" "$remote_dir"; fi
+"$BOARD_TOOLS_DIR/board_run" --sudo -- "${load_cmd[@]}"
+if [ "$BOARD_DRY_RUN" = "1" ]; then
+  echo "[dry-run] then check /sys/class/fpga_manager/fpga0/state and ${checks[*]:-no registers}"
+  exit 0
+fi
+state="$("$BOARD_TOOLS_DIR/board_run" cat /sys/class/fpga_manager/fpga0/state)"
+[ "$state" = "operating" ] || board_die "FPGA manager state after load: '$state'"
+board_info "PL configured (fpga0: $state)"
+for c in "${checks[@]}"; do
+  addr="${c%%=*}" want="${c#*=}"
+  got="$("$BOARD_TOOLS_DIR/board_run" --sudo -- devmem "$addr" 32)"
+  if [ "$((got))" -ne "$((want))" ]; then board_die "register $addr = $got, expected $want"; fi
+  board_info "register $addr = $got (ok)"
+done
