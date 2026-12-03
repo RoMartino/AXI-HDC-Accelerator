@@ -296,12 +296,28 @@ How it works:
   host times out, opens a new `xsdb` session and repeats the whole bring-up
   (`rst -system` and reprogramming). No power cycle is needed.
 * Configuration (`configs/v9.json`): bitstream or XSA, `ps7_init.tcl`, FCLK0
-  divisors, address map, register offsets, opcodes and generics. A v2 build
-  needs a new JSON file (and a driver module for its register map).
+  divisors and expected frequency, address map, register offsets, opcodes,
+  generics, counter layout (`accel.layout`), driver module (`driver`), rules of
+  use (`protocol`), the defects present on the build (`defects`) and the
+  regression regions where those defects show (`risk_regions`). A v2 build
+  needs a new JSON file and a driver module for its register map (with its own
+  protocol: completion read from STATUS, no reset).
+* Expected verdicts: every result line carries a defect id or none. A line
+  without one must pass; a line whose defect is listed in `defects` must be
+  `bug-confirmed`; any other tagged line must be `bug-not-reproduced`. The run
+  exits with 1 if any line differs, so the same suites that pass on V9 by
+  confirming its defects fail on a build that declares none.
+* Interrupts are observed by polling the GIC distributor (`hdcjtag/gic.py`,
+  validated with the AXI DMA interrupts on V9).
+
+Options: `--seeds A,B,C` (every suite once per seed), `--scale X`,
+`--set key=value`, `--only test,...` (debugging only), `--out DIR` (must not
+exist).
 
 Results: `tests/board/jtag/results/<UTC>-<config>/` with `results.jsonl` (one
-line per verdict), `summary.txt`, `meta.json` (git revision, clocks, seed) and
-`xsdb.log`.
+line per verdict, with `expected` and `as_expected`), `summary.txt`,
+`meta.json` (git state including untracked files, SHA-256 of bitstream,
+`ps7_init.tcl`, executor and configuration, clocks, seeds) and `xsdb.log`.
 
 ## 11. Troubleshooting
 
