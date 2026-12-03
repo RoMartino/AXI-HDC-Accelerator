@@ -262,7 +262,64 @@ scripts/board/tests/run_tests.sh            # every scripts/board tool with stub
 * Host configuration (NetworkManager, SD card) is changed only by the two
   user-run scripts, `host_net_shared.sh` and `sd_card_prepare.sh`.
 
-## 10. Troubleshooting
+## 10. Bare-metal tests over JTAG (no SD card, no network)
+
+`tests/board/jtag/` tests the accelerator with only the PROG/UART cable,
+with JP5 on **JTAG**. Nothing is written to the SD card or the QSPI flash: the
+bitstream goes into the PL configuration memory and a small program into the
+on-chip memory (OCM), both volatile.
+
+```sh
+tests/board/jtag/hdcboard.py all                       # every suite, V9 configuration
+tests/board/jtag/hdcboard.py info diag                  # a quick health check and the V9 diagnostics
+tests/board/jtag/hdcboard.py regress --scale 0.1        # fewer random cases
+tests/board/jtag/hdcboard.py info --set fclk0.divisor0=10        # FCLK0 = 1000/10 = 100 MHz
+tests/board/jtag/hdcboard.py all --config tests/board/jtag/configs/<other>.json
+```
+
+How it works:
+
+* `hdcjtag/board.py` drives `xsdb` through a pipe. Bring-up: `rst -system`,
+  `fpga -file`, `ps7_init`, `ps7_post_config`, optional FCLK0 divisors (the PL
+  is held in reset while the clock changes), then the executor ELF into OCM.
+* `executor/` is a freestanding Cortex-A9 program (MMU and data cache off, so
+  the DMA buffers need no cache maintenance). It runs a *program*: a list of
+  register writes, reads, polls with timeout, delays and timestamps at
+  physical addresses. It knows nothing about the accelerator, so it serves
+  every bitstream.
+* The host builds the programs in Python (`hdcjtag/accel_v1.py` for the v1
+  register map), uploads data and program to DDR, starts core 0 and watches a
+  mailbox in DDR (read through the debug port while the core runs). Results
+  and DMA output are read back the same way.
+* Every DMA wait and poll has a timeout inside the executor. If a batch does
+  not finish (for example an AXI transaction that never gets an answer), the
+  host times out, opens a new `xsdb` session and repeats the whole bring-up
+  (`rst -system` and reprogramming). No power cycle is needed.
+* Configuration (`configs/v9.json`): bitstream or XSA, `ps7_init.tcl`, FCLK0
+  divisors and expected frequency, address map, register offsets, opcodes,
+  generics, counter layout (`accel.layout`), driver module (`driver`), rules of
+  use (`protocol`), the defects present on the build (`defects`) and the
+  regression regions where those defects show (`risk_regions`). A v2 build
+  needs a new JSON file and a driver module for its register map (with its own
+  protocol: completion read from STATUS, no reset).
+* Expected verdicts: every result line carries a defect id or none. A line
+  without one must pass; a line whose defect is listed in `defects` must be
+  `bug-confirmed`; any other tagged line must be `bug-not-reproduced`. The run
+  exits with 1 if any line differs, so the same suites that pass on V9 by
+  confirming its defects fail on a build that declares none.
+* Interrupts are observed by polling the GIC distributor (`hdcjtag/gic.py`,
+  validated with the AXI DMA interrupts on V9).
+
+Options: `--seeds A,B,C` (every suite once per seed), `--scale X`,
+`--set key=value`, `--only test,...` (debugging only), `--out DIR` (must not
+exist).
+
+Results: `tests/board/jtag/results/<UTC>-<config>/` with `results.jsonl` (one
+line per verdict, with `expected` and `as_expected`), `summary.txt`,
+`meta.json` (git state including untracked files, SHA-256 of bitstream,
+`ps7_init.tcl`, executor and configuration, clocks, seeds) and `xsdb.log`.
+
+## 11. Troubleshooting
 
 | symptom | likely cause | fix |
 |---|---|---|
