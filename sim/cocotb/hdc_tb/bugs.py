@@ -81,8 +81,11 @@ V1_EXPECTED_FAILURES: Set[str] = {
 
 EXPECTED_FAILURES: Dict[str, Set[str]] = {
     "v1": V1_EXPECTED_FAILURES,
-    # P3 restructures without changing behaviour: start from the v1 set, then P4 removes one
+    # P3 restructures rtl/ without changing behaviour: the v1 set, unchanged. P4 removes one
     # name per fix, e.g. "v2": V1_EXPECTED_FAILURES - {"test_bug_A4_second_load_dropped"}.
+    "v2": set(V1_EXPECTED_FAILURES),
+    # The lockstep harness (sim/lockstep) has the outputs of v1.
+    "lockstep": set(V1_EXPECTED_FAILURES),
 }
 
 V1_SIMULATION_FATAL: Dict[str, str] = {
@@ -97,7 +100,14 @@ They are skipped there (the reason is in docs/verification.md). ``HDC_RUN_FATAL=
 anyway, to reproduce the stop: ``make -C sim bugs TESTCASE=<name> HDC_RUN_FATAL=1``.
 """
 
-SIMULATION_FATAL: Dict[str, Dict[str, str]] = {"v1": V1_SIMULATION_FATAL}
+SIMULATION_FATAL: Dict[str, Dict[str, str]] = {
+    "v1": V1_SIMULATION_FATAL,
+    # P3: skipped on rtl/ too, because v1, the reference of the restructuring, cannot be
+    # simulated in that case (the hardware behaviour is undefined there); P4 turns it into an
+    # exception and removes the skip.
+    "v2": V1_SIMULATION_FATAL,
+    "lockstep": V1_SIMULATION_FATAL,
+}
 
 
 def rtl() -> str:

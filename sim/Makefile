@@ -34,6 +34,16 @@ PYTHON  ?= python3
 CHECK   := $(PYTHON) $(SIM_DIR)/scripts/check_results.py
 
 # --- RTL under test ---------------------------------------------------------------------------
+# Source lists of both generations (the lockstep harness needs both).
+V1_SOURCES  := $(addprefix $(REPO)/hdl/, Packages/HDC_PKG.vhd \
+  Controllers/mappings.vhd Controllers/axi_regs.vhd Controllers/exec_ctrl.vhd \
+  Controllers/exception_ctrl.vhd Controllers/pipeline_ctrl.vhd \
+  FUs/binding_unit.vhd FUs/bundling_unit.vhd FUs/clipping_unit.vhd \
+  FUs/similarity_unit.vhd FUs/search_unit.vhd \
+  HDC_Scratchpad_Memory.vhd HDC_Scratchpad_Memory_Interface.vhd \
+  HDC_HW_Accelerator_v1_0_S00_AXI.vhd HDC_HW_Accelerator_v1_0.vhd \
+  HDC_HW_Accelerator_v1_0_wrapper.vhd)
+RTL_SOURCES := $(addprefix $(REPO)/rtl/, $(shell grep -E '^[A-Za-z]' $(REPO)/rtl/sources.f))
 # v1 = the legacy RTL in hdl/ (characterisation baseline). The restructured RTL of P3 adds its
 # own block here (sources, top level, protocol) and is selected with RTL=v2.
 ifeq ($(RTL),v1)
@@ -51,8 +61,26 @@ TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM
                 -gPERFORMANCE_COUNTER=$(PERF)
 PROTOCOL     ?= v1safe
 LAYOUT       ?= v1
+else ifeq ($(RTL),v2)
+# v2 = the restructured RTL in rtl/ (P3: same behaviour as v1, cycle by cycle).
+TOP_SOURCES  := $(RTL_SOURCES)
+TOP_LEVEL    := hdc_accel_top
+TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
+                -gPERFORMANCE_COUNTER=$(PERF)
+PROTOCOL     ?= v1safe
+LAYOUT       ?= v1
+else ifeq ($(RTL),lockstep)
+# lockstep = hdl/ (library hdc_v1) and rtl/ side by side, compared at every clock edge
+# (sim/lockstep/hdc_lockstep.vhd). The harness outputs are those of v1.
+TOP_SOURCES  := $(RTL_SOURCES) $(SIM_DIR)/lockstep/hdc_lockstep.vhd
+TOP_LEVEL    := hdc_lockstep
+TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
+                -gPERFORMANCE_COUNTER=$(PERF)
+EXTRA_LIBS   := VHDL_SOURCES_hdc_v1="$(V1_SOURCES)"
+PROTOCOL     ?= v1safe
+LAYOUT       ?= v1
 else
-$(error RTL=$(RTL) is not defined yet; only RTL=v1 (hdl/) exists)
+$(error RTL=$(RTL) is not defined; use v1 (hdl/), v2 (rtl/) or lockstep (both))
 endif
 
 CFG := s$(SIMD)_cb$(CB)_aw$(AW)
@@ -67,10 +95,11 @@ define cocotb_run
 	$(MAKE) --no-print-directory -f $(SIM_DIR)/cocotb.mk \
 	  SIM_DIR=$(SIM_DIR) REPO=$(REPO) BUILD=$(BUILD) \
 	  RUN_NAME=$(1)_$(RTL)_$(CFG) TOPLEVEL=$(2) MODULE=$(3) TEST_DIR=$(4) \
-	  VHDL_SOURCES="$(5)" GENERICS="$(6)" \
+	  VHDL_SOURCES="$(5)" GENERICS="$(6)" $(EXTRA_LIBS) \
 	  HDC_SIMD=$(SIMD) HDC_CB=$(CB) HDC_AW=$(AW) HDC_SPM_NUM=$(SPM_NUM) HDC_RTL=$(RTL) \
 	  HDC_PROTOCOL=$(PROTOCOL) HDC_LAYOUT=$(LAYOUT) HDC_CASES=$(CASES) HDC_SUITE=$(1) HDC_PERF=$(PERF) \
-	  RANDOM_SEED=$(SEED) TESTCASE=$(TESTCASE) \
+	  RANDOM_SEED=$(SEED) TESTCASE=$(TESTCASE) HDC_FUZZ_ACTIONS=$(FUZZ_ACTIONS) \
+	  HDC_LOCKSTEP_SELFTEST=$(if $(filter fuzzself,$(1)),1,0) \
 	  > $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log 2>&1; \
 	rc=$$?; end=$$(date +%s); \
 	echo "    $$((end - start)) s, log $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log"; \
@@ -78,7 +107,7 @@ define cocotb_run
 	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
 endef
 
-.PHONY: help smoke char bugs golden unit ci full report cycles clean \
+.PHONY: help smoke char bugs golden unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
 help:
@@ -96,6 +125,40 @@ bugs:
 
 golden:
 	$(call cocotb_run,golden,$(TOP_LEVEL),test_golden,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
+
+# --- lockstep (P3): hdl/ and rtl/ side by side ----------------------------------------------
+#   fuzz               register fuzzer on the harness (always built with RTL=lockstep)
+#   lockstep           fuzzer, characterisation and bug reproductions on the harness
+#   lockstep-selftest  the checker must detect a fault injected into rtl/ only
+#   gate               the check of every P3 integration step (see GATE_MATRIX)
+FUZZ_ACTIONS ?= 400
+fuzz:
+ifneq ($(RTL),lockstep)
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile fuzz RTL=lockstep
+else
+	$(call cocotb_run,fuzz,$(TOP_LEVEL),test_lockstep_fuzz,$(SIM_DIR)/lockstep,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=true)
+endif
+
+lockstep:
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile fuzz RTL=lockstep
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile char RTL=lockstep
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile bugs RTL=lockstep
+
+lockstep@%:
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile lockstep $(call cfg_args,$*)
+
+lockstep-selftest:
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile fuzz-selftest RTL=lockstep
+
+fuzz-selftest: TESTCASE = test_lockstep_self_check
+fuzz-selftest:
+	$(call cocotb_run,fuzzself,$(TOP_LEVEL),test_lockstep_fuzz,$(SIM_DIR)/lockstep,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=false -gSELF_TEST=true)
+
+# Gate of every P3 integration step: checker self-test, then fuzzer, characterisation and bug
+# reproductions on the harness, on a small and on the Zybo configuration.
+GATE_MATRIX ?= s4_cb4_aw16 s16_cb16_aw16
+gate: lockstep-selftest $(addprefix lockstep@,$(GATE_MATRIX))
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
 
 # --- unit tests of the v1 functional units (P2.5) ----------------------------------------------
 V1_PKG := $(REPO)/hdl/Packages/HDC_PKG.vhd

@@ -19,7 +19,8 @@ SIM_ARGS  += $(GENERICS) --ieee-asserts=disable-at-0
 
 # Python packages: the test bench library, the tests of this run, the hdcref reference model.
 export PYTHONPATH := $(SIM_DIR)/cocotb:$(TEST_DIR):$(REPO)/python$(if $(PYTHONPATH),:$(PYTHONPATH))
-export HDC_SIMD HDC_CB HDC_AW HDC_SPM_NUM HDC_RTL HDC_PROTOCOL HDC_LAYOUT HDC_CASES HDC_SUITE HDC_PERF
+export HDC_SIMD HDC_CB HDC_AW HDC_SPM_NUM HDC_RTL HDC_PROTOCOL HDC_LAYOUT HDC_CASES HDC_SUITE HDC_PERF \
+       HDC_FUZZ_ACTIONS HDC_LOCKSTEP_SELFTEST
 export HDC_BUILD := $(BUILD)
 export HDC_RUN_NAME := $(RUN_NAME)
 export HDC_REPO := $(REPO)
