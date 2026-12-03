@@ -11,9 +11,12 @@ Suites: info, diag, regress, audit, iris, edge, all. Results go to a new directo
 meta.json with git state and SHA-256 of bitstream, ps7_init, executor and configuration,
 xsdb.log). The executor is rebuilt if needed.
 
-Exit status 0 only if every record has the verdict the configuration expects: records without
-a defect id must pass; a record tagged with a defect must be ``bug-confirmed`` if the
-configuration lists that defect (``defects``) and ``bug-not-reproduced`` otherwise.
+Exit status:
+  0  every record has the verdict the configuration expects (records without a defect id must
+     pass; a record tagged with a defect must be bug-confirmed if the configuration lists that
+     defect in ``defects``, bug-not-reproduced otherwise; ``expect`` lists exceptions);
+  1  some record differs, or the run produced no record at all;
+  2  bad command line, e.g. an unknown name in --only (checked before touching the board).
 """
 
 from __future__ import annotations
@@ -99,8 +102,9 @@ def main() -> int:
                                                "TESTS", []))
         unknown = sorted(only - known)
         if unknown:
-            raise SystemExit("--only: unknown test(s) %s for suites %s (known: %s)"
-                             % (unknown, suites, sorted(known)))
+            print("--only: unknown test(s) %s for suites %s (known: %s)"
+                  % (unknown, suites, sorted(known)), file=sys.stderr)
+            return 2
     partial = bool(only) or set(suites) != set(SUITES) or args.scale < 1.0
     subprocess.check_call(["make", "-s", "-C", os.path.join(HERE, "executor")])
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -144,7 +148,8 @@ def main() -> int:
     bad = [r for r in ctx.records if not r["as_expected"]]
     meta.update({"elapsed_s": round(time.monotonic() - t0, 1), "recoveries": board.recoveries,
                  "bringups": board.bringups, "hangs": ctx.hangs, "records": len(ctx.records),
-                 "not_as_expected": len(bad)})
+                 "not_as_expected": len(bad), "empty_run": not ctx.records,
+                 "exit_status": 0 if ctx.records and not bad else 1})
     with open(os.path.join(out, "meta.json"), "w") as fh:
         json.dump(meta, fh, indent=2)
     if not ctx.records:
