@@ -6,7 +6,7 @@
 -- P3 keeps the ports and generics of the v1 wrapper (hdl/HDC_HW_Accelerator_v1_0_wrapper.vhd),
 -- including its two clock inputs, so that the design is a drop-in replacement for the v1 IP
 -- and the v1 test bench drives it unchanged. Renaming the ports and moving to one clock is
--- P4 work (design section 6).
+-- P4 work (design section 6). The AXI protection inputs (awprot, arprot) are not used.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -65,54 +65,95 @@ entity hdc_accel_top is
 end entity;
 
 architecture rtl of hdc_accel_top is
+
+  signal hvsize, rs1, rs2, rd, hvclass, rsize, wsize, interrupt : std_logic_vector(31 downto 0);
+  signal instr, instr_rep : std_logic_vector(7 downto 0);
+  signal perf_bundle, perf_bind, perf_sim, perf_clip, perf_perm, perf_search
+    : std_logic_vector(31 downto 0);
+
 begin
 
-  -- Step 0 of the P3 integration plan: the v1 hierarchy, copied verbatim in rtl/legacy/.
-  u_legacy : entity work.HDC_HW_Accelerator
+  -- Register file, in the AXI clock domain (P3 keeps the two clocks of v1; P4 unifies them).
+  u_regs : entity work.hdc_axil_regs
     generic map (
-      SPM_NUM              => SPM_NUM,
-      ADDR_WIDTH           => ADDR_WIDTH,
-      SIMD                 => SIMD,
-      COUNTER_BITS         => COUNTER_BITS,
-      PERFORMANCE_COUNTER  => PERFORMANCE_COUNTER,
-      C_S00_AXI_DATA_WIDTH => C_S00_AXI_DATA_WIDTH,
-      C_S00_AXI_ADDR_WIDTH => C_S00_AXI_ADDR_WIDTH
-    )
+      SIMD               => SIMD,
+      SPM_NUM            => SPM_NUM,
+      C_S_AXI_DATA_WIDTH => C_S00_AXI_DATA_WIDTH,
+      C_S_AXI_ADDR_WIDTH => C_S00_AXI_ADDR_WIDTH)
     port map (
-      axis_clk          => clk_i,
+      s_axi_aclk_i    => s00_axi_aclk,
+      s_axi_aresetn_i => s00_axi_aresetn,
+      s_axi_awaddr_i  => s00_axi_awaddr,
+      s_axi_awvalid_i => s00_axi_awvalid,
+      s_axi_awready_o => s00_axi_awready,
+      s_axi_wdata_i   => s00_axi_wdata,
+      s_axi_wstrb_i   => s00_axi_wstrb,
+      s_axi_wvalid_i  => s00_axi_wvalid,
+      s_axi_wready_o  => s00_axi_wready,
+      s_axi_bresp_o   => s00_axi_bresp,
+      s_axi_bvalid_o  => s00_axi_bvalid,
+      s_axi_bready_i  => s00_axi_bready,
+      s_axi_araddr_i  => s00_axi_araddr,
+      s_axi_arvalid_i => s00_axi_arvalid,
+      s_axi_arready_o => s00_axi_arready,
+      s_axi_rdata_o   => s00_axi_rdata,
+      s_axi_rresp_o   => s00_axi_rresp,
+      s_axi_rvalid_o  => s00_axi_rvalid,
+      s_axi_rready_i  => s00_axi_rready,
+      hvsize_o        => hvsize,
+      rs1_o           => rs1,
+      rs2_o           => rs2,
+      rd_o            => rd,
+      instr_o         => instr,
+      instr_rep_o     => instr_rep,
+      hvclass_o       => hvclass,
+      rsize_o         => rsize,
+      wsize_o         => wsize,
+      interrupt_o     => interrupt,
+      perf_bundle_i   => perf_bundle,
+      perf_bind_i     => perf_bind,
+      perf_sim_i      => perf_sim,
+      perf_clip_i     => perf_clip,
+      perf_perm_i     => perf_perm,
+      perf_search_i   => perf_search);
+
+  -- Core, in the accelerator clock domain.
+  u_core : entity work.hdc_core
+    generic map (
+      SPM_NUM             => SPM_NUM,
+      ADDR_WIDTH          => ADDR_WIDTH,
+      SIMD                => SIMD,
+      COUNTER_BITS        => COUNTER_BITS,
+      PERFORMANCE_COUNTER => PERFORMANCE_COUNTER)
+    port map (
+      clk_i             => clk_i,
       rst_ni            => rst_ni,
+      hvsize_i          => hvsize,
+      rs1_i             => rs1,
+      rs2_i             => rs2,
+      rd_i              => rd,
+      instr_i           => instr,
+      instr_rep_i       => instr_rep,
+      hvclass_i         => hvclass,
+      rsize_i           => rsize,
+      wsize_i           => wsize,
+      interrupt_i       => interrupt,
+      perf_bundle_o     => perf_bundle,
+      perf_bind_o       => perf_bind,
+      perf_sim_o        => perf_sim,
+      perf_clip_o       => perf_clip,
+      perf_perm_o       => perf_perm,
+      perf_search_o     => perf_search,
+      busy_o            => busy_hdc_o,
+      done_o            => done_hdc_o,
       load_store_busy_o => load_store_busy_o,
-      done_hdc_o        => done_hdc_o,
-      busy_hdc_o        => busy_hdc_o,
-      s_axis_tdata      => s_axis_tdata,
-      s_axis_tvalid     => s_axis_tvalid,
-      s_axis_tready     => s_axis_tready,
-      s_axis_tlast      => s_axis_tlast,
-      m_axis_tdata      => m_axis_tdata,
-      m_axis_tvalid     => m_axis_tvalid,
-      m_axis_tready     => m_axis_tready,
-      m_axis_tlast      => m_axis_tlast,
-      s00_axi_aclk      => s00_axi_aclk,
-      s00_axi_aresetn   => s00_axi_aresetn,
-      s00_axi_awaddr    => s00_axi_awaddr,
-      s00_axi_awprot    => s00_axi_awprot,
-      s00_axi_awvalid   => s00_axi_awvalid,
-      s00_axi_awready   => s00_axi_awready,
-      s00_axi_wdata     => s00_axi_wdata,
-      s00_axi_wstrb     => s00_axi_wstrb,
-      s00_axi_wvalid    => s00_axi_wvalid,
-      s00_axi_wready    => s00_axi_wready,
-      s00_axi_bresp     => s00_axi_bresp,
-      s00_axi_bvalid    => s00_axi_bvalid,
-      s00_axi_bready    => s00_axi_bready,
-      s00_axi_araddr    => s00_axi_araddr,
-      s00_axi_arprot    => s00_axi_arprot,
-      s00_axi_arvalid   => s00_axi_arvalid,
-      s00_axi_arready   => s00_axi_arready,
-      s00_axi_rdata     => s00_axi_rdata,
-      s00_axi_rresp     => s00_axi_rresp,
-      s00_axi_rvalid    => s00_axi_rvalid,
-      s00_axi_rready    => s00_axi_rready
-    );
+      s_axis_tdata_i    => s_axis_tdata,
+      s_axis_tvalid_i   => s_axis_tvalid,
+      s_axis_tready_o   => s_axis_tready,
+      s_axis_tlast_i    => s_axis_tlast,
+      m_axis_tdata_o    => m_axis_tdata,
+      m_axis_tvalid_o   => m_axis_tvalid,
+      m_axis_tready_i   => m_axis_tready,
+      m_axis_tlast_o    => m_axis_tlast);
 
 end architecture;

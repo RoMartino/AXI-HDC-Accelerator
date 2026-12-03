@@ -99,7 +99,8 @@ architecture rtl of hdc_axil_regs is
   signal regs        : regs_t;
   signal instr_pulse : word_t;                                -- v1 r_AXI_HDC_INSTR
   signal instr_rep   : word_t;                                -- v1 r_AXI_HDC_INSTR_replicate
-  signal perf        : regs_t;                                -- entries 13-18 used
+  type perf_t is array (13 to 18) of word_t;
+  signal perf        : perf_t;                                -- performance counters 0x34-0x48
 
   function is_writable(i : natural) return boolean is
   begin

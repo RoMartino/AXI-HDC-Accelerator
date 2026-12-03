@@ -188,10 +188,10 @@ begin
                        : hdc_v1.HDC_PKG.array_2d>>;
     alias r_halt  is <<signal .hdc_lockstep.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.halt_hdc
                        : std_logic>>;
-    -- rtl/: the same write ports (lanes of bank b share one address; path of this P3 step)
-    alias d_we    is <<signal .hdc_lockstep.u_dut.u_legacy.u_spm.ram_we    : std_logic_vector>>;
-    alias d_waddr is <<signal .hdc_lockstep.u_dut.u_legacy.u_spm.ram_waddr : std_logic_vector>>;
-    alias d_wdata is <<signal .hdc_lockstep.u_dut.u_legacy.u_spm.ram_wdata : std_logic_vector>>;
+    -- rtl/: the same write ports (lanes of bank b share one address)
+    alias d_we    is <<signal .hdc_lockstep.u_dut.u_core.u_spm.ram_we    : std_logic_vector>>;
+    alias d_waddr is <<signal .hdc_lockstep.u_dut.u_core.u_spm.ram_waddr : std_logic_vector>>;
+    alias d_wdata is <<signal .hdc_lockstep.u_dut.u_core.u_spm.ram_wdata : std_logic_vector>>;
   begin
     if rising_edge(clk_i) then
       check("busy_hdc_o", r_busy = d_busy, mismatch_core);
