@@ -223,7 +223,9 @@ class Board:
             mbox[P.MB["TIMER_Q16"]] = int(round(self.timer_hz / 1e6 * 65536))
             self.write_bytes(P.MBOX_ADDR, struct.pack("<32I", *mbox))
             self.E("catch {stop}")
-            self.E("rwr cpsr 0x1D3")
+            # SVC mode, IRQ and FIQ masked, asynchronous aborts NOT masked: an error answer
+            # (SLVERR/DECERR) to a store becomes a data abort that the executor records
+            self.E("rwr cpsr 0xD3")
             self.E("rwr pc 0x%X" % self._entry())
             self.E("con")
             # The executor parks in a WFE loop when done: watch the mailbox in DDR

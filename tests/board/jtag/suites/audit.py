@@ -78,13 +78,15 @@ class T:
 
 
 def verdict(control_ok: bool, signature: bool, correct: bool) -> str:
+    """inconclusive only when the control fails; the defect's signature gives bug-confirmed,
+    the reference result gives bug-not-reproduced, anything else is a failure."""
     if not control_ok:
         return "inconclusive"
     if signature:
         return "bug-confirmed"
     if correct:
         return "bug-not-reproduced"
-    return "inconclusive"
+    return "fail"
 
 
 # =============================================================================== A.1
@@ -196,8 +198,9 @@ def a1_live_operands(ctx: Context) -> None:
                       "d_sentinel_rows": int(np.sum(np.all(gd == SENT, axis=1)))}
     im = out["immediate"]
     split = im["correct_in_d_same_offset"] > 0
-    ctx.record("A1_live_operands", "bug-confirmed" if split else
-               ("bug-not-reproduced" if im["correct_in_c"] == im["rows"] else "inconclusive"),
+    ctx.record("A1_live_operands",
+               verdict(True, split, im["correct_in_c"] == im["rows"] and
+                       im["d_sentinel_rows"] == im["rows"]),
                "BUNDLE of %d counter rows to SPM_C, RD rewritten to SPM_D right after the "
                "issue: %d rows correct in C, %d in D at the same offsets; rewritten 5 us "
                "later: %d in C, %d in D" % (
@@ -294,9 +297,7 @@ def a3_read_same_stuck(ctx: Context) -> None:
             "sentinel" if np.all(sim_row[1:] == SENT) else "other")
     both = w0 == "distance" and rest == "bind"
     ctx.record("A3_exception_then_next_instruction",
-               "bug-confirmed" if both or rest == "bind" or w0 == "sentinel" else
-               ("bug-not-reproduced" if w0 == "distance" and rest == "sentinel" else
-                "inconclusive"),
+               verdict(after_reset_ok, both, w0 == "distance" and rest == "sentinel"),
                "after the refused BIND, a legal SIM written without reset (RD=SPM_C+128): word 0 "
                "of RD = %s, words 1..31 = %s%s" % (
                    w0, rest, " -> as soon as RD/RS1/RS2 became legal the refused BIND ran with "
@@ -332,9 +333,9 @@ def a3_hvsize_zero(ctx: Context) -> None:
             "bind result" if np.array_equal(g, exp) else "other")
     deferred = res["hvsize_written_later"] == "bind result"
     ctx.record("A3_hvsize_zero_deferred",
-               "bug-confirmed" if res["reset_after"] == "untouched" and deferred else
-               ("bug-not-reproduced" if res["hvsize_written_later"] == "untouched" else
-                "inconclusive"),
+               verdict(True, res["reset_after"] == "untouched" and deferred,
+                       res["reset_after"] == "untouched" and
+                       res["hvsize_written_later"] == "untouched"),
                "BIND issued with HVSIZE=0: destination %s while waiting; when only HVSIZE=128 is "
                "written afterwards (no new instruction): %s" % (
                    res["reset_after"], res["hvsize_written_later"]),
@@ -440,16 +441,22 @@ def a3_missed_overflow_search(ctx: Context) -> None:
     t = T(ctx)
     t.load(spm(A), q)
     t.load(spm(B), bank)
+    t.load(spm(C), np.full(16, SENT, np.uint32))
     t.a.exec_safe("SEARCH", spm(C), spm(A), spm(B, off), HV, hvclass=n * HV)
     s = t.store(spm(C), 64)
     r = t.run("A3_missed_overflow_search")
     if r is None:
         return
-    got = int(gather(r, s)[0])
-    ctx.record("A3_missed_overflow_search", "bug-confirmed" if got == 4 else "inconclusive",
-               "SEARCH of %d classes at offset 0x%X (2 fit in the bank): no exception; returned "
-               "%d (4 = the class read after wrapping to offset 0x%X of SPM_B)" % (
-                   n, off, got, (off + 4 * HV) % BANK),
+    row = gather(r, s)
+    got = int(row[0])
+    refused = bool(np.all(row == SENT))
+    ctx.record("A3_missed_overflow_search",
+               # a correct build refuses the instruction (SCRATCHPAD_OVERFLOW): RD untouched
+               verdict(True, got == 4 and bool(np.all(row[1:] == SENT)), refused),
+               "SEARCH of %d classes at offset 0x%X (2 fit in the bank): %s" % (
+                   n, off, "refused, RD untouched" if refused else
+                   "executed, returned %d (4 = the class read after wrapping to offset 0x%X of "
+                   "SPM_B)" % (got, (off + 4 * HV) % BANK)),
                hypothesis="exception_ctrl.vhd:146 checks RS2 + HVSIZE - 1, not HVCLASS")
 
 
@@ -509,9 +516,8 @@ def a4_leftover_shifts_later_loads(ctx: Context) -> None:
     c_sig = np.array_equal(gc[:16], vb[16:]) and np.array_equal(gc[16:], canC[16:])
     d_sig = np.array_equal(gd, vc)
     ctx.record("A4_leftover_shifts_later_loads",
-               "bug-confirmed" if c_sig and d_sig else
-               ("bug-not-reproduced" if np.array_equal(gc, vc) and np.array_equal(gd, vd)
-                else "inconclusive"),
+               verdict(True, c_sig and d_sig,
+                       np.array_equal(gc, vc) and np.array_equal(gd, vd)),
                "after A then B loaded without reset: next load into SPM_C got %s; the load after "
                "it into SPM_D got %s" % (
                    "B[1] in row 0 and stopped (TLAST), row 1 untouched" if c_sig else
@@ -541,8 +547,10 @@ def a6_unaligned(ctx: Context) -> None:
     down = np.array_equal(g[0], ops.bind(x[:32], y))
     true = np.array_equal(g[0], ops.bind(x[1:33], y))
     rd_down = np.array_equal(g[1], ops.bind(x[:32], y))
-    ctx.record("A6_unaligned_address", "bug-confirmed" if down and rd_down else
-               ("bug-not-reproduced" if true else "inconclusive"),
+    refused = bool(np.all(g[0] == SENT) and np.all(g[1:] == SENT))
+    ctx.record("A6_unaligned_address",
+               # a correct build refuses the unaligned addresses, or honours them exactly
+               verdict(True, down and rd_down, refused or (true and not rd_down)),
                "RS1 = SPM_A+4: result = bind(SPM_A+0, B) %s (true unaligned %s); RD = SPM_C+132: "
                "written at SPM_C+128 %s" % (down, true, rd_down),
                hypothesis="HDC_Scratchpad_Memory_Interface.vhd:395-535: offset logic constant 0, "
@@ -589,12 +597,17 @@ def a6_partial_rows(ctx: Context) -> None:
     stuck = bool(np.all(bind_after == SENT))
     b_noreset, b_reset = gather(r, s4), gather(r, s5)
     exp_b = ref_bundle(acc[:HV * cb // 4], hv2, cb, ctx.cfg.layout)
-    ctx.record("A6_partial_rows_sim", "bug-confirmed" if sim == d128 and sim != d96 else
-               ("bug-not-reproduced" if sim == d96 else "inconclusive"),
+    ctx.record("A6_partial_rows_sim",
+               verdict(True, sim == d128 and sim != d96, sim == d96 or sim == SENT),
                "SIM with HVSIZE=96: %d (true distance over 96 B: %d, over 2 full rows: %d)" % (
                    sim, d96, d128),
                hypothesis="similarity_unit.vhd:104-111 counts every lane of the last row")
-    ctx.record("A6_partial_rows_clip", "bug-confirmed" if stuck else "bug-not-reproduced",
+    exp96 = exp_clip[:24]
+    clip_refused = clip_rows == ["untouched", "untouched"]
+    clip_exact = bool(np.array_equal(clip_out[:24], exp96) and np.all(clip_out[24:] == SENT))
+    ctx.record("A6_partial_rows_clip",
+               verdict(True, clip_rows == ["ok", "untouched"] and stuck,
+                       (clip_refused or clip_exact) and not stuck),
                "CLIP with HVSIZE=96: output rows %s; next legal BIND without reset: %s" % (
                    clip_rows, "lost (CLIP never ends, core busy)" if stuck else "executed"),
                hypothesis="clipping_unit.vhd:128-134 and pipeline_ctrl.vhd:185 wait for whole "
@@ -618,14 +631,23 @@ def a6_packed_search(ctx: Context) -> None:
     t = T(ctx)
     t.load(spm(A), np.concatenate([q, np.zeros(8, np.uint32)]))
     t.load(spm(B), np.concatenate([cls.reshape(-1), np.zeros(16, np.uint32)]))
+    t.load(spm(C), np.full(16, SENT, np.uint32))
     t.a.exec_safe("SEARCH", spm(C), spm(A), spm(B), h, hvclass=n * h)
     s = t.store(spm(C), 64)
     r = t.run("A6_search_packed_classes")
     if r is None:
         return
-    got = int(gather(r, s)[0])
-    ctx.record("A6_search_packed_classes", "bug-confirmed" if got != 4 else "bug-not-reproduced",
-               "SEARCH with HVSIZE=32 B (two classes per row), query = class 4: returned %d" % got,
+    row = gather(r, s)
+    got = int(row[0])
+    rest_ok = bool(np.all(row[1:] == SENT))
+    refused = bool(np.all(row == SENT))
+    ctx.record("A6_search_packed_classes",
+               # a correct build refuses HVSIZE < one row (ILLEGAL_VECTOR_SIZE) or answers 4;
+               # the v1 signature is a wrong class index (0..5) written in word 0
+               verdict(True, rest_ok and 0 <= got < n and got != 4,
+                       refused or (got == 4 and rest_ok)),
+               "SEARCH with HVSIZE=32 B (two classes per row), query = class 4: %s" % (
+                   "refused, RD untouched" if refused else "returned %d" % got),
                hypothesis="exec_ctrl.vhd:345-359, mappings.vhd:197-200: packed classes need "
                           "unaligned reads")
 
@@ -700,10 +722,14 @@ def a7_perm_live_rs2(ctx: Context) -> None:
     k9 = np.array_equal(g, ops.permute(x, 9, simd))
     rows = g.reshape(R, 16)
     xr = x.reshape(R, 16)
-    srcs = [next((s for s in range(R) if np.array_equal(rows[o], xr[s])), -1) for o in range(R)]
-    ctx.record("A7_perm_reads_live_rs2", "bug-confirmed" if not k5 else "bug-not-reproduced",
+    # source row of each output row; -2 = still the sentinel (never written), -1 = other data
+    srcs = [next((s for s in range(R) if np.array_equal(rows[o], xr[s])),
+                 -2 if np.all(rows[o] == SENT) else -1) for o in range(R)]
+    # signature: not the rotation by 5, and every row is a source row or was never written
+    ctx.record("A7_perm_reads_live_rs2", verdict(True, not k5 and -1 not in srcs, k5),
                "PERM issued with k=5, RS2 rewritten to 9 right after: result = rotation by 5 %s, "
-               "by 9 %s; row sources (first 12): %s" % (k5, k9, srcs[:12]),
+               "by 9 %s; source row of each output row (first 12; -2 never written): %s; "
+               "rows never written: %d of %d" % (k5, k9, srcs[:12], srcs.count(-2), R),
                hypothesis="exec_ctrl.vhd:297 and mappings.vhd:121,213 read the live AXI_RS2")
 
 
@@ -720,8 +746,7 @@ def as1_perm_single_row(ctx: Context) -> None:
         return
     g = gather(r, s).reshape(2, 16)
     untouched = bool(np.all(g[0] == SENT))
-    ctx.record("AS1_perm_single_row", "bug-confirmed" if untouched else
-               ("bug-not-reproduced" if np.array_equal(g[0], x) else "inconclusive"),
+    ctx.record("AS1_perm_single_row", verdict(True, untouched, np.array_equal(g[0], x)),
                "PERM of a one-row vector (HVSIZE=64, k=0): destination %s" % (
                    "untouched" if untouched else ("= source" if np.array_equal(g[0], x)
                                                   else "other")),
@@ -760,14 +785,42 @@ def a8_axi_lite(ctx: Context) -> None:
                           "(needs back-to-back reads; the GP0 path may serialise them)",
                details={"single": s, "burst8_first": r[bursts[0]], "burst4_first": burst4[0]})
     stm_ok = [int(v) for v in r[after_stm]] == [0xAAAA0001, 0xAAAA0002]
-    ctx.record("A8_responses_okay", "bug-confirmed",
-               "write to read-only SIMD (0x2C) accepted with OKAY, value %d unchanged; write to "
-               "0x80 accepted, 0x00 reads 0x%08X afterwards (%s); STM burst of 2 written: %s" % (
-                   r.val(simd), r.val(alias),
+    # invalid accesses, one batch each: an error answer (SLVERR/DECERR) becomes a data abort
+    # that the executor records (asynchronous aborts are not masked)
+    accesses = ctx.cfg.accel.get("invalid_accesses",
+                                 [["w", "0x2C"], ["w", "0x80"], ["r", "0x80"]])
+    answers = []
+    for kind, off in accesses:
+        off = int(off, 0) if isinstance(off, str) else int(off)
+        p, a = ctx.new()
+        if kind == "w":
+            p.wr(base + off, 0x12345678)
+        else:
+            p.rd(base + off)
+        p.delay_us(20)                    # an imprecise abort is taken during the delay
+        p.rd(base + 0x7C)
+        r2 = ctx.run(p)
+        if r2 is None:
+            answers.append((kind, off, "hang"))
+            continue
+        answers.append((kind, off, "error answer (abort)" if r2.status == 4 else "OKAY"))
+    p, a = ctx.new()
+    a.set("HVSIZE", HV)                   # 0x80 may alias 0x00: restore a sane HVSIZE
+    ctx.run(p)
+    okay = [x for x in answers if x[2] == "OKAY"]
+    errors = [x for x in answers if x[2].startswith("error")]
+    ctx.record("A8_responses_okay",
+               verdict(len(answers) == len(accesses), len(okay) == len(answers),
+                       len(errors) == len(answers)),
+               "invalid accesses %s; write to the read-only SIMD register left %d; write to "
+               "0x80 then 0x00 = 0x%08X (%s); STM burst of 2 written: %s" % (
+                   ["%s 0x%02X: %s" % x for x in answers], r.val(simd), r.val(alias),
                    "0x80 aliases 0x00" if r.val(alias) == 0x12345678 else "no alias", stm_ok),
-               hypothesis="axi_regs.vhd:499-501,535-537: BRESP/RRESP always OKAY (no SLVERR for "
-                          "read-only or unmapped offsets)")
-
+               hypothesis="axi_regs.vhd:499-501,535-537: BRESP/RRESP always OKAY, also for a "
+                          "write to a read-only register or an offset outside the map; a "
+                          "correct build answers SLVERR (the offsets come from "
+                          "accel.invalid_accesses)",
+               details={"answers": answers})
 
 # =============================================================================== A.9
 def a9_resets(ctx: Context) -> None:
@@ -842,13 +895,14 @@ def a10_counters(ctx: Context) -> None:
     t.load(spm(B), ones)
     t.load(spm(D, 0x1000), three)
     t.load(spm(D, 0x2000), tie)
+    base = ctx.cfg.accel["base"]
+    before = t.p.rdblk(base, 32)
     t.a.exec_safe("BUNDLE", spm(C), spm(A), spm(B), HV)
+    after = t.p.rdblk(base, 32)
+    st = t.a.status_read()                # v2: STATUS with the sticky OVERFLOW flag
     t.a.exec_safe("CLIP", spm(C, 0x8000), spm(D, 0x1000), 0x20004, HV)   # N>>1 = 0x10002
     t.a.exec_safe("CLIP", spm(C, 0x9000), spm(D, 0x2000), 10, HV)        # count = N/2
-    base = ctx.cfg.accel["base"]
-    regs = t.p.rdblk(base, 32)
     s1 = t.store(spm(C), cw * 4)
-    regs_before = None
     s2 = t.store(spm(C, 0x8000), HV)
     s3 = t.store(spm(C, 0x9000), HV)
     r = t.run("A10_counters")
@@ -856,16 +910,24 @@ def a10_counters(ctx: Context) -> None:
         return
     wrapped = bool(np.all(gather(r, s1) == 0))
     trunc = gather(r, s2)
-    named = {0x00: HV, 0x08: None, 0x0C: None, 0x10: None, 0x14: 0}
-    changed = ["0x%02X" % (4 * i) for i in range(13, 32)
-               if int(r[regs][i]) != 0 and 4 * i != 0x7C]
-    ctx.record("A10_bundle_wrap_no_flag", "bug-confirmed" if wrapped else "inconclusive",
-               "BUNDLE of an all-ones HV into counters at 0xFFFF: all counters %s; registers "
-               "that changed: %s" % ("wrapped to 0" if wrapped else "not wrapped", changed or "none"),
-               hypothesis="bundling_unit.vhd:118 wraps modulo 2^CB, no overflow flag")
+    written = {0x00, 0x08, 0x0C, 0x10, 0x14}       # HVSIZE, RS1, RS2, RD, INSTR
+    changed = ["0x%02X" % (4 * i) for i in range(32) if 4 * i not in written and
+               int(r[before][i]) != int(r[after][i])]
+    if st is not None:                    # a build with STATUS: the flag must be set
+        flag = bool(t.a.decode_status(r, st).get("overflow"))
+        how = "STATUS.overflow = %d" % flag
+        sig, good = wrapped and not flag, wrapped and flag
+    else:                                 # v1: no status register; look at every register
+        how = "no status register; registers changed by the BUNDLE: %s" % (changed or "none")
+        sig, good = wrapped and not changed, False
+    ctx.record("A10_bundle_wrap_no_flag", verdict(True, sig, good),
+               "BUNDLE of an all-ones HV into counters at 0xFFFF: all counters %s; %s" % (
+                   "wrapped to 0" if wrapped else "NOT wrapped", how),
+               hypothesis="bundling_unit.vhd:118 wraps modulo 2^CB (that is the spec) but no "
+                          "flag tells it; a correct build sets the sticky OVERFLOW bit of STATUS "
+                          "(driver hook status_read/decode_status)")
     ctx.record("A10_clip_threshold_truncated",
-               "bug-confirmed" if np.all(trunc == 0xFFFFFFFF) else
-               ("bug-not-reproduced" if np.all(trunc == 0) else "inconclusive"),
+               verdict(True, bool(np.all(trunc == 0xFFFFFFFF)), bool(np.all(trunc == 0))),
                "CLIP N=0x20004 on counters = 3: output all %s (threshold truncated to 0x0002 "
                "gives ones, the true threshold 0x10002 gives zeros)" % (
                    "ones" if np.all(trunc == 0xFFFFFFFF) else
@@ -994,13 +1056,15 @@ def as3_sim_during_memld(ctx: Context) -> None:
                ("bug-confirmed" if contention else "bug-not-reproduced"),
                "SIM of 32 KiB, %d trials, error of the distance (SIM minus reference): alone %s; "
                "followed by a 64-row HVMEMLD into the same bank (rows it does not read) %s; "
-               "followed by the same register writes with an empty FIFO, so no scratchpad "
-               "write %s (equal in %d of %d trials). The register writes alone disturb the SIM "
-               "as much: the shared scratchpad is not the cause" % (
+               "followed by the same register writes with an empty FIFO, i.e. no scratchpad "
+               "write, %s (equal in %d of %d trials). %s" % (
                    trials, err["sim_alone"], err["sim_then_memld_same_bank"],
-                   err["no_data_all_writes"], same_without_write, trials) if not contention else
-               "SIM of 32 KiB, %d trials: errors %s with the load, %s without scratchpad writes"
-               % (trials, err["sim_then_memld_same_bank"], err["no_data_all_writes"]),
+                   err["no_data_all_writes"], same_without_write, trials,
+                   "Only the load disturbs the SIM: effect of the shared scratchpad"
+                   if contention else
+                   "The SIM is not disturbed" if not any(disturbed) else
+                   "The register writes alone disturb the SIM too, so an effect of the shared "
+                   "scratchpad cannot be shown"),
                hypothesis="a load that writes the scratchpad while a SIM reads it disturbs the "
                           "SIM (similarity_unit.vhd:84-87 clears the accumulator on a gap in "
                           "its enable)", details=err)
@@ -1059,9 +1123,8 @@ def as4_tlast(ctx: Context) -> None:
         if kind == "after":
             loaded = np.array_equal(gb[:rows * 16], packet[:rows * 16])
             ctx.record("AS4_memld_tlast_after_wsize",
-                       "bug-confirmed" if loaded and nxt_kind.startswith("got") else
-                       ("bug-not-reproduced" if loaded and nxt_kind == "correct" else
-                        "inconclusive"),
+                       verdict(True, loaded and nxt_kind.startswith("got"),
+                               loaded and nxt_kind == "correct"),
                        "packet of %d beats, WSIZE %d beats: declared rows loaded %s; the next "
                        "load (after a GPIO reset) %s" % (rows + 1, rows, loaded, nxt_kind),
                        hypothesis="the load ends on WSIZE, the extra beat stays in the FIFO; no "
@@ -1071,7 +1134,8 @@ def as4_tlast(ctx: Context) -> None:
                 np.array_equal(gb[(rows - 1) * 16:], canary[(rows - 1) * 16:])
             took_next = np.array_equal(gb[(rows - 1) * 16:rows * 16], extra)
             ctx.record("AS4_memld_tlast_before_wsize",
-                       "bug-confirmed" if stopped or took_next else "inconclusive",
+                       verdict(True, stopped and nxt_kind.startswith("got"),
+                               nxt_kind == "correct"),
                        "packet of %d beats, WSIZE %d beats: load %s; next load %s" % (
                            rows - 1, rows, "stopped at TLAST (row %d untouched)" % (rows - 1)
                            if stopped else ("continued into the next packet" if took_next
@@ -1227,13 +1291,16 @@ def n2_search_single_row(ctx: Context) -> None:
 
 
 def n4_full_bank_footprint(ctx: Context) -> None:
-    """A footprint of exactly 64 KiB: the 16-bit checks see 0. Outcome per instruction:
-    destination written or not, and is the core free afterwards (a BIND without reset)?"""
+    """A footprint of exactly 64 KiB: the 16-bit checks see 0. For each instruction the
+    destination is compared with the reference and a BIND without reset shows whether the
+    core is free. The v1 signature is complete: destination untouched, and core free after
+    BUNDLE but busy after CLIP and SEARCH."""
     rng = ctx.rng
     cb = ctx.cfg.generics["COUNTER_BITS"]
     h = 4096
     x, y = rand_words(rng, 32), rand_words(rng, 32)
     exp_bind = ops.bind(x, y)
+    signature = {"BUNDLE": "executed", "CLIP": "lost", "SEARCH": "lost"}   # next instruction
     out = {}
     for op in ("BUNDLE", "CLIP", "SEARCH"):
         t = T(ctx, h)
@@ -1243,15 +1310,23 @@ def n4_full_bank_footprint(ctx: Context) -> None:
             t.load(spm(A), acc)
             t.load(spm(B), hv)
             args, hc = (spm(C), spm(A), spm(B)), 0
+            ref = ref_bundle(acc, hv, cb, ctx.cfg.layout)
+            nout = BANK
         elif op == "CLIP":
             acc = rand_counters(rng, BANK // 4, cb, "small")
             t.load(spm(B), acc)
             args, hc = (spm(C), spm(B), 3), 0
+            ref = ref_clip(acc, 3, cb, ctx.cfg.layout)
+            nout = h
         else:
             am = rand_words(rng, BANK // 4)
+            q = flip_bits(rng, am[5 * 1024:6 * 1024], 100)
             t.load(spm(B), am)
-            t.load(spm(A), flip_bits(rng, am[5 * 1024:6 * 1024], 100))
+            t.load(spm(A), q)
             args, hc = (spm(C), spm(A), spm(B)), BANK
+            ref = np.full(16, SENT, np.uint32)
+            ref[0] = ops.search(q, am.reshape(16, 1024))[0]
+            nout = 64
         t.load(spm(C), np.full(BANK // 4, SENT, np.uint32))
         t.load(spm(D), np.full(64, SENT, np.uint32))
         # probe BIND operands in banks the instruction does not use (SPM_A is full for BUNDLE)
@@ -1263,37 +1338,37 @@ def n4_full_bank_footprint(ctx: Context) -> None:
         t.raw("BIND", spm(D), xa, ya, settle=50)            # no reset: is the core free?
         t.a.gpio_reset()
         t.raw("BIND", spm(D, HV), xa, ya, settle=50)        # after the reset
-        sc = t.store(spm(C), 64 if op == "SEARCH" else (h * cb if op == "BUNDLE" else h))
+        sc = t.store(spm(C), nout)
         sd = t.store(spm(D), 2 * HV)
         r = t.run("N4_%s_64k" % op.lower())
         if r is None:
             return
         gc, gd = gather(r, sc), gather(r, sd).reshape(2, 32)
-        out[op] = {"destination": "untouched" if np.all(gc == SENT) else "written",
+        out[op] = {"destination": "untouched" if np.all(gc == SENT) else
+                   ("= reference" if np.array_equal(gc, ref) else "wrong"),
                    "next_without_reset": "executed" if np.array_equal(gd[0], exp_bind) else
                    ("lost" if np.all(gd[0] == SENT) else "other"),
                    "after_reset": "executed" if np.array_equal(gd[1], exp_bind) else "lost"}
     for op, tag in (("BUNDLE", "N4.bundle_64k"), ("CLIP", "N4.clip_64k"),
                     ("SEARCH", "N4.search_64k")):
         o = out[op]
-        ok_after = o["after_reset"] == "executed"
+        sig = o["destination"] == "untouched" and o["next_without_reset"] == signature[op]
+        good = o["destination"] == "= reference" and o["next_without_reset"] == "executed"
         ctx.record("N4_%s_64k" % op.lower(),
-                   "inconclusive" if not ok_after else
-                   ("bug-confirmed" if o["destination"] == "untouched" else "bug-not-reproduced"),
+                   verdict(o["after_reset"] == "executed", sig, good),
                    "%s with a footprint of exactly 64 KiB: destination %s; a BIND right after, "
-                   "without reset: %s%s; after a GPIO reset: %s" % (
-                       op, o["destination"], o["next_without_reset"],
-                       " (the core stays busy)" if o["next_without_reset"] == "lost" else
-                       " (the core is idle)", o["after_reset"]),
+                   "without reset: %s; after a GPIO reset: %s" % (
+                       op, o["destination"], o["next_without_reset"], o["after_reset"]),
                    hypothesis={"BUNDLE": "exception_ctrl.vhd:259,276: HVSIZE_READ/HVSIZE_WRITE "
-                                         "(15 downto 0) = 0 -> back to hdc_init, nothing done",
+                                         "(15 downto 0) = 0 -> back to hdc_init, nothing done, "
+                                         "core free",
                                "CLIP": "exception_ctrl.vhd:299 no read, :313 HVSIZE_WRITE = "
                                        "HVSIZE (exec_ctrl.vhd:214) > 0 keeps hdc_exec: busy "
-                                       "forever",
+                                       "until rst_ni",
                                "SEARCH": "exception_ctrl.vhd:455 no read, :477 HVSIZE_WRITE = 4 "
-                                         "(exec_ctrl.vhd:207) keeps hdc_exec: busy forever"}[op],
+                                         "(exec_ctrl.vhd:207) keeps hdc_exec: busy until "
+                                         "rst_ni"}[op],
                    details=o, defect=tag)
-
 
 TESTS = [
     ("A1_no_status_register", a1_no_status),
