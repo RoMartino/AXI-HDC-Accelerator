@@ -112,9 +112,14 @@ class Board:
         self.xsdb = XsdbSession(self.cfg.xsdb, log_path=os.path.join(self.log_dir, "xsdb.log"))
         url = self.cfg.jtag.get("url")
         self.E("connect" + (" -url %s" % url if url else ""), timeout=60)
-        listing = self.E("targets")
         fpga = self.cfg.jtag.get("fpga", "xc7z020")
-        if fpga not in listing:
+        # right after another session the cable may take a moment to enumerate its targets
+        for attempt in range(6):
+            listing = self.E("targets")
+            if fpga in listing:
+                break
+            time.sleep(2.0)
+        else:
             raise SystemExit("no %s on the JTAG chain:\n%s" % (fpga, listing))
 
     def bringup(self) -> None:

@@ -92,8 +92,8 @@ def verdict(control_ok: bool, signature: bool, correct: bool) -> str:
 # =============================================================================== A.1
 def a1_no_status(ctx: Context) -> None:
     """No register tells busy/done/error. A long BUNDLE (512 counter rows, 5.3-6.7 us) is
-    started, 12 registers are read back to back (about 3.6 us), then a probe BIND is written:
-    if the probe is lost, the BUNDLE was still running during all 12 reads. Three trials cover
+    started, 8 registers are read back to back (about 2.4 us), then a probe BIND is written:
+    if the probe is lost, the BUNDLE was still running during all 8 reads. Four trials cover
     the 32 registers."""
     h = 2048
     cb = ctx.cfg.generics["COUNTER_BITS"]
@@ -104,9 +104,9 @@ def a1_no_status(ctx: Context) -> None:
     px, py = rand_words(ctx.rng, 16), rand_words(ctx.rng, 16)
     t.load(spm(C, 0xF000), px)
     t.load(spm(B, 0xF000), py)
-    t.load(spm(D, 0x8000), np.full(3 * 16, SENT, np.uint32))
+    t.load(spm(D, 0x8000), np.full(4 * 16, SENT, np.uint32))
     R = t.a.reg
-    groups = [list(range(0, 12)), list(range(12, 24)), list(range(24, 32))]
+    groups = [list(range(i, min(i + 8, 32))) for i in range(0, 32, 8)]
     trials = []
     for j, regs in enumerate(groups):
         t.a.gpio_reset()
@@ -122,14 +122,14 @@ def a1_no_status(ctx: Context) -> None:
         t.p.delay_us(400)
         idle = t.p.rdblk(base, 32)
         trials.append((regs, hs, idle))
-    probes = t.store(spm(D, 0x8000), 3 * 64)
+    probes = t.store(spm(D, 0x8000), 4 * 64)
     r = t.run("A1_no_status_register")
     if r is None:
         return
     hz = ctx.board.timer_hz
     written = {0x00, 0x08, 0x0C, 0x10, 0x14}     # HVSIZE, RS1, RS2, RD, INSTR
     changed, lost, window = [], [], []
-    pr = gather(r, probes).reshape(3, 16)
+    pr = gather(r, probes).reshape(4, 16)
     for j, (regs, hs, idle) in enumerate(trials):
         v = r[hs]
         busy_vals = v[1:1 + len(regs)]
@@ -145,11 +145,13 @@ def a1_no_status(ctx: Context) -> None:
     verdict = ("inconclusive" if not during else
                "bug-confirmed" if not changed else "bug-not-reproduced")
     ctx.record("A1_no_status_register", verdict,
-               "the 32 registers read in 3 groups of <= 12 within %.1f-%.1f us of a BUNDLE of 512 "
-               "counter rows; the probe BIND written after each group was lost every time "
-               "(%s), so every read happened while the BUNDLE ran. Registers whose value "
+               "the 32 registers read in 4 groups of 8 within %.1f-%.1f us of a BUNDLE of 512 "
+               "counter rows; probe BIND after each group lost: %s (%s). Registers whose value "
                "differs from the idle value: %s; performance counters 0x34-0x48: %s" % (
-                   min(window), max(window), lost, changed or "none", perf),
+                   min(window), max(window), lost,
+                   "every read happened while the BUNDLE ran" if during else
+                   "some reads came after the BUNDLE: no conclusion",
+                   changed or "none", perf),
                hypothesis="axi_regs.vhd:546-585: no status register; done/busy not wired in V9")
 
 
