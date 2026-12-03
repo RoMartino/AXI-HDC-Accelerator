@@ -21,7 +21,7 @@ from hdcjtag import program as P
 from hdcjtag.suite import Context, words_diff
 
 from .common import (A, B, C, D, bulk_load, bulk_store, flip_bits, gather, rand_counters,
-                     rand_words, v1_bundle, v1_clip, xfers_ok)
+                     rand_words, ref_bundle, ref_clip, xfers_ok)
 
 BANK = 0x10000
 HV = 128
@@ -61,6 +61,12 @@ class T:
             return None
         return r
 
+    def plain(self, op: str, rd: int, rs1: int, rs2: int, hvsize: int = HV, hvclass: int = 0,
+              settle: Optional[int] = None) -> None:
+        """GPIO reset, then the instruction, without the guards of the protocol."""
+        self.a.gpio_reset()
+        self.raw(op, rd, rs1, rs2, settle=settle, hvsize=hvsize, hvclass=hvclass)
+
     def raw(self, op: str, rd: int, rs1: int, rs2: int, settle: Optional[int] = None,
             hvsize: int = HV, hvclass: int = 0) -> None:
         """Issue without a reset before (HVSIZE/HVCLASS as given)."""
@@ -83,40 +89,66 @@ def verdict(control_ok: bool, signature: bool, correct: bool) -> str:
 
 # =============================================================================== A.1
 def a1_no_status(ctx: Context) -> None:
-    """No register tells busy/done/error: sample all 32 registers while a long BUNDLE runs."""
+    """No register tells busy/done/error. A long BUNDLE (512 counter rows, 5.3-6.7 us) is
+    started, 12 registers are read back to back (about 3.6 us), then a probe BIND is written:
+    if the probe is lost, the BUNDLE was still running during all 12 reads. Three trials cover
+    the 32 registers."""
     h = 2048
     cb = ctx.cfg.generics["COUNTER_BITS"]
+    base = ctx.cfg.accel["base"]
     t = T(ctx, h)
     t.load(spm(A), rand_counters(ctx.rng, h * cb // 4, cb, "small"))
     t.load(spm(B), rand_words(ctx.rng, h // 4))
-    t.a.gpio_reset()
-    base = ctx.cfg.accel["base"]
-    idle = t.p.rdblk(base, 32)
+    px, py = rand_words(ctx.rng, 16), rand_words(ctx.rng, 16)
+    t.load(spm(C, 0xF000), px)
+    t.load(spm(B, 0xF000), py)
+    t.load(spm(D, 0x8000), np.full(3 * 16, SENT, np.uint32))
     R = t.a.reg
-    items = [(P.SEQ_WR, R("RD"), spm(C)), (P.SEQ_WR, R("RS1"), spm(A)), (P.SEQ_WR, R("RS2"), spm(B)),
-             (P.SEQ_WR, R("INSTR"), ctx.cfg.op("BUNDLE")), (P.SEQ_TS, 0, 0)]
-    for _ in range(2):
-        items += [(P.SEQ_RD, base + 4 * i, 0) for i in range(32)]
-    items.append((P.SEQ_TS, 0, 0))
-    busy = t.p.seq(items)
-    t.p.delay_us(400)
-    after = t.p.rdblk(base, 32)
+    groups = [list(range(0, 12)), list(range(12, 24)), list(range(24, 32))]
+    trials = []
+    for j, regs in enumerate(groups):
+        t.a.gpio_reset()
+        t.a.set("HVSIZE", h)
+        seq = [(P.SEQ_WR, R("RD"), spm(C)), (P.SEQ_WR, R("RS1"), spm(A)),
+               (P.SEQ_WR, R("RS2"), spm(B)), (P.SEQ_WR, R("INSTR"), ctx.cfg.op("BUNDLE")),
+               (P.SEQ_TS, 0, 0)]
+        seq += [(P.SEQ_RD, base + 4 * i, 0) for i in regs]
+        seq += [(P.SEQ_TS, 0, 0), (P.SEQ_WR, R("RD"), spm(D, 0x8000 + 64 * j)),
+                (P.SEQ_WR, R("RS1"), spm(C, 0xF000)), (P.SEQ_WR, R("RS2"), spm(B, 0xF000)),
+                (P.SEQ_WR, R("HVSIZE"), 64), (P.SEQ_WR, R("INSTR"), ctx.cfg.op("BIND"))]
+        hs = t.p.seq(seq)
+        t.p.delay_us(400)
+        idle = t.p.rdblk(base, 32)
+        trials.append((regs, hs, idle))
+    probes = t.store(spm(D, 0x8000), 3 * 64)
     r = t.run("A1_no_status_register")
     if r is None:
         return
-    s = r[busy]
-    sample_us = (int(s[-1]) - int(s[0])) / ctx.board.timer_hz * 1e6
-    b1, b2 = s[1:33], s[33:65]
-    written = {0x08, 0x0C, 0x10, 0x14}     # RS1, RS2, RD, INSTR (written by the sequence)
-    changed = sorted(4 * i for i in range(32) if 4 * i not in written and
-                     (int(b1[i]) != int(r[idle][i]) or int(b2[i]) != int(r[after][i])))
-    perf = [int(v) for v in r[after][13:19]]
-    ctx.record("A1_no_status_register", "bug-confirmed" if not changed else "bug-not-reproduced",
-               "64 reads of the 32 registers during a 2048-B BUNDLE (%.1f us of sampling, op "
-               "~%d rows): registers that differ busy vs idle: %s; perf counters 0x34-0x48: %s"
-               % (sample_us, h * cb // 64, ["0x%02X" % c for c in changed] or "none", perf),
-               hypothesis="axi_regs.vhd:546-585: no status register; done/busy not wired in V9",
-               details={"idle": r[idle], "busy1": b1, "busy2": b2, "after": r[after]})
+    hz = ctx.board.timer_hz
+    written = {0x00, 0x08, 0x0C, 0x10, 0x14}     # HVSIZE, RS1, RS2, RD, INSTR
+    changed, lost, window = [], [], []
+    pr = gather(r, probes).reshape(3, 16)
+    for j, (regs, hs, idle) in enumerate(trials):
+        v = r[hs]
+        busy_vals = v[1:1 + len(regs)]
+        window.append((int(v[1 + len(regs)]) - int(v[0])) / hz * 1e6)
+        lost.append(bool(np.all(pr[j] == SENT)))
+        for k, i in enumerate(regs):
+            if 4 * i in written:
+                continue
+            if int(busy_vals[k]) != int(r[idle][i]):
+                changed.append("0x%02X" % (4 * i))
+    during = all(lost)
+    perf = [int(v) for v in r[trials[-1][2]][13:19]]
+    verdict = ("inconclusive" if not during else
+               "bug-confirmed" if not changed else "bug-not-reproduced")
+    ctx.record("A1_no_status_register", verdict,
+               "the 32 registers read in 3 groups of <= 12 within %.1f-%.1f us of a BUNDLE of 512 "
+               "counter rows; the probe BIND written after each group was lost every time "
+               "(%s), so every read happened while the BUNDLE ran. Registers whose value "
+               "differs from the idle value: %s; performance counters 0x34-0x48: %s" % (
+                   min(window), max(window), lost, changed or "none", perf),
+               hypothesis="axi_regs.vhd:546-585: no status register; done/busy not wired in V9")
 
 
 def a1_live_operands(ctx: Context) -> None:
@@ -129,7 +161,7 @@ def a1_live_operands(ctx: Context) -> None:
     for label, gap_us in (("immediate", 0), ("after_5us", 5)):
         acc = rand_counters(ctx.rng, cw, cb, "small")
         hv = rand_words(ctx.rng, h // 4)
-        exp = v1_bundle(acc, hv, cb)
+        exp = ref_bundle(acc, hv, cb, ctx.cfg.layout)
         t = T(ctx, h)
         t.load(spm(A), acc)
         t.load(spm(B), hv)
@@ -270,8 +302,10 @@ def a3_read_same_stuck(ctx: Context) -> None:
                    w0, rest, " -> as soon as RD/RS1/RS2 became legal the refused BIND ran with "
                    "the SIM's operands, then the SIM ran too" if both else ""),
                hypothesis="exception_ctrl.vhd:139,219: busy stays latched in hdc_init and the "
-                          "checks re-run every cycle on the live registers; when they pass, the "
-                          "core enters hdc_exec with the opcode of the refused instruction")
+                          "checks re-run every cycle on the live registers; the FU enable armed "
+                          "by the refused pulse is cleared only when busy drops "
+                          "(pipeline_ctrl.vhd:245-252), so when the checks pass the core "
+                          "enters hdc_exec and runs the refused instruction")
 
 
 def a3_hvsize_zero(ctx: Context) -> None:
@@ -305,7 +339,8 @@ def a3_hvsize_zero(ctx: Context) -> None:
                "written afterwards (no new instruction): %s" % (
                    res["reset_after"], res["hvsize_written_later"]),
                hypothesis="exception_ctrl.vhd:149: HVSIZE=0 leaves the FSM in hdc_init with busy "
-                          "latched; the check re-runs on the live HVSIZE")
+                          "latched; the check re-runs on the live HVSIZE and the armed FU "
+                          "enable stays (pipeline_ctrl.vhd:245-252)")
 
 
 def a3_false_exception_clip(ctx: Context) -> None:
@@ -313,7 +348,7 @@ def a3_false_exception_clip(ctx: Context) -> None:
     cb = ctx.cfg.generics["COUNTER_BITS"]
     acc = rand_counters(ctx.rng, HV * cb // 4, cb, "small")
     N = 7
-    exp = v1_clip(acc, N, cb)
+    exp = ref_clip(acc, N, cb, ctx.cfg.layout)
     t = T(ctx)
     t.load(spm(A), acc)
     t.load(spm(C), acc)
@@ -343,7 +378,7 @@ def a3_missed_overflow_bundle(ctx: Context) -> None:
     bankA = rand_counters(ctx.rng, BANK // 4, cb, "small")
     hv = rand_words(ctx.rng, 32)
     acc_wrap = np.concatenate([bankA[off // 4:], bankA[:cw - (BANK - off) // 4]])
-    exp_wrap = v1_bundle(acc_wrap, hv, cb)
+    exp_wrap = ref_bundle(acc_wrap, hv, cb, ctx.cfg.layout)
     t = T(ctx)
     t.load(spm(A), bankA)
     t.load(spm(B), hv)
@@ -360,7 +395,8 @@ def a3_missed_overflow_bundle(ctx: Context) -> None:
     wrapped = np.array_equal(np.concatenate([tail, head]), exp_wrap)
     written = not np.all(tail == SENT)
     ctx.record("A3_missed_overflow_bundle",
-               "bug-confirmed" if written else "bug-not-reproduced",
+               "bug-confirmed" if written and wrapped else
+               ("bug-not-reproduced" if not written else "fail"),
                "BUNDLE at offset 0x%X (32 counter rows, 8 fit): no exception, executed: %s; "
                "rows past the end wrap to offset 0 of the same banks: %s" % (
                    off, written, wrapped),
@@ -545,14 +581,14 @@ def a6_partial_rows(ctx: Context) -> None:
     sim = int(gather(r, s1)[0])
     d96, d128 = ops.hamming(x[:24], y[:24]), ops.hamming(x, y)
     clip_out = gather(r, s2)
-    exp_clip = v1_clip(acc[:HV * cb // 4], 3, cb)
+    exp_clip = ref_clip(acc[:HV * cb // 4], 3, cb, ctx.cfg.layout)
     clip_rows = ["ok" if np.array_equal(clip_out[16 * i:16 * i + 16], exp_clip[16 * i:16 * i + 16])
                  else ("untouched" if np.all(clip_out[16 * i:16 * i + 16] == SENT) else "wrong")
                  for i in range(2)]
     bind_after = gather(r, s3)
     stuck = bool(np.all(bind_after == SENT))
     b_noreset, b_reset = gather(r, s4), gather(r, s5)
-    exp_b = v1_bundle(acc[:HV * cb // 4], hv2, cb)
+    exp_b = ref_bundle(acc[:HV * cb // 4], hv2, cb, ctx.cfg.layout)
     ctx.record("A6_partial_rows_sim", "bug-confirmed" if sim == d128 and sim != d96 else
                ("bug-not-reproduced" if sim == d96 else "inconclusive"),
                "SIM with HVSIZE=96: %d (true distance over 96 B: %d, over 2 full rows: %d)" % (
@@ -869,53 +905,119 @@ def as2_first_after_axi_reset(ctx: Context) -> None:
                 "untouched" if np.all(row0 == SENT) else
                 "zeros" if not row0.any() else "other")
         res[variant] = {"row0": kind, "row1_ok": bool(np.array_equal(g[16:], exp[16:]))}
-    bug = res["pl_reset_then_bind"]["row0"] != "ok"
+    first = res["pl_reset_then_bind"]
+    sig = first["row0"] == "zeros" and first["row1_ok"]
+    ctl = res["pl_reset_store_then_bind"]["row0"] == "ok"
     ctx.record("AS2_first_instr_after_axi_reset",
-               "bug-confirmed" if bug else "bug-not-reproduced",
+               "inconclusive" if not ctl else ("bug-confirmed" if sig else
+                                               ("bug-not-reproduced" if first["row0"] == "ok"
+                                                and first["row1_ok"] else "fail")),
                "first BIND after a PL (AXI) reset: row 0 %s, row 1 ok %s; with one HVMEMSTR "
                "between the reset and the BIND: row 0 %s" % (
                    res["pl_reset_then_bind"]["row0"], res["pl_reset_then_bind"]["row1_ok"],
                    res["pl_reset_store_then_bind"]["row0"]),
-               hypothesis="S00_AXI.vhd:537 (audit, suspected): after an AXI reset the first "
-                          "compute instruction reads its first row wrongly", details=res)
+               hypothesis="after an AXI reset r_AXI_HDC_INSTR_replicate = 0 forces the bank "
+                          "selects rs1/rs2/rd_to_sc to 0 (S00_AXI.vhd:510,537-545); they are "
+                          "registered, so in the first cycle of the first instruction they are "
+                          "still 0 and row 0 is read from no bank", details=res)
 
 
 def as3_sim_during_memld(ctx: Context) -> None:
+    """A SIM and an HVMEMLD that share a bank but not its rows (the load goes into SPM_A +
+    0x8000, the bank of the SIM's RS1, so the bank select does not move). Controls: the same
+    register writes with an empty FIFO (nothing is written in the scratchpad), and each of the
+    three writes of the load alone. Five trials, new data each time."""
     rng = ctx.rng
-    h = 4096
-    x, y = rand_words(rng, h // 4), rand_words(rng, h // 4)
-    d = ops.hamming(x, y)
-    res = {}
-    for order in ("memld_then_sim", "sim_then_memld"):
-        t = T(ctx, h)
-        t.load(spm(A), x)
-        t.load(spm(B), y)
-        big = rand_words(rng, 1023 * 16)
-        src = t.a.tx_put(big)
-        t.a.gpio_reset()
-        t.a.mm2s_start(src, 1023 * 64)        # the FIFO fills up
-        t.x.append(t.a.mm2s_wait())
-        R_ = t.a.reg
-        memld = [(P.SEQ_WR, R_("WSIZE"), 1023 * 64), (P.SEQ_WR, R_("RS1"), spm(D)),
-                 (P.SEQ_WR, R_("INSTR"), ctx.cfg.op("MEMLD"))]
-        sim = [(P.SEQ_WR, R_("RD"), spm(C)), (P.SEQ_WR, R_("RS1"), spm(A)),
-               (P.SEQ_WR, R_("RS2"), spm(B)), (P.SEQ_WR, R_("INSTR"), ctx.cfg.op("SIM"))]
-        t.p.seq(memld + sim if order == "memld_then_sim" else sim + memld)
-        t.p.delay_us(500)
-        t.a.gpio_reset()
-        s = t.store(spm(C), 64)
-        sd = t.store(spm(D), 1023 * 64)
-        r = t.run("AS3_sim_during_memld")
-        if r is None:
-            return
-        res[order] = {"sim": int(gather(r, s)[0]), "memld_ok": bool(np.array_equal(gather(r, sd), big))}
-    ok = all(v["sim"] == d for v in res.values())
-    ctx.record("AS3_sim_during_memld", "bug-not-reproduced" if ok else "bug-confirmed",
-               "SIM of D=32768 (ref %d) issued together with a 1023-beat HVMEMLD into SPM_D: %s" % (
-                   d, res),
-               hypothesis="similarity_unit.vhd:86 clears the accumulator on any gap in its enable "
-                          "(a gap appears if the scratchpad is shared with a load)")
-
+    h = 32768                     # 512 rows: about 5.6 us, certainly longer than the issue
+    trials = max(2, ctx.n(5))
+    variants = ("sim_alone", "sim_then_memld_same_bank", "memld_then_sim_same_bank",
+                "no_data_all_writes", "no_data_wsize_only", "no_data_rs1_only",
+                "no_data_instr_only", "sim_then_memld_other_bank")
+    res = {k: [] for k in variants}
+    for _ in range(trials):
+        x, y = rand_words(rng, h // 4), rand_words(rng, h // 4)
+        d = ops.hamming(x, y)
+        for variant in variants:
+            t = T(ctx, h)
+            t.load(spm(A), x)                     # SIM rs1 = SPM_A + 0 .. 0x7FFF
+            t.load(spm(B), y)
+            t.load(spm(A, 0x8000), np.full(64 * 16, SENT, np.uint32))
+            t.load(spm(D), np.full(64 * 16, SENT, np.uint32))
+            t.load(spm(C), np.full(16, SENT, np.uint32))
+            pkt = rand_words(rng, 64 * 16)
+            R = t.a.reg
+            sim = [(P.SEQ_WR, R("RD"), spm(C)), (P.SEQ_WR, R("RS1"), spm(A)),
+                   (P.SEQ_WR, R("RS2"), spm(B)), (P.SEQ_WR, R("INSTR"), ctx.cfg.op("SIM"))]
+            target = spm(D) if variant.endswith("other_bank") else spm(A, 0x8000)
+            w_wsize = (P.SEQ_WR, R("WSIZE"), 64 * 64)
+            w_rs1 = (P.SEQ_WR, R("RS1"), target)
+            w_instr = (P.SEQ_WR, R("INSTR"), ctx.cfg.op("MEMLD"))
+            t.a.gpio_reset()
+            t.a.set("HVSIZE", h)
+            t.a.set("WSIZE", 0)
+            with_data = variant in ("sim_then_memld_same_bank", "memld_then_sim_same_bank",
+                                    "sim_then_memld_other_bank")
+            if with_data:
+                src = t.a.tx_put(pkt)
+                t.a.mm2s_start(src, 64 * 64)          # the packet waits in the FIFO
+                t.x.append(t.a.mm2s_wait())
+            extra = {"sim_alone": [], "no_data_wsize_only": [w_wsize],
+                     "no_data_rs1_only": [w_rs1], "no_data_instr_only": [w_instr]}.get(
+                         variant, [w_wsize, w_rs1, w_instr])
+            if variant == "memld_then_sim_same_bank":
+                t.p.seq(extra + sim)
+            else:
+                t.p.seq(sim + extra)
+            t.p.delay_us(300)
+            t.a.gpio_reset()
+            sc = t.store(spm(C), 64)
+            sl = t.store(target, 64 * 64)
+            r = t.run("AS3_sim_during_memld")
+            if r is None:
+                return
+            got_load = gather(r, sl)
+            res[variant].append((int(gather(r, sc)[0]) - d,
+                                 bool(np.array_equal(got_load, pkt)) if with_data
+                                 else bool(np.all(got_load == SENT))))
+    err = {k: [e for e, _ in v] for k, v in res.items()}
+    ctl = all(e == 0 for e in err["sim_alone"]) and all(e == 0 for e in
+                                                        err["memld_then_sim_same_bank"])
+    loads_ok = all(ok for v in res.values() for _, ok in v)
+    disturbed = [e != 0 for e in err["sim_then_memld_same_bank"]]
+    same_without_write = sum(1 for a_, b_ in zip(err["sim_then_memld_same_bank"],
+                                                 err["no_data_all_writes"]) if a_ == b_)
+    # contention is shown only if the load disturbs the SIM while the same register writes
+    # without any scratchpad write do not; if both disturb it, the register writes explain it
+    contention = any(disturbed) and all(e == 0 for e in err["no_data_all_writes"])
+    ctx.record("AS3_sim_during_memld",
+               "inconclusive" if not (ctl and loads_ok) else
+               ("bug-confirmed" if contention else "bug-not-reproduced"),
+               "SIM of 32 KiB, %d trials, error of the distance (SIM minus reference): alone %s; "
+               "followed by a 64-row HVMEMLD into the same bank (rows it does not read) %s; "
+               "followed by the same register writes with an empty FIFO, so no scratchpad "
+               "write %s (equal in %d of %d trials). The register writes alone disturb the SIM "
+               "as much: the shared scratchpad is not the cause" % (
+                   trials, err["sim_alone"], err["sim_then_memld_same_bank"],
+                   err["no_data_all_writes"], same_without_write, trials) if not contention else
+               "SIM of 32 KiB, %d trials: errors %s with the load, %s without scratchpad writes"
+               % (trials, err["sim_then_memld_same_bank"], err["no_data_all_writes"]),
+               hypothesis="a load that writes the scratchpad while a SIM reads it disturbs the "
+                          "SIM (similarity_unit.vhd:84-87 clears the accumulator on a gap in "
+                          "its enable)", details=err)
+    ctx.record("A1_live_rs1_by_memld",
+               "inconclusive" if not ctl else
+               ("bug-confirmed" if any(e != 0 for e in err["sim_then_memld_other_bank"])
+                else "bug-not-reproduced"),
+               "register writes of an HVMEMLD during a SIM, error of the distance per trial: "
+               "RS1 into another bank %s; WSIZE + RS1 (same bank) + INSTR %s; only WSIZE %s; "
+               "only RS1 in the same bank %s; only INSTR=MEMLD %s" % (
+                   err["sim_then_memld_other_bank"], err["no_data_all_writes"],
+                   err["no_data_wsize_only"], err["no_data_rs1_only"],
+                   err["no_data_instr_only"]),
+               hypothesis="a running SIM re-decodes its bank selects every cycle from the live "
+                          "registers (S00_AXI.vhd:505-547, exec_ctrl.vhd:284-286); a MEMLD "
+                          "pulse blanks the RS2/RD selects for one cycle (S00_AXI.vhd:516)",
+               details=err)
 
 def as4_tlast(ctx: Context) -> None:
     rng = ctx.rng
@@ -978,67 +1080,118 @@ def as4_tlast(ctx: Context) -> None:
 
 
 # =============================================================================== N1-N4
-def _search_set(rng, n, best, h=HV):
-    q = rand_words(rng, h // 4)
-    cls = np.stack([flip_bits(rng, q, 5 + 3 * i) for i in range(n)])
-    cls[best] = q
-    return q, cls
-
-
 def n1_n3_search_after(ctx: Context) -> None:
-    """SEARCH whose answer is class 0, preceded (with a GPIO reset in between) by another
-    instruction."""
+    """How wrong is the class-0 distance of a SEARCH preceded, with a GPIO reset in between, by
+    another instruction (no protocol guard)?
+
+    Method: class 0 = c0 and class 1 = c0 with s bits flipped (s = D/2); the other classes are
+    random (far). The query is c0 with t of those s bits flipped, so the true distances are t
+    (class 0) and s - t (class 1): the right answer is 0 for t <= s/2 and 1 above. If the
+    hardware adds e to the class-0 distance, the answer turns to 1 as soon as t + e > s - t.
+    With t0 the largest t answered 0 and t1 the next t of the grid (answered 1):
+    s - 2 t1 < e <= s - 2 t0. Sizes 128-1024 B, 2-26 classes, previous instruction BIND
+    (control), SEARCH, BUNDLE, CLIP."""
     rng = ctx.rng
     cb = ctx.cfg.generics["COUNTER_BITS"]
-    res = {}
-    reps = ctx.n(20)
-    for prev in ("store", "bind", "search", "bundle", "sim", "clip", "perm"):
-        t = T(ctx)
-        n = 5
-        qs, ams = [], []
-        for i in range(reps):
-            q, cls = _search_set(rng, n, best=0)
-            qs.append(q)
-            ams.append(cls)
-        t.load(spm(A), np.concatenate(qs))
-        t.load(spm(B), np.concatenate([c.reshape(-1) for c in ams]))
-        t.load(spm(D), rand_counters(rng, HV * cb // 4, cb, "small"))
-        for i in range(reps):
-            if prev == "bind":
-                t.a.exec_safe("BIND", spm(C, 0x8000), spm(A), spm(B), HV)
-            elif prev == "search":
-                t.a.exec_safe("SEARCH", spm(C, 0x8000), spm(A), spm(B), HV, hvclass=n * HV)
-            elif prev == "bundle":
-                t.a.exec_safe("BUNDLE", spm(C, 0x8000), spm(D), spm(A), HV)
-            elif prev == "sim":
-                t.a.exec_safe("SIM", spm(C, 0x8000), spm(A), spm(B), HV)
-            elif prev == "clip":
-                t.a.exec_safe("CLIP", spm(C, 0x8000), spm(D), 3, HV)
-            elif prev == "perm":
-                t.a.exec_safe("PERM", spm(C, 0x8000), spm(A), 1, HV)
-            else:
-                t.x.append(t.a.store(spm(A), 64))
-            t.a.exec_safe("SEARCH", spm(C, 64 * i), spm(A, HV * i), spm(B, n * HV * i), HV,
-                          hvclass=n * HV)
-        s = t.store(spm(C), 64 * reps)
+    prevs = ("BIND", "SEARCH", "BUNDLE", "CLIP")
+    errors = {}       # (h, n, prev) -> (e_low, e_high) or "unbounded"
+    sizes = (128, 192, 256, 512, 1024)
+    for h in sizes:
+        d = 8 * h
+        s = d // 2
+        c0 = rand_words(rng, h // 4)
+        S = rng.choice(d, size=s, replace=False)
+        c1 = c0.copy()
+        for i in S:
+            c1[i // 32] ^= np.uint32(1 << (int(i) % 32))
+        ts = sorted(set(list(range(0, s + 1, max(1, s // 32))) +
+                        list(range(s // 2 - 8, s // 2 + 9, 2))))
+        queries = []
+        for tt in ts:
+            q = c0.copy()
+            for i in S[:tt]:
+                q[i // 32] ^= np.uint32(1 << (int(i) % 32))
+            queries.append(q)
+        t = T(ctx, h)
+        t.load(spm(A), np.concatenate(queries))
+        ams, aoff = {}, 0
+        for n in (2, 5, 13, 26):
+            am = np.concatenate([c0, c1, rand_words(rng, (n - 2) * h // 4)])
+            ams[n] = aoff
+            t.load(spm(B, aoff), am)
+            aoff += n * h
+        t.load(spm(D), rand_counters(rng, h * cb // 4, cb, "small"))
+        slots, slot = [], 0
+        for n in (2, 5, 13, 26):
+            for prev in prevs:
+                for j, tt in enumerate(ts):
+                    q = spm(A, j * h)
+                    # the previous instruction writes in SPM_D, the results go to SPM_C
+                    if prev == "BIND":
+                        t.plain("BIND", spm(D, 0xC000), q, spm(B, ams[n]), hvsize=h)
+                    elif prev == "SEARCH":
+                        t.plain("SEARCH", spm(D, 0xF000), q, spm(B, ams[n]), hvsize=h,
+                                hvclass=n * h)
+                    elif prev == "BUNDLE":
+                        t.plain("BUNDLE", spm(D, 0x8000), spm(D), q, hvsize=h)
+                    else:
+                        t.plain("CLIP", spm(D, 0xC000), spm(D), 3, hvsize=h)
+                    t.plain("SEARCH", spm(C, 64 * slot), q, spm(B, ams[n]), hvsize=h,
+                            hvclass=n * h)
+                    slots.append((n, prev, tt, slot))
+                    slot += 1
+        st = t.store(spm(C), 64 * slot)
         r = t.run("N1_N3_search_after")
         if r is None:
             return
-        got = gather(r, s).reshape(reps, 16)[:, 0]
-        res[prev] = int(np.sum(got == 0))
-    ctl = res["store"] == reps and res["bind"] == reps
-    ctx.record("N1_search_after_search",
-               verdict(ctl, res["search"] < reps, res["search"] == reps),
-               "SEARCH with the exact match in class 0, GPIO reset before it; correct answers out "
-               "of %d by previous instruction: %s" % (reps, res),
-               hypothesis="P2 N1: after SEARCH the AMSIZE pipeline registers follow HVSIZE while "
-                          "idle; the next SEARCH scores class 0 against a misaligned query",
-               details=res)
-    ctx.record("N3_search_after_bundle",
-               verdict(ctl, res["bundle"] < reps, res["bundle"] == reps),
-               "same, previous instruction BUNDLE: %d/%d correct" % (res["bundle"], reps),
-               hypothesis="P2 N3: the stale HVSIZE_READ_lat of BUNDLE (HVSIZE x CB) rewinds the "
-                          "query pointer too early in class 0", details=res)
+        g = gather(r, st).reshape(slot, 16)[:, 0]
+        for n in (2, 5, 13, 26):
+            for prev in prevs:
+                seq = [(tt, int(g[sl])) for nn, pp, tt, sl in slots if nn == n and pp == prev]
+                bad = [(tt, a) for tt, a in seq if a not in (0, 1)]
+                zeros = [tt for tt, a in seq if a == 0]
+                if bad:
+                    errors[(h, n, prev)] = "answers outside {0,1}: %s" % bad[:3]
+                elif not zeros:
+                    errors[(h, n, prev)] = ">= %d" % s            # always class 1
+                else:
+                    t0 = max(zeros)
+                    later = [tt for tt in ts if tt > t0]
+                    lo = s - 2 * later[0] if later else -10 ** 9
+                    errors[(h, n, prev)] = (lo, s - 2 * t0)     # lo < e <= hi
+
+    def ok(e):
+        return isinstance(e, tuple) and e[0] < 0 <= e[1]
+
+    ctl_bad = {k: v for k, v in errors.items() if k[2] == "BIND" and not ok(v)}
+    rows = {"%d/%d/%s" % k: (v if not isinstance(v, tuple) else
+                             ("0" if ok(v) else "%d..%d" % (v[0] + 1, v[1])))
+            for k, v in errors.items()}
+
+    def summary(prev):
+        parts = []
+        for h in sizes:
+            vals = [rows["%d/%d/%s" % (h, n, prev)] for n in (2, 5, 13, 26)]
+            parts.append("%d B: %s" % (h, "/".join(vals)))
+        return "; ".join(parts)
+
+    for test, sel in (("N1_search_after_search", ("SEARCH",)),
+                      ("N3_search_after_bundle_clip", ("BUNDLE", "CLIP"))):
+        wrong = [k for k, v in errors.items() if k[2] in sel and not ok(v)]
+        ctx.record(test, "inconclusive" if ctl_bad else ("bug-confirmed" if wrong else
+                                                         "bug-not-reproduced"),
+                   "excess of the class-0 distance in bits (2/5/13/26 classes; 0 = exact), HVSIZE "
+                   "128-1024 B, after %s: "
+                   "%s. Control after BIND: %s" % (
+                       "/".join(sel), " | ".join("%s: %s" % (p, summary(p)) for p in sel),
+                       "always 0" if not ctl_bad else ctl_bad),
+                   hypothesis="r_AXI_HDC_INSTR_replicate (axi_regs.vhd:334) survives rst_ni; "
+                              "while idle exec_ctrl.vhd:171-178,269-278 keep setting "
+                              "HVSIZE_READ from the last opcode (HVSIZE x CB or HVCLASS); "
+                              ":168 copies it to HVSIZE_READ_lat, and with two rows per class "
+                              "(AMSIZE_READ_lat = 2 x 64 B) :326-329 rewind the query pointer "
+                              "too early in class 0",
+                   details={"error_bits": rows}, defect="N1.search_after")
 
 
 def n2_search_single_row(ctx: Context) -> None:
@@ -1053,6 +1206,7 @@ def n2_search_single_row(ctx: Context) -> None:
         t = T(ctx, h)
         t.load(spm(A), q)
         t.load(spm(B), cls.reshape(-1))
+        t.load(spm(C), np.full(32, SENT, np.uint32))
         t.a.exec_safe("SEARCH", spm(C), spm(A), spm(B), h, hvclass=4 * h)
         t.a.exec_safe("SEARCH", spm(C, 64), spm(A), spm(B), h, hvclass=4 * h)
         s = t.store(spm(C), 128)
@@ -1061,64 +1215,84 @@ def n2_search_single_row(ctx: Context) -> None:
             return
         g = gather(r, s)
         out.append((best, int(g[0]), int(g[16])))
-    ok = all(g1 == b for b, g1, _ in out)
-    ctx.record("N2_search_single_row", "bug-not-reproduced" if ok else "bug-confirmed",
+    correct = all(g1 == b and g2 == b for b, g1, g2 in out)
+    signature = all(g1 == 0 and g2 == 0 for b, g1, g2 in out)
+    ctx.record("N2_search_single_row",
+               "bug-not-reproduced" if correct else ("bug-confirmed" if signature else "fail"),
                "SEARCH with HVSIZE=64 (one row per class), 4 classes, nearest = class b: "
-               "(b, first search, second search) = %s" % out,
-               hypothesis="P2 N2: with one row per class the class counter/query pointer logic "
-                          "(exec_ctrl.vhd:313-359) mis-scores")
+               "(b, first search, second search) = %s%s" % (
+                   out, "; always 0 (the class index never advances)" if signature else ""),
+               hypothesis="with HVSIZE = 64, exec_ctrl.vhd:370-373 reload AMSIZE_READ with "
+                          "HVSIZE - 64 = 0, so :315-316 never increment class_index_r")
 
 
 def n4_full_bank_footprint(ctx: Context) -> None:
-    """A footprint of exactly 64 KiB (one whole bank) is seen as 0 by the 16-bit checks."""
+    """A footprint of exactly 64 KiB: the 16-bit checks see 0. Outcome per instruction:
+    destination written or not, and is the core free afterwards (a BIND without reset)?"""
     rng = ctx.rng
     cb = ctx.cfg.generics["COUNTER_BITS"]
-    res = {}
-    for h in (2048, 4096):
-        c = h * cb
-        acc = rand_counters(rng, c // 4, cb, "small")
-        hv = rand_words(rng, h // 4)
+    h = 4096
+    x, y = rand_words(rng, 32), rand_words(rng, 32)
+    exp_bind = ops.bind(x, y)
+    out = {}
+    for op in ("BUNDLE", "CLIP", "SEARCH"):
         t = T(ctx, h)
-        t.load(spm(A), acc)
-        t.load(spm(B), hv)
+        if op == "BUNDLE":
+            acc = rand_counters(rng, BANK // 4, cb, "small")
+            hv = rand_words(rng, h // 4)
+            t.load(spm(A), acc)
+            t.load(spm(B), hv)
+            args, hc = (spm(C), spm(A), spm(B)), 0
+        elif op == "CLIP":
+            acc = rand_counters(rng, BANK // 4, cb, "small")
+            t.load(spm(B), acc)
+            args, hc = (spm(C), spm(B), 3), 0
+        else:
+            am = rand_words(rng, BANK // 4)
+            t.load(spm(B), am)
+            t.load(spm(A), flip_bits(rng, am[5 * 1024:6 * 1024], 100))
+            args, hc = (spm(C), spm(A), spm(B)), BANK
         t.load(spm(C), np.full(BANK // 4, SENT, np.uint32))
-        t.a.exec_safe("BUNDLE", spm(C), spm(A), spm(B), h)
-        t.a.exec_safe("BIND", spm(D), spm(B), spm(C), h)       # is the core free afterwards?
-        sc = t.store(spm(C), min(c, BANK))
-        r = t.run("N4_full_bank_footprint")
+        t.load(spm(D), np.full(64, SENT, np.uint32))
+        # probe BIND operands in banks the instruction does not use (SPM_A is full for BUNDLE)
+        xa = spm(B, 0xF000) if op == "BUNDLE" else spm(A, 0xF000)
+        ya = spm(D, 0xC000)
+        t.load(xa, x)
+        t.load(ya, y)
+        t.plain(op, *args, hvsize=h, hvclass=hc)
+        t.raw("BIND", spm(D), xa, ya, settle=50)            # no reset: is the core free?
+        t.a.gpio_reset()
+        t.raw("BIND", spm(D, HV), xa, ya, settle=50)        # after the reset
+        sc = t.store(spm(C), 64 if op == "SEARCH" else (h * cb if op == "BUNDLE" else h))
+        sd = t.store(spm(D), 2 * HV)
+        r = t.run("N4_%s_64k" % op.lower())
         if r is None:
             return
-        g = gather(r, sc)
-        res["bundle_h%d" % h] = ("correct" if np.array_equal(g, v1_bundle(acc, hv, cb)) else
-                                 ("untouched" if np.all(g == SENT) else "wrong"))
-    # SEARCH with HVCLASS = 65536 (16 classes of 4096 B)
-    h, n = 4096, 16
-    am = rand_words(rng, BANK // 4)
-    q = flip_bits(rng, am[5 * 1024:6 * 1024], 100)
-    t = T(ctx, h)
-    t.load(spm(A), q)
-    t.load(spm(B), am)
-    t.load(spm(C), np.full(16, SENT, np.uint32))
-    t.a.exec_safe("SEARCH", spm(C), spm(A), spm(B), h, hvclass=n * h)
-    t.a.exec_safe("SEARCH", spm(C, 64), spm(A), spm(B), h, hvclass=(n - 1) * h)
-    s = t.store(spm(C), 128)
-    r = t.run("N4_full_bank_footprint")
-    if r is None:
-        return
-    g = gather(r, s)
-    res["search_16_classes"] = "untouched" if int(g[0]) == SENT else int(g[0])
-    res["search_15_classes"] = int(g[16])
-    bug = res["bundle_h4096"] == "untouched" or res["search_16_classes"] == "untouched"
-    ctx.record("N4_full_bank_footprint",
-               verdict(res["bundle_h2048"] == "correct" and res["search_15_classes"] == 5, bug,
-                       not bug),
-               "BUNDLE with a counter block of 32 KiB: %s; of 64 KiB (HVSIZE=4096): %s. SEARCH "
-               "over 15 classes x 4 KiB: %s (ref 5); over 16 classes = 64 KiB: %s" % (
-                   res["bundle_h2048"], res["bundle_h4096"], res["search_15_classes"],
-                   res["search_16_classes"]),
-               hypothesis="exception_ctrl.vhd:259,276,299 compare HVSIZE_READ/HVSIZE_WRITE "
-                          "(ADDR_WIDTH-1 downto 0) with 0: a size of 2^16 bytes reads as 0",
-               details=res)
+        gc, gd = gather(r, sc), gather(r, sd).reshape(2, 32)
+        out[op] = {"destination": "untouched" if np.all(gc == SENT) else "written",
+                   "next_without_reset": "executed" if np.array_equal(gd[0], exp_bind) else
+                   ("lost" if np.all(gd[0] == SENT) else "other"),
+                   "after_reset": "executed" if np.array_equal(gd[1], exp_bind) else "lost"}
+    for op, tag in (("BUNDLE", "N4.bundle_64k"), ("CLIP", "N4.clip_64k"),
+                    ("SEARCH", "N4.search_64k")):
+        o = out[op]
+        ok_after = o["after_reset"] == "executed"
+        ctx.record("N4_%s_64k" % op.lower(),
+                   "inconclusive" if not ok_after else
+                   ("bug-confirmed" if o["destination"] == "untouched" else "bug-not-reproduced"),
+                   "%s with a footprint of exactly 64 KiB: destination %s; a BIND right after, "
+                   "without reset: %s%s; after a GPIO reset: %s" % (
+                       op, o["destination"], o["next_without_reset"],
+                       " (the core stays busy)" if o["next_without_reset"] == "lost" else
+                       " (the core is idle)", o["after_reset"]),
+                   hypothesis={"BUNDLE": "exception_ctrl.vhd:259,276: HVSIZE_READ/HVSIZE_WRITE "
+                                         "(15 downto 0) = 0 -> back to hdc_init, nothing done",
+                               "CLIP": "exception_ctrl.vhd:299 no read, :313 HVSIZE_WRITE = "
+                                       "HVSIZE (exec_ctrl.vhd:214) > 0 keeps hdc_exec: busy "
+                                       "forever",
+                               "SEARCH": "exception_ctrl.vhd:455 no read, :477 HVSIZE_WRITE = 4 "
+                                         "(exec_ctrl.vhd:207) keeps hdc_exec: busy forever"}[op],
+                   details=o, defect=tag)
 
 
 TESTS = [
@@ -1150,7 +1324,33 @@ TESTS = [
     ("N4_full_bank_footprint", n4_full_bank_footprint),
 ]
 
+# test name -> defect id (the configuration says which ids are present on the build)
+TAGS = {
+    "A1_no_status_register": "A1.status", "A1_live_operands": "A1.live",
+    "A1_live_rs1_by_memld": "A1.live", "A2_search_d_over_8192": "A2.d8192",
+    "A3_exception_silent": "A3.silent", "A3_exception_then_next_instruction": "N5.deferred_refused",
+    "A3_hvsize_zero_deferred": "N5.hvsize_zero", "A3_false_exception_clip_scalar": "A3.clip_scalar",
+    "A3_missed_overflow_bundle": "A3.overflow_bundle",
+    "A3_false_overflow_sim_result": "A3.overflow_sim",
+    "A3_missed_overflow_search": "A3.overflow_search",
+    "A3_memld_checks_leftover_rs2": "A3.memld_rs2", "A4_leftover_shifts_later_loads": "A4.shift",
+    "A6_unaligned_address": "A6.unaligned", "A6_partial_rows_sim": "A6.sim_partial",
+    "A6_partial_rows_clip": "A6.clip_partial", "A6_partial_rows_bundle_phase": "A6.bundle_phase",
+    "A6_search_packed_classes": "A6.packed_search", "A7_perm_k_ge_r": "A7.k_ge_r",
+    "BS2_perm_uses_previous_rs2": "BS2.prev_rs2", "A7_perm_reads_live_rs2": "A7.live_rs2",
+    "AS1_perm_single_row": "AS1.perm_r1", "A8_arready_ignores_rvalid": "A8.arready",
+    "A8_responses_okay": "A8.okay", "A9_gpio_reset_keeps_registers": "A9.regs",
+    "A9_gpio_channel2_noop": "A9.gpio2", "A10_bundle_wrap_no_flag": "A10.wrap",
+    "A10_clip_threshold_truncated": "A10.threshold",
+    "AS2_first_instr_after_axi_reset": "AS2.first_after_reset",
+    "AS3_sim_during_memld": "AS3.sim_memld_contention",
+    "AS4_memld_tlast_after_wsize": "AS4.tlast_after",
+    "AS4_memld_tlast_before_wsize": "AS4.tlast_before",
+    "N2_search_single_row": "N2.search_one_row",
+}
+
 
 def run(ctx: Context) -> None:
+    ctx.tags = TAGS
     for name, fn in TESTS:
         ctx.guarded(name, fn)
