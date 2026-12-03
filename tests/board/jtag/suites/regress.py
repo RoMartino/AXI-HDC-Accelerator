@@ -378,7 +378,12 @@ def run(ctx: Context) -> None:
                    details={"first_failures": t.fails[key][:5]})
     total = sum(t.cases.values())
     fails = sum(len(v) for v in t.fails.values())
-    ctx.record("regression_total", "pass" if fails == 0 and not t.transfer_errors else "fail",
-               "%d cases, %d mismatches, %d batches, %d batch/transfer errors" % (
-                   total, fails, t.batches, len(t.transfer_errors)),
+    outside = sum(len(v) for k, v in t.fails.items() if k not in RISK)
+    risk_cases = sum(n for k, n in t.cases.items() if k in RISK)
+    ctx.record("regression_total", "pass" if outside == 0 and not t.transfer_errors else "fail",
+               "%d cases in %d batches: %d mismatches outside the known-risk regions (%d cases); "
+               "%d mismatches inside them (%d cases), each row checked against its defect "
+               "signature above; %d batch/transfer errors" % (
+                   total, t.batches, outside, total - risk_cases, fails - outside, risk_cases,
+                   len(t.transfer_errors)),
                details={"transfer_errors": t.transfer_errors[:10]})

@@ -231,7 +231,13 @@ class Board:
             deadline = time.monotonic() + timeout_s
             interval = 0.002
             while True:
-                out = struct.unpack("<32I", self.read_bytes(P.MBOX_ADDR, 128))
+                try:
+                    out = struct.unpack("<32I", self.read_bytes(P.MBOX_ADDR, 128))
+                except XsdbError as exc:
+                    # xsdb reads memory through the core: if the core is stuck on a bus
+                    # transaction that never completes, memory reads fail too
+                    raise BoardHang("memory not readable while batch %d runs (%s)"
+                                    % (self.seq, exc), {})
                 if out[P.MB["MAGIC_OUT"]] == P.MAGIC_OUT and out[P.MB["SEQ_OUT"]] == self.seq:
                     break
                 if time.monotonic() > deadline:
