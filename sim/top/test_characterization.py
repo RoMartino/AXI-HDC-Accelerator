@@ -20,7 +20,8 @@ same tests unchanged.
   SIM, SEARCH);
 * CLIP: ``0 <= N < 2**CB``, ``N + HVSIZE <= 2**AW`` and the counters not in bank 0 (v1 checks
   the scalar N as if it were an address in bank 0, audit A.3);
-* PERM: ``0 <= k < R`` and R >= 2 (k >= R writes outside RD, audit A.7; R = 1 is suspected);
+* PERM: ``0 <= k < R`` and R >= 2 (k >= R writes outside RD, audit A.7; with R = 1 v1 writes
+  nothing, AS1);
 * SEARCH: R >= 2 (a single-row vector gives wrong indices on v1, finding N2), every class
   inside the bank, and a MEMSTR of the query right before it, as the driver does (the
   protocol does it, see :class:`hdc_tb.protocol.V1SafeProtocol`, findings N1 and N3);

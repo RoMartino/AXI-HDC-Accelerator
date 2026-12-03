@@ -21,8 +21,9 @@ conditions in which v1 works today:
   reset was itself a SEARCH, the AMSIZE pipeline registers follow HVSIZE while the core is
   idle and the first class is scored wrongly (finding N1 of P2); and right after a BUNDLE or
   CLIP the stale ``HVSIZE_READ_lat`` (HVSIZE x CB) rewinds the query pointer too early, so
-  the first class is scored wrongly again (finding N3). A store in between leaves MEMSTR as
-  the last instruction and a reset as the last event, which avoids all three.
+  the first class is scored wrongly again (finding N3). N1 and N3 show only with two rows per
+  class (R = 2). A store in between leaves MEMSTR as the last instruction and a reset as the
+  last event, which avoids all three.
 
 The test bench samples the ``busy_hdc_o`` port during the wait only to *measure* the cycles of
 each instruction (``cycles_v1.json``) and to check that the computed wait was long enough; the
