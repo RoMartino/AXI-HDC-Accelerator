@@ -38,11 +38,57 @@ proc hdc_config {argv} {
   set hdc_profile [dict create]
   source $profile_file
   set cfg [dict merge $hdc_profile $args]
-  foreach key {RTL SIMD CB AW SPM_NUM PERF DMA_LEN_WIDTH ACCEL_IRQ FIFO_DEPTH
-               DMA_BURST FCLK0_MHZ IP_VLNV OUT IP_REPO THREADS IMPL_STRATEGY STREAM_RESET} {
+  foreach key [concat [hdc_design_keys] {OUT IP_REPO THREADS IMPL_STRATEGY POST_ROUTE_PHYS_OPT}] {
     if {![dict exists $cfg $key]} { error "configuration key $key is not set" }
   }
   return $cfg
+}
+
+# Keys that define the hardware: those of the V9 reference profile.
+proc hdc_design_keys {} {
+  global hdc_board_dir
+  set hdc_profile [dict create]
+  source [file join $hdc_board_dir configs v9.tcl]
+  return [dict keys $hdc_profile]
+}
+
+# Design keys whose value differs from the V9 reference profile
+# (configs/v9.tcl): each one selects expected/<key>.txt for the V9 checks.
+proc hdc_v9_deltas {cfg} {
+  global hdc_board_dir
+  set hdc_profile [dict create]
+  source [file join $hdc_board_dir configs v9.tcl]
+  set deltas {}
+  dict for {k v} $hdc_profile {
+    if {[dict get $cfg $k] ne $v} { lappend deltas $k }
+  }
+  return $deltas
+}
+
+# Hook that limits the threads of the child run processes.
+proc hdc_threads_hook {out threads} {
+  set hook [file join $out vivado threads.tcl]
+  set fh [open $hook w]
+  puts $fh "set_param general.maxThreads $threads"
+  close $fh
+  return $hook
+}
+
+# Where a build comes from: tool version, board files, git commit of the tree.
+proc hdc_write_provenance {out} {
+  global hdc_repo hdc_board_part
+  set commit unknown
+  set dirty unknown
+  catch {
+    set commit [exec git -C $hdc_repo rev-parse HEAD]
+    set dirty [expr {[exec git -C $hdc_repo status --porcelain] eq "" ? "no" : "yes"}]
+  }
+  set fh [open [file join $out provenance.txt] w]
+  puts $fh "vivado=[version -short]"
+  puts $fh "board_part=$hdc_board_part"
+  puts $fh "git_commit=$commit"
+  puts $fh "git_dirty=$dirty"
+  close $fh
 }
 
 # Record the wall-clock time of a flow step in OUT/times.tsv.

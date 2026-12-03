@@ -18,8 +18,10 @@
 #     accelerator interrupt (ACCEL_IRQ, not present in V9)
 #   axi_gpio_0 gpio_io_o[0] -> accelerator rst_ni and external port rst_status_0
 #     (STREAM_RESET=system, V9); with STREAM_RESET=gpio (v2) it resets the whole
-#     stream path: both FIFOs and the accelerator, through stream_rst_and
-#     (gpio_io_o[0] AND peripheral_aresetn)
+#     stream path: both FIFOs and the accelerator core (rst_ni), through
+#     stream_rst_and (gpio_io_o[0] AND peripheral_aresetn)
+#   The accelerator IP must have the legacy ports clk_i, rst_ni, s00_axi_aclk,
+#   s00_axi_aresetn and interfaces S00_AXI, S_AXIS, M_AXIS (error otherwise).
 #   Single clock FCLK_CLK0 (90.909 MHz), single reset rst_ps7_0_50M.
 #
 # Entry point: hdc_create_bd <design name> <configuration dict>
@@ -71,6 +73,14 @@ proc hdc_create_bd {name cfg} {
 
   # ---- Accelerator ----------------------------------------------------------
   set hdc [create_bd_cell -type ip -vlnv $IP_VLNV HDC_HW_Accelerator_v_0]
+  # The accelerator must expose the ports and interfaces of the legacy wrapper
+  # (the v2 top keeps them): no silent fallback for a different port set.
+  foreach pin {clk_i rst_ni s00_axi_aclk s00_axi_aresetn} { hdc_bd_pin $hdc/$pin }
+  foreach busif {S00_AXI S_AXIS M_AXIS} {
+    if {[get_bd_intf_pins -quiet $hdc/$busif] eq ""} {
+      error "IP $IP_VLNV has no interface $busif"
+    }
+  }
   set generics [list SPM_NUM $SPM_NUM ADDR_WIDTH $AW SIMD $SIMD \
                      COUNTER_BITS $CB PERFORMANCE_COUNTER $PERF]
   foreach {k v} $generics {
@@ -186,9 +196,7 @@ proc hdc_create_bd {name cfg} {
     $rst/slowest_sync_clk $gpio/s_axi_aclk \
     $dma/s_axi_lite_aclk $dma/m_axi_mm2s_aclk $dma/m_axi_s2mm_aclk \
     AXI_STREAM_PS_TO_PL/s_axis_aclk AXI_STREAM_PL_TO_PS/s_axis_aclk \
-    $hdc/s00_axi_aclk]
-  # The legacy IP has a second clock input; V9 ties it to FCLK_CLK0 as well.
-  if {[get_bd_pins -quiet $hdc/clk_i] ne ""} { lappend clk_pins $hdc/clk_i }
+    $hdc/s00_axi_aclk $hdc/clk_i]
   set clk_objs {}
   foreach p $clk_pins { lappend clk_objs [hdc_bd_pin $p] }
   connect_bd_net [hdc_bd_pin $ps/FCLK_CLK0] {*}$clk_objs
@@ -201,15 +209,16 @@ proc hdc_create_bd {name cfg} {
     $memic/M00_ARESETN $memic/M01_ARESETN $memic/M02_ARESETN $memic/M03_ARESETN \
     $gpio/s_axi_aresetn $dma/axi_resetn]
   set stream_pins [list AXI_STREAM_PS_TO_PL/s_axis_aresetn AXI_STREAM_PL_TO_PS/s_axis_aresetn]
-  # Core reset of the accelerator: rst_ni (legacy IP) or, for an IP with a
-  # single reset, s00_axi_aresetn.
-  set has_rst_ni [expr {[get_bd_pins -quiet $hdc/rst_ni] ne ""}]
+  # The AXI-Lite slave of the accelerator always follows the system reset, like
+  # its interconnect port (ps7_0_axi_periph/M01_ARESETN); its core reset rst_ni
+  # comes from GPIO bit 0.
+  lappend rst_pins $hdc/s00_axi_aresetn
   set gpio_targets [list rst_status_0]
   if {$STREAM_RESET eq "system"} {
     # V9: the FIFOs follow the system reset only; GPIO bit 0 is the
     # accelerator's software reset (also exported on rst_status_0).
-    lappend rst_pins {*}$stream_pins $hdc/s00_axi_aresetn
-    if {$has_rst_ni} { lappend gpio_targets $hdc/rst_ni }
+    lappend rst_pins {*}$stream_pins
+    lappend gpio_targets $hdc/rst_ni
   } else {
     # v2: GPIO bit 0 low (or the system reset) resets both FIFOs and the
     # accelerator, so that software can drain stale stream data after an
@@ -218,13 +227,7 @@ proc hdc_create_bd {name cfg} {
     set_property -dict [list CONFIG.C_OPERATION {and} CONFIG.C_SIZE {1}] $sand
     lappend rst_pins $sand/Op1
     lappend gpio_targets $sand/Op2
-    set stream_targets $stream_pins
-    if {$has_rst_ni} {
-      lappend rst_pins $hdc/s00_axi_aresetn
-      lappend stream_targets $hdc/rst_ni
-    } else {
-      lappend stream_targets $hdc/s00_axi_aresetn
-    }
+    set stream_targets [concat $stream_pins [list $hdc/rst_ni]]
     set objs {}
     foreach p $stream_targets { lappend objs [hdc_bd_pin $p] }
     connect_bd_net [hdc_bd_pin $sand/Res] {*}$objs

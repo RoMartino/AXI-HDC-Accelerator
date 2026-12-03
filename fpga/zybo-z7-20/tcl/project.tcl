@@ -2,7 +2,8 @@
 # Copyright (c) 2025-2026 Rocco Martino
 #
 # Create the Vivado project OUT/vivado/hdc_zybo.xpr: block design (bd.tcl),
-# HDL wrapper, constraints, run settings.
+# HDL wrapper, constraints; OUT/config.txt (resolved configuration),
+# OUT/provenance.txt (tool version, git commit) and OUT/v9_deltas.txt (design keys that differ from configs/v9.tcl).
 #
 # Usage: vivado -mode batch -source tcl/project.tcl -tclargs PROFILE=... KEY=VALUE...
 
@@ -33,21 +34,10 @@ hdc_time_step $out project {
   add_files -fileset constrs_1 -norecurse \
     [lsort [glob [file join $hdc_board_dir constraints *.xdc]]]
 
-  # Thread budget for the child synthesis/implementation processes.
-  set hook [file join $out vivado threads.tcl]
-  set fh [open $hook w]
-  puts $fh "set_param general.maxThreads [dict get $cfg THREADS]"
-  close $fh
+  # Thread budget of the child runs (rewritten by run.tcl at every step).
+  set hook [hdc_threads_hook $out [dict get $cfg THREADS]]
   add_files -fileset utils_1 -norecurse $hook
-  # Implementation: default strategy unless IMPL_STRATEGY names another one,
-  # plus post-route physical optimisation, which closes the few tens of ps the
-  # legacy RTL misses at 90.909 MHz with the default placement.
-  set strategy [dict get $cfg IMPL_STRATEGY]
-  if {$strategy ne "default"} { set_property strategy $strategy [get_runs impl_1] }
-  set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
   set_property STEPS.SYNTH_DESIGN.TCL.PRE $hook [get_runs synth_1]
-  set_property STEPS.OPT_DESIGN.TCL.PRE $hook [get_runs impl_1]
-  set_property STEPS.WRITE_BITSTREAM.TCL.PRE $hook [get_runs impl_1]
 
   # For review and diffs: the block design as Vivado would write it back.
   file mkdir [file join $out bd]
@@ -55,5 +45,9 @@ hdc_time_step $out project {
   set fh [open [file join $out config.txt] w]
   dict for {k v} $cfg { puts $fh "$k=$v" }
   close $fh
+  set fh [open [file join $out v9_deltas.txt] w]
+  foreach k [hdc_v9_deltas $cfg] { puts $fh $k }
+  close $fh
+  hdc_write_provenance $out
   close_project
 }

@@ -5,10 +5,15 @@
 #
 # Usage: vivado -mode batch -source tcl/run.tcl -tclargs STEP=<step> PROFILE=... KEY=VALUE...
 #   STEP=synth      synthesis (synth_1, global mode, one job)
-#   STEP=impl       implementation up to route_design / post-route phys_opt (impl_1)
-#   STEP=bitstream  write_bitstream; copies OUT/hdc_zybo.bit
-#   STEP=xsa        OUT/hdc_zybo.xsa (fixed platform, bitstream included)
+#   STEP=impl       implementation (impl_1) up to route_design, or up to the
+#                   post-route phys_opt_design when POST_ROUTE_PHYS_OPT=1;
+#                   IMPL_STRATEGY other than "default" selects a Vivado strategy
 #   STEP=reports    OUT/reports/: utilization, timing, power, DRC, summary.tsv
+#   STEP=bitstream  write_bitstream; copies OUT/hdc_zybo.bit (the Makefile runs it
+#                   only after the timing gate)
+#   STEP=xsa        OUT/hdc_zybo.xsa (fixed platform, bitstream included)
+#   STEP=xsa-presynth OUT/hdc_zybo_presynth.xsa right after the project step
+#                   (no bitstream, no resources): input of "make bd-check"
 
 source [file join [file dirname [info script]] common.tcl]
 set args [hdc_parse_args $argv]
@@ -102,6 +107,7 @@ proc collect_critical_warnings {out} {
 open_project $xpr
 switch -- $step {
   synth {
+    hdc_threads_hook $out [dict get $cfg THREADS]
     hdc_time_step $out synth {
       reset_run synth_1
       run_and_check synth_1 "" "synth_design Complete"
@@ -109,12 +115,21 @@ switch -- $step {
     copy_run_log $out synth_1 synth_1.log
   }
   impl {
+    # Run settings are applied here, not in the project, so that changing them
+    # reruns the implementation only.  A strategy resets the step properties:
+    # set it first.
+    set r [get_runs impl_1]
+    set strategy [dict get $cfg IMPL_STRATEGY]
+    set_property strategy [expr {$strategy eq "default" ? "Vivado Implementation Defaults" : $strategy}] $r
+    set physopt [dict get $cfg POST_ROUTE_PHYS_OPT]
+    if {$physopt ni {0 1}} { error "POST_ROUTE_PHYS_OPT must be 0 or 1 (got $physopt)" }
+    set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED [expr {$physopt == 1}] $r
+    set hook [hdc_threads_hook $out [dict get $cfg THREADS]]
+    set_property STEPS.OPT_DESIGN.TCL.PRE $hook $r
+    set_property STEPS.WRITE_BITSTREAM.TCL.PRE $hook $r
     # Up to the last step before write_bitstream ("-to_step" takes the
     # displayed step name in 2022.1).
-    set last route_design
-    if {[get_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED [get_runs impl_1]]} {
-      set last "phys_opt_design (Post-Route)"
-    }
+    set last [expr {$physopt == 1 ? "phys_opt_design (Post-Route)" : "route_design"}]
     hdc_time_step $out impl {
       reset_run impl_1
       run_and_check impl_1 $last "Complete"
@@ -122,10 +137,12 @@ switch -- $step {
     copy_run_log $out impl_1 impl_1.log
   }
   bitstream {
+    hdc_threads_hook $out [dict get $cfg THREADS]
     hdc_time_step $out bitstream {
       run_and_check impl_1 write_bitstream "write_bitstream Complete"
     }
     copy_run_log $out impl_1 impl_1_bitstream.log
+    collect_critical_warnings $out
     set bit [file join [get_property DIRECTORY [get_runs impl_1]] ${hdc_bd_name}_wrapper.bit]
     file copy -force $bit [file join $out $hdc_project.bit]
     puts "HDC-FLOW: wrote [file join $out $hdc_project.bit]"
@@ -137,6 +154,15 @@ switch -- $step {
       write_hw_platform -fixed -include_bit -force -file [file join $out $hdc_project.xsa]
     }
     puts "HDC-FLOW: wrote [file join $out $hdc_project.xsa]"
+    # The reports step precedes the bitstream: list its warnings again.
+    file mkdir [file join $out reports]
+    collect_critical_warnings $out
+  }
+  xsa-presynth {
+    hdc_time_step $out xsa-presynth {
+      write_hw_platform -fixed -force -file [file join $out ${hdc_project}_presynth.xsa]
+    }
+    puts "HDC-FLOW: wrote [file join $out ${hdc_project}_presynth.xsa]"
   }
   reports {
     hdc_time_step $out reports {

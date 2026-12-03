@@ -3,8 +3,8 @@
 """Checks on the IP packaged by ip/package_ip.tcl (RTL=hdl).
 
 The packaging itself needs Vivado: run "make -C fpga/zybo-z7-20 ip" first
-(the test is skipped when build/ip/hdl/component.xml does not exist, or set
-HDC_IP_DIR to another packaged copy).
+(the test is skipped when build/fpga/hdl-simd16-cb16-aw16/ip/component.xml does
+not exist; set HDC_IP_DIR to another packaged copy of hdl/ with the V9 VLNV).
 """
 import glob
 import os
@@ -13,7 +13,8 @@ import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-IP_DIR = os.environ.get("HDC_IP_DIR", os.path.join(REPO, "build", "ip", "hdl"))
+IP_DIR = os.environ.get("HDC_IP_DIR", os.path.join(
+    REPO, "build", "fpga", "hdl-simd16-cb16-aw16", "ip"))
 COMPONENT = os.path.join(IP_DIR, "component.xml")
 NS = {"spirit": "http://www.spiritconsortium.org/XMLSchema/SPIRIT/1685-2009",
       "xilinx": "http://www.xilinx.com"}

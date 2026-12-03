@@ -6,12 +6,15 @@
 # copies), so the IP always matches the checked-out RTL.
 #
 # Usage:
-#   vivado -mode batch -source ip/package_ip.tcl -tclargs RTL=hdl OUT=<dir> [VLNV=<v:l:n:v>]
+#   vivado -mode batch -source ip/package_ip.tcl -tclargs RTL=hdl|rtl VLNV=<v:l:n:v> OUT=<dir>
 #
-#   RTL=hdl  legacy RTL (hdl/), top HDC_HW_Accelerator_v1_0_wrapper; default VLNV
-#            user.org:user:HDC_HW_Accelerator_v1_0_wrapper:1.0, as in V9.
-#   RTL=rtl  v2 RTL (rtl/), top hdc_accel_top; default VLNV RoMartino:hdc:hdc_accel:2.0.
+#   RTL=hdl  legacy RTL (hdl/), top HDC_HW_Accelerator_v1_0_wrapper.
+#   RTL=rtl  v2 RTL (rtl/), top hdc_accel_top.
+#   VLNV     vendor:library:name:version of the IP.  The values used by the
+#            board flow live in fpga/zybo-z7-20/configs/<profile>.tcl (IP_VLNV);
+#            the Makefile passes them through fpga/zybo-z7-20/tcl/ip.tcl.
 #   OUT      output directory (component.xml, xgui/); add it to ip_repo_paths.
+# See ip/README.md.
 
 set repo [file normalize [file join [file dirname [info script]] ..]]
 set part xc7z020clg400-1
@@ -26,7 +29,7 @@ foreach a $argv {
   if {$i < 1} { error "bad argument '$a' (expected KEY=VALUE)" }
   dict set args [string range $a 0 [expr {$i - 1}]] [string range $a [expr {$i + 1}] end]
 }
-foreach key {RTL OUT} {
+foreach key {RTL VLNV OUT} {
   if {![dict exists $args $key]} { error "$key=<value> is required" }
 }
 set rtl [dict get $args RTL]
@@ -35,20 +38,19 @@ set out [file normalize [dict get $args OUT]]
 switch -- $rtl {
   hdl {
     set top      HDC_HW_Accelerator_v1_0_wrapper
-    set vlnv     user.org:user:HDC_HW_Accelerator_v1_0_wrapper:1.0
     set display  "HDC HW Accelerator (legacy RTL)"
     # The legacy top wrapper was packaged as VHDL-93 in V9; the rest is VHDL-2008.
     set vhdl93   [list HDC_HW_Accelerator_v1_0_wrapper.vhd]
   }
   rtl {
     set top      hdc_accel_top
-    set vlnv     RoMartino:hdc:hdc_accel:2.0
     set display  "HDC accelerator v2"
     set vhdl93   [list]
   }
   default { error "RTL must be hdl or rtl (got '$rtl')" }
 }
-if {[dict exists $args VLNV]} { set vlnv [dict get $args VLNV] }
+set vlnv [dict get $args VLNV]
+if {[llength [split $vlnv :]] != 4} { error "VLNV must be vendor:library:name:version (got '$vlnv')" }
 lassign [split $vlnv :] vendor library name version
 
 proc find_vhdl {dir} {
