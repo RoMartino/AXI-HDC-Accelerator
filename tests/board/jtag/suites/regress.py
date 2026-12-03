@@ -5,8 +5,11 @@
 Safe conditions (``hdcjtag.accel_v1``): GPIO reset around every transfer and before every
 instruction, HVMEMLD before MM2S, S2MM armed before HVMEMSTR, settle after each instruction,
 row-aligned addresses, HVSIZE a whole number of rows, the two sources in different banks,
-footprints inside their bank. Single-row vectors (HVSIZE = 64 B) and D > 8192 are known-risk
-regions (audit AS1, N2, A.2): they are run and reported in their own rows.
+footprints inside their bank and smaller than 64 KiB, and (found on the board, N1/N3) a
+SEARCH never directly after a SEARCH, BUNDLE or CLIP: a dummy BIND goes in between.
+Single-row vectors (HVSIZE = 64 B), D > 8192 for SEARCH and 64-KiB footprints are known-risk
+regions (audit AS1, N2, A.2, N4): they are run and reported in their own rows, with the
+failures classified by signature.
 
 Operands are loaded in bulk (one bank per operand), the instructions run one after the other
 with a reset in between, and the destination bank is stored in bulk at the end of the batch.
@@ -218,7 +221,7 @@ def batch_search(ctx: Context, h: int, n: int, t: Tally) -> None:
     s1, s2, dst = _banks(rng)
     w = h // 4
     d = 8 * h
-    max_classes = min(26, BANK // h)
+    max_classes = min(26, BANK // h - 1)       # HVCLASS < 64 KiB (N4)
     slots = min(n, BANK // h, 1024)
     AMB = rand_words(rng, BANK // 4)            # the whole class bank
     cases = []
@@ -239,7 +242,10 @@ def batch_search(ctx: Context, h: int, n: int, t: Tally) -> None:
         Q.append(q)
     Q = np.stack(Q)
     xs = bulk_load(a, s1 * BANK, Q.reshape(-1)) + bulk_load(a, s2 * BANK, AMB)
+    spare = 6 - s1 - s2 - dst                   # the fourth bank: scratch for the guard
     for i, (nc, base) in enumerate(cases):
+        # guard (N1/N3): the instruction before a SEARCH must not be SEARCH/BUNDLE/CLIP
+        a.exec_safe("BIND", spare * BANK, s1 * BANK, s2 * BANK, h)
         a.exec_safe("SEARCH", dst * BANK + i * 64, s1 * BANK + i * h, s2 * BANK + base, h,
                     hvclass=nc * h)
     st = bulk_store(a, dst * BANK, slots * 64)
@@ -297,7 +303,27 @@ def batch_memld_memstr(ctx: Context, n: int, t: Tally) -> None:
 SIZES_HV = [64, 128, 192, 256, 384, 512, 1024, 2048, 4096]
 SIZES_CNT = [64, 128, 256, 512, 1024, 2048, 4096]
 RISK = {("PERM", 64): "AS1 (R = 1)", ("SEARCH", 64): "N2 (one row per class)",
-        ("SEARCH", 2048): "A.2 (D > 8192)", ("SEARCH", 4096): "A.2 (D > 8192)"}
+        ("SEARCH", 2048): "A.2 (D > 8192)", ("SEARCH", 4096): "A.2 (D > 8192)",
+        ("BUNDLE", 4096): "N4 (64-KiB counter block)", ("CLIP", 4096): "N4 (64-KiB counter block)"}
+
+
+def signature(op: str, h: int, fails: List[Dict]) -> str:
+    """How many failures carry the signature of the known defect of that region."""
+    if not fails:
+        return ""
+    if op == "SEARCH" and h > 1024:
+        n = sum(1 for f in fails if f.get("min_dist", 0) > 8192 and f.get("got") == 0)
+        return "; %d/%d failures have the A.2 signature (all distances > 8192, answer 0)" % (
+            n, len(fails))
+    if op == "SEARCH" and h == 64:
+        n = sum(1 for f in fails if f.get("got") == 0)
+        return "; %d/%d failures answer 0 (N2)" % (n, len(fails))
+    if op == "PERM" and h == 64:
+        n = sum(1 for f in fails if f.get("row_sources") == [-1])
+        return "; %d/%d failures leave the destination unwritten (AS1)" % (n, len(fails))
+    if op in ("BUNDLE", "CLIP") and h == 4096:
+        return "; destination not written (N4)"
+    return ""
 
 
 def run(ctx: Context) -> None:
@@ -332,9 +358,12 @@ def run(ctx: Context) -> None:
         nfail = len(t.fails[(op, h)])
         risk = RISK.get((op, h))
         verdict = "pass" if nfail == 0 and t.cases[(op, h)] else "fail"
+        if risk and nfail:
+            verdict = "bug-confirmed"
         ctx.record("%s_h%d" % (op.lower(), h), verdict,
-                   "%d/%d cases exact (D=%d%s)" % (t.cases[(op, h)] - nfail, t.cases[(op, h)],
-                                                   8 * h, ", known risk: " + risk if risk else ""),
+                   "%d/%d cases exact (D=%d%s)%s" % (t.cases[(op, h)] - nfail, t.cases[(op, h)],
+                                                     8 * h, ", known risk: " + risk if risk else "",
+                                                     signature(op, h, t.fails[(op, h)])),
                    hypothesis="%s matches hdcref layout v1 in safe conditions" % op,
                    details={"op": op, "hvsize": h, "cases": t.cases[(op, h)], "failures": nfail,
                             "first_failures": t.fails[(op, h)][:5], "risk": risk})

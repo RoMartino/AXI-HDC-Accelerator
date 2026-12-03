@@ -213,14 +213,18 @@ class V1:
         return x
 
     def store(self, spm_addr: int, nbytes: int, order: str = "safe", name: Optional[str] = None,
-              settle_us: int = 0) -> Xfer:
+              settle_us: int = 0, download: bool = True) -> Xfer:
         """HVMEMSTR of ``nbytes``; the data appears as ``result.words(xfer.name)``.
 
         ``order``: ``"safe"`` (reset, S2MM armed, HVMEMSTR, wait, reset), ``"s2mm_first"``
         (no resets), ``"driver"`` (HVMEMSTR, then S2MM, wait, reset: ``HDC_op::hvmemstr``),
-        ``"driver_noreset"``.
+        ``"driver_noreset"``. With ``download=False`` the data goes to a scratch area at the end
+        of the RX buffer and is not read back (saves JTAG time).
         """
-        dst, name = self.rx_alloc(nbytes, name)
+        if download:
+            dst, name = self.rx_alloc(nbytes, name)
+        else:
+            dst, name = self.rx_base + self.buf_bytes - 0x10000, None
         if order == "safe":
             self.gpio_reset()
         if order in ("safe", "s2mm_first"):
