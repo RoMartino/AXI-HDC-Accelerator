@@ -14,8 +14,9 @@ legacy/bundling_unit.vhd
 legacy/clipping_unit.vhd
 legacy/similarity_unit.vhd
 legacy/search_unit.vhd
-legacy/HDC_Scratchpad_Memory.vhd
-legacy/HDC_Scratchpad_Memory_Interface.vhd
+mem/hdc_spm_bank.vhd
+mem/hdc_spm.vhd
+mem/hdc_stream_if.vhd
 legacy/HDC_HW_Accelerator_v1_0_S00_AXI.vhd
 legacy/HDC_HW_Accelerator_v1_0.vhd
 hdc_accel_top.vhd

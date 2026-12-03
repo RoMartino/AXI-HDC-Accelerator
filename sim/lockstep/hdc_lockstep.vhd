@@ -188,13 +188,10 @@ begin
                        : hdc_v1.HDC_PKG.array_2d>>;
     alias r_halt  is <<signal .hdc_lockstep.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.halt_hdc
                        : std_logic>>;
-    -- rtl/: the same write ports (path of this P3 step)
-    alias d_we    is <<signal .hdc_lockstep.u_dut.u_legacy.SPM_Interfance_inst.sc_we_int
-                       : std_logic_vector>>;
-    alias d_waddr is <<signal .hdc_lockstep.u_dut.u_legacy.SPM_Interfance_inst.sc_addr_wr_int
-                       : work.hdc_pkg.array_2d>>;
-    alias d_wdata is <<signal .hdc_lockstep.u_dut.u_legacy.SPM_Interfance_inst.sc_data_wr_int
-                       : work.hdc_pkg.array_2d>>;
+    -- rtl/: the same write ports (lanes of bank b share one address; path of this P3 step)
+    alias d_we    is <<signal .hdc_lockstep.u_dut.u_legacy.u_spm.ram_we    : std_logic_vector>>;
+    alias d_waddr is <<signal .hdc_lockstep.u_dut.u_legacy.u_spm.ram_waddr : std_logic_vector>>;
+    alias d_wdata is <<signal .hdc_lockstep.u_dut.u_legacy.u_spm.ram_wdata : std_logic_vector>>;
   begin
     if rising_edge(clk_i) then
       check("busy_hdc_o", r_busy = d_busy, mismatch_core);
@@ -208,9 +205,9 @@ begin
         check("RAM write enable of lane " & integer'image(l), r_we(l) = d_we(l), mismatch_core);
         if r_we(l) = '1' then
           check("RAM write address of lane " & integer'image(l),
-                r_waddr(l) = d_waddr(l), mismatch_core);
+                r_waddr(l) = d_waddr((l/SIMD+1)*RAM_AW-1 downto (l/SIMD)*RAM_AW), mismatch_core);
           check("RAM write data of lane " & integer'image(l),
-                r_wdata(l) = d_wdata(l), mismatch_core);
+                r_wdata(l) = d_wdata((l+1)*32-1 downto l*32), mismatch_core);
         end if;
       end loop;
       if r_halt = '1' then

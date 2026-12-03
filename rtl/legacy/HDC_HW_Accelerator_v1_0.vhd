@@ -121,6 +121,13 @@ architecture arch_imp of HDC_HW_Accelerator is
 
 	signal DMA_start 				: std_logic;  -- Indica che è richiesta una operazione DMA
 
+	signal hdc_to_sc_flat 			: std_logic_vector(2*SPM_NUM-1 downto 0);
+	signal spm_rdata0, spm_rdata1 	: std_logic_vector(SIMD*DATA_WIDTH-1 downto 0);
+	signal strm_rsel, strm_wsel 	: std_logic_vector(SPM_NUM-1 downto 0);
+	signal strm_ren, strm_wen, strm_rhit : std_logic;
+	signal strm_raddr, strm_waddr 	: std_logic_vector(ADDR_WIDTH-1 downto 0);
+	signal strm_rdata 				: std_logic_vector(SIMD*DATA_WIDTH-1 downto 0);
+
 	---------------------------------------------------------------------------------------- 
 	--  ██████╗ ██████╗ ███╗   ███╗██████╗  ██████╗ ███╗   ██╗███████╗███╗   ██╗████████╗ --
 	-- ██╔════╝██╔═══██╗████╗ ████║██╔══██╗██╔═══██╗████╗  ██║██╔════╝████╗  ██║╚══██╔══╝ --
@@ -218,59 +225,7 @@ architecture arch_imp of HDC_HW_Accelerator is
 		);
 	end component;
 	
-	component SPM_Interface is
-		generic(
-			SPM_NUM             : natural;  
-            SIMD                : natural;
-            SIMD_BITS           : natural;
-            SIMD_WIDTH          : natural;
-            ADDR_WIDTH          : natural     -- address width in byte of an entire SPM
-		);
-		port(
-			-- Clock and Reset Signals
-			clk_i, rst_ni  :  in    std_logic;
 
-			-- Axi-stream write port
-			s_axis_tdata   :  in    std_logic_vector(SIMD*DATA_WIDTH-1 downto 0);
-			s_axis_tvalid  :  in    std_logic;
-			s_axis_tready  :  out   std_logic;
-			s_axis_tlast   :  in    std_logic;
-
-			-- Axi-stream read port
-			m_axis_tdata   :  out   std_logic_vector(SIMD*DATA_WIDTH-1 downto 0);
-			m_axis_tvalid  :  out   std_logic;
-			m_axis_tready  :  in    std_logic;
-			m_axis_tlast   :  out   std_logic;
-
-            load_store_busy : out   std_logic;
-
-			---------------- HDCU ports -------------
-			hdc_we_word             : in std_logic_vector(SIMD-1 downto 0);        -- write enable for a bank inside a SPM
-			hdc_sc_data_write_wire  : in std_logic_vector(SIMD*DATA_WIDTH-1 downto 0);  -- write data
-			hdc_sc_write_addr       : in std_logic_vector(ADDR_WIDTH-1 downto 0);  -- write address, relative to a single SPM
-			hdc_sc_read_addr        : in array_2d(1 downto 0)(ADDR_WIDTH-1 downto 0);
-			hdc_to_sc               : in array_2d(SPM_NUM-1 downto 0)(1 downto 0);
-			hdc_sci_we              : in std_logic_vector(SPM_NUM-1 downto 0);
-			hdc_sci_req             : in std_logic_vector(SPM_NUM-1 downto 0);     -- memory req, 1 bit per SPM
-			
-			hdc_sc_data_read        : out array_2d(1 downto 0)(SIMD*DATA_WIDTH-1 downto 0);
-			hdc_sci_wr_gnt          : out std_logic;
-			hdc_data_gnt_i          : out std_logic;
-
-			-- Axi registers from hdcu
-			DMA_addr_r     : in std_logic_vector(ADDR_WIDTH-1 downto 0);  -- starting address of spm for reading SPM, address of a word
-			DMA_SPM_sel_r  : in std_logic_vector(SPM_NUM-1 downto 0);     -- SPM select for read
-			DMA_size_r     : in std_logic_vector(ADDR_WIDTH-1 downto 0);  -- size of transfer for read, size in byte
-			DMA_r          : in std_logic;                                -- read enable
-
-			DMA_addr_w     : in std_logic_vector(ADDR_WIDTH-1 downto 0);  -- starting address of spm for writing SPM, address of a word
-			DMA_SPM_sel_w  : in std_logic_vector(SPM_NUM-1 downto 0);     -- SPM select for write
-			DMA_size_w     : in std_logic_vector(ADDR_WIDTH-1 downto 0);  -- size of transfer for write, size in byte
-			DMA_w          : in std_logic;                                -- write enable
-
-			DMA_start      : in std_logic                                 -- start transfer bit
-		);
-	end component;
 
 begin
 
@@ -361,56 +316,43 @@ begin
 			S_AXI_RREADY	=> s00_axi_rready
 		);
 
-	SPM_Interfance_inst: SPM_Interface
-		generic map (
-			ADDR_WIDTH          => ADDR_WIDTH,
-            SPM_NUM             => SPM_NUM,
-            SIMD                => SIMD,
-            SIMD_BITS           => SIMD_BITS,
-            SIMD_WIDTH          => SIMD_WIDTH
-		)
+	-- P3 step 1: scratchpad and stream engines (rtl/mem/), flat ports.
+	gen_flat : for i in 0 to SPM_NUM-1 generate
+		hdc_to_sc_flat(2*i)   <= hdc_to_sc(i)(0);
+		hdc_to_sc_flat(2*i+1) <= hdc_to_sc(i)(1);
+	end generate;
+	hdc_sc_data_read(0) <= spm_rdata0;
+	hdc_sc_data_read(1) <= spm_rdata1;
+
+	u_spm : entity work.hdc_spm
+		generic map (SPM_NUM => SPM_NUM, SIMD => SIMD, ADDR_WIDTH => ADDR_WIDTH)
 		port map (
-			-- Clock and Reset Signals
-			clk_i		=> axis_clk,
-			rst_ni		=> rst_ni,
+			clk_i => axis_clk, rst_ni => rst_ni,
+			req_i => hdc_sci_req, to_sc_i => hdc_to_sc_flat,
+			raddr0_i => hdc_sc_read_addr(0), raddr1_i => hdc_sc_read_addr(1),
+			we_i => hdc_sci_we, we_word_i => hdc_we_word,
+			waddr_i => hdc_sc_write_addr, wdata_i => hdc_sc_data_write_wire,
+			rdata0_o => spm_rdata0, rdata1_o => spm_rdata1,
+			rd_gnt_o => hdc_data_gnt_i, wr_gnt_o => hdc_sci_wr_gnt,
+			strm_rsel_i => strm_rsel, strm_ren_i => strm_ren, strm_raddr_i => strm_raddr,
+			strm_rhit_o => strm_rhit, strm_rdata_o => strm_rdata,
+			strm_wsel_i => strm_wsel, strm_wen_i => strm_wen, strm_waddr_i => strm_waddr,
+			strm_wvalid_i => s_axis_tvalid, strm_wdata_i => s_axis_tdata,
+			strm_wready_o => s_axis_tready);
 
-			-- Axi-stream Ports from External Interface
-			s_axis_tdata   => s_axis_tdata,
-			s_axis_tvalid  => s_axis_tvalid,
-			s_axis_tready  => s_axis_tready,
-			s_axis_tlast   => s_axis_tlast,
-
-			m_axis_tdata   => m_axis_tdata,
-			m_axis_tvalid  => m_axis_tvalid,
-			m_axis_tready  => m_axis_tready,
-			m_axis_tlast   => m_axis_tlast,
-
-            load_store_busy => load_store_busy_o,
-
-			-- HDCU Interface Ports
-			hdc_sc_data_read		=> hdc_sc_data_read,
-			hdc_sci_wr_gnt			=> hdc_sci_wr_gnt,
-			hdc_data_gnt_i			=> hdc_data_gnt_i,
-
-			hdc_we_word				=> hdc_we_word,
-			hdc_sc_data_write_wire	=> hdc_sc_data_write_wire,
-			hdc_sc_write_addr		=> hdc_sc_write_addr,
-			hdc_sc_read_addr		=> hdc_sc_read_addr,
-			hdc_to_sc				=> hdc_to_sc,
-			hdc_sci_we				=> hdc_sci_we,
-			hdc_sci_req				=> hdc_sci_req,
-
-			DMA_addr_r              => DMA_addr_r, 	  -- Indirizzo di partenza
-			DMA_SPM_sel_r           => DMA_SPM_sel_r, -- Selezione SPM per lettura
-			DMA_size_r              => DMA_size_r, 	  -- Dimensione della lettura in byte
-			DMA_r                   => DMA_r, 		  -- Indica che è richiesta una lettura 
-			
-			DMA_addr_w              => DMA_addr_w, 	  -- Indirizzo di partenza per la scrittura
-			DMA_SPM_sel_w           => DMA_SPM_sel_w, -- Selezione SPM per scrittura
-			DMA_size_w              => DMA_size_w, 	  -- Dimensione della scrittura in byte
-			DMA_w                   => DMA_w, 		  -- Indica che è richiesta una scrittura
-
-			DMA_start               => DMA_start 	  -- Indica che è richiesta una operazione di DMA
-		);
+	u_stream : entity work.hdc_stream_if
+		generic map (SPM_NUM => SPM_NUM, SIMD => SIMD, ADDR_WIDTH => ADDR_WIDTH)
+		port map (
+			clk_i => axis_clk, rst_ni => rst_ni,
+			start_i => DMA_start,
+			rd_i => DMA_r, rd_addr_i => DMA_addr_r, rd_sel_i => DMA_SPM_sel_r, rd_size_i => DMA_size_r,
+			wr_i => DMA_w, wr_addr_i => DMA_addr_w, wr_sel_i => DMA_SPM_sel_w, wr_size_i => DMA_size_w,
+			s_axis_tvalid_i => s_axis_tvalid, s_axis_tlast_i => s_axis_tlast,
+			m_axis_tdata_o => m_axis_tdata, m_axis_tvalid_o => m_axis_tvalid,
+			m_axis_tready_i => m_axis_tready, m_axis_tlast_o => m_axis_tlast,
+			spm_rsel_o => strm_rsel, spm_ren_o => strm_ren, spm_raddr_o => strm_raddr,
+			spm_rhit_i => strm_rhit, spm_rdata_i => strm_rdata,
+			spm_wsel_o => strm_wsel, spm_wen_o => strm_wen, spm_waddr_o => strm_waddr,
+			busy_o => load_store_busy_o);
 
 end arch_imp;
