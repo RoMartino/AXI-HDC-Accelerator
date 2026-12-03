@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# IP_VLNV differs from V9: the accelerator IP carries the profile's VLNV.
+cell HDC_HW_Accelerator_v_0 = ${IP_VLNV}

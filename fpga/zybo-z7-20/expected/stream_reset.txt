@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# STREAM_RESET=gpio: stream_rst_and (GPIO bit 0 AND peripheral_aresetn) resets
+# both stream FIFOs and the accelerator core.
+cell stream_rst_and = xilinx.com:ip:util_vector_logic:2.0
+param stream_rst_and.C_OPERATION = and
+param stream_rst_and.C_SIZE = 1
+param stream_rst_and.EDK_IPTYPE = PERIPHERAL
+param stream_rst_and.LOGO_FILE = data/sym_andgate.png
+edge rst_ps7_0_50M.peripheral_aresetn stream_rst_and.Op1
+edge axi_gpio_0.gpio_io_o stream_rst_and.Op2
+edge stream_rst_and.Res AXI_STREAM_PL_TO_PS.s_axis_aresetn
+edge stream_rst_and.Res AXI_STREAM_PS_TO_PL.s_axis_aresetn
+edge stream_rst_and.Res HDC_HW_Accelerator_v_0.rst_ni
+cut rst_ps7_0_50M.peripheral_aresetn AXI_STREAM_PL_TO_PS.s_axis_aresetn
+cut rst_ps7_0_50M.peripheral_aresetn AXI_STREAM_PS_TO_PL.s_axis_aresetn
+cut axi_gpio_0.gpio_io_o HDC_HW_Accelerator_v_0.rst_ni
