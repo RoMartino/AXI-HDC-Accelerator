@@ -313,7 +313,10 @@ is `make bd-check` (needs Vivado), not part of `make test`.
 ## Results of the V9 rebuild
 
 `make -C fpga/zybo-z7-20 all SIMD=16 RTL=hdl` (configuration
-`hdl-simd16-cb16-aw16`, profile `v9`), 25 November 2026:
+`hdl-simd16-cb16-aw16`, profile `v9`), 25 November 2026, with the first version
+of the flow (bitstream before reports, no timing gate); the block design of the
+current flow was compared again with `bd-check` on 3 December 2026
+(equivalent), without a new full build:
 
 | | V9 export (`sysdef.xml`) | Rebuild (`sysdef.xml`) | Difference |
 |---|---|---|---|
@@ -327,7 +330,8 @@ is `make bd-check` (needs Vivado), not part of `make test`.
 - `check-ps7`: 876 `PCW_*` parameters, 0 differences; `ps7_init` files
   byte-identical to V9.
 - `compare-v9`: cells, 1 892 parameters, port and bus connectivity and address
-  map equivalent (16 documented ID ports ignored); utilization within ±5 %.
+  map equivalent (only the HP2/HP3 ID connections differ); utilization within
+  ±5 %.
 - DRC: 0 errors, 0 critical warnings; 71 warnings, 18 advisories (see below).
   Critical warnings of the whole flow: only `PSU-1`…`PSU-4`.
 - Power (`report_power`, default activity, information only): 1.79 W total
@@ -335,11 +339,38 @@ is `make bd-check` (needs Vivado), not part of `make test`.
 - Rebuilding `BOOT.BIN` with the new bitstream: FSBL, U-Boot and device tree
   partitions identical to V9, bitstream partition equal to `hdc_zybo.bit.bin`.
 
+## Results of the v2 platform on the legacy RTL
+
+`make -C fpga/zybo-z7-20 all RTL=hdl PROFILE=v2 ACCEL_IRQ=done_hdc_o SIMD=16`
+(configuration `hdl-simd16-cb16-aw16-v2`), 3 December 2026, commit `68d20f5`.
+`rtl/` does not exist yet: this checks the `v2` platform and the flow, not the
+v2 RTL.
+
+| | V9 export | Build | Difference |
+|---|---|---|---|
+| LUT | 29 082 | 28 656 | −1.5 % |
+| FF | 26 676 | 26 738 | +0.2 % |
+| BRAM tiles | 111 | 111 (111.5 in `utilization.rpt`) | 0 % |
+| DSP | 0 | 0 | — |
+
+- Timing at FCLK0 = 90.909 MHz: WNS +0.148 ns, TNS 0, WHS +0.024 ns, THS 0.
+- `check-ps7`: 876 `PCW_*` parameters, 1 expected difference
+  (`PCW_NUM_F2P_INTR_INPUTS`); `ps7_init` files identical to V9.
+- `compare-v9`: equivalent; expected differences only (2 cells, 10 parameters,
+  25 connection entries, 9 of them from the interrupt and the stream reset);
+  bus interfaces and address map identical.
+- DRC: 0 errors, 0 critical warnings, 71 warnings, 18 advisories. Critical
+  warnings of the flow: only `PSU-1`…`PSU-4`.
+- Boot files: all `BOOT.BIN` partitions other than the bitstream identical to
+  V9.
+- Wall-clock time (`THREADS=4`): synthesis 293 s, implementation 719 s,
+  reports 83 s, bitstream 86 s; about 22 minutes in total.
+
 ## Expected warnings
 
 - `PSU-1`…`PSU-4` (critical, block design): negative DQS-to-clock delays of
   the Digilent DDR preset, identical in V9; the V9 FSBL initialises the DDR
-  with these values anyway.
+  with these values too (`ps7_init` identical).
 - `IP_Flow 19-5905`, `IP_Flow 19-3158` (packaging): files outside the IP
   directory by design; the stream interfaces are associated with
   `s00_axi_aclk` right after inference.
@@ -350,7 +381,7 @@ is `make bd-check` (needs Vivado), not part of `make test`.
 - DRC warnings: `REQP-1839`/`REQP-1840` (40) — BRAM enable/address pins of the
   scratchpad and of the PL→PS FIFO driven by registers of the legacy RTL with
   asynchronous reset (`SPM_Interfance_inst/DMA_*`, `hdcu_read_prev_*`): the
-  v2 RTL uses a synchronous reset; `PDCN-1569` (28) and `RTSTAT-10` (1) inside
+  v2 RTL is specified with a synchronous reset; `PDCN-1569` (28) and `RTSTAT-10` (1) inside
   the interconnect width converters; `CHECK-3` (report limit). Methodology:
   `LUTAR-1` (28, interconnect FIFOs) and `TIMING-18` (no output delay on the
   LED output `rst_status_0`, intentionally unconstrained in time).
@@ -359,7 +390,7 @@ is `make bd-check` (needs Vivado), not part of `make test`.
 
 Wall-clock times (`times.tsv`) of `hdl-simd16-cb16-aw16` on the development
 host (8 cores, 62 GB RAM, `THREADS=4`, other unrelated Vivado sessions
-running), peak memory 3.9 GB:
+running), 25 November 2026:
 
 | Step | Time |
 |---|---|
