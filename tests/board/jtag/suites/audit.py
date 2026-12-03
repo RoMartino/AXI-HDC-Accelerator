@@ -107,6 +107,9 @@ def a1_no_status(ctx: Context) -> None:
     t.load(spm(D, 0x8000), np.full(4 * 16, SENT, np.uint32))
     R = t.a.reg
     groups = [list(range(i, min(i + 8, 32))) for i in range(0, 32, 8)]
+    soff = t.a.status_offset()
+    if soff is not None and soff // 4 < 32:          # read STATUS in every group too
+        groups = [g + [soff // 4] if soff // 4 not in g else g for g in groups]
     trials = []
     for j, regs in enumerate(groups):
         t.a.gpio_reset()
@@ -142,16 +145,33 @@ def a1_no_status(ctx: Context) -> None:
                 changed.append("0x%02X" % (4 * i))
     during = all(lost)
     perf = [int(v) for v in r[trials[-1][2]][13:19]]
-    verdict = ("inconclusive" if not during else
-               "bug-confirmed" if not changed else "bug-not-reproduced")
+    if soff is not None and soff // 4 < 32:
+        # a build with STATUS: busy in every read during the instruction, never at rest
+        i = soff // 4
+        busy_now = [bool(t.a.decode_status_value(int(r[hs][1 + regs.index(i)])).get("busy"))
+                    for regs, hs, _ in trials]
+        busy_idle = [bool(t.a.decode_status_value(int(r[idle][i])).get("busy"))
+                     for _, _, idle in trials]
+        good = all(busy_now) and not any(busy_idle)
+        how = "STATUS busy during the BUNDLE %s, at rest %s" % (busy_now, busy_idle)
+    else:
+        good = bool(changed)
+        how = "registers whose value differs from the idle value: %s" % (changed or "none")
+    if not during:
+        verdict = "inconclusive"
+    elif not changed:
+        verdict = "bug-confirmed"
+    elif good:
+        verdict = "bug-not-reproduced"
+    else:
+        verdict = "fail"            # something changes, but not a coherent busy indication
     ctx.record("A1_no_status_register", verdict,
                "the 32 registers read in 4 groups of 8 within %.1f-%.1f us of a BUNDLE of 512 "
-               "counter rows; probe BIND after each group lost: %s (%s). Registers whose value "
-               "differs from the idle value: %s; performance counters 0x34-0x48: %s" % (
+               "counter rows; probe BIND after each group lost: %s (%s); %s; performance "
+               "counters 0x34-0x48: %s" % (
                    min(window), max(window), lost,
                    "every read happened while the BUNDLE ran" if during else
-                   "some reads came after the BUNDLE: no conclusion",
-                   changed or "none", perf),
+                   "some reads came after the BUNDLE: no conclusion", how, perf),
                hypothesis="axi_regs.vhd:546-585: no status register; done/busy not wired in V9")
 
 
@@ -273,6 +293,7 @@ def a3_read_same_stuck(ctx: Context) -> None:
     t.a.set("INSTR", ctx.cfg.op("BIND"))                 # both sources in SPM_A: illegal
     t.p.delay_us(50)
     during = t.p.rdblk(base, 32)
+    st = t.a.status_read()                               # v2: STATUS.error
     t.raw("SIM", spm(C, HV), spm(A), spm(B))            # legal SIM, no reset in between
     t.a.gpio_reset()
     t.raw("BIND", spm(C, 2 * HV), spm(A), spm(B))       # legal, after the reset
@@ -285,10 +306,18 @@ def a3_read_same_stuck(ctx: Context) -> None:
     regs_changed = ["0x%02X" % (4 * i) for i in range(32)
                     if int(r[before][i]) != int(r[during][i])]
     after_reset_ok = bool(np.array_equal(g[2], exp))
+    if st is not None:
+        visible = bool(t.a.decode_status(r, st).get("error"))
+        how = "STATUS.error = %d" % visible
+    else:
+        visible = bool(regs_changed)
+        how = "registers that changed after the exception: %s" % (regs_changed or "none")
+    # signature: refused and invisible; correct: refused and the error is visible
     ctx.record("A3_exception_silent",
-               verdict(after_reset_ok, illegal_untouched and not regs_changed, not illegal_untouched),
-               "BIND with both sources in SPM_A: destination untouched %s; registers that changed "
-               "after the exception: %s" % (illegal_untouched, regs_changed or "none"),
+               verdict(after_reset_ok, illegal_untouched and not visible,
+                       illegal_untouched and visible),
+               "BIND with both sources in SPM_A: destination untouched %s; %s" % (
+                   illegal_untouched, how),
                hypothesis="exception_ctrl.vhd:165-168: the instruction is refused; the code "
                           "(hdc_except_data_wire) is never registered (S00_AXI.vhd:202-203)")
     sim_row = g[1]
@@ -545,14 +574,20 @@ def a6_unaligned(ctx: Context) -> None:
     r = t.run("A6_unaligned_address")
     if r is None:
         return
-    g = gather(r, s).reshape(3, 32)
+    flat = gather(r, s)
+    g = flat.reshape(3, 32)
     down = np.array_equal(g[0], ops.bind(x[:32], y))
     true = np.array_equal(g[0], ops.bind(x[1:33], y))
     rd_down = np.array_equal(g[1], ops.bind(x[:32], y))
-    refused = bool(np.all(g[0] == SENT) and np.all(g[1:] == SENT))
+    refused = bool(np.all(flat == SENT))
+    # an exact unaligned write at SPM_C + 132: word 32 still the sentinel, words 33..64 the
+    # result, words 65..95 still the sentinel
+    shifted = np.full(64, SENT, np.uint32)
+    shifted[1:33] = ops.bind(x[:32], y)
+    rd_exact = bool(np.array_equal(flat[32:], shifted))
     ctx.record("A6_unaligned_address",
                # a correct build refuses the unaligned addresses, or honours them exactly
-               verdict(True, down and rd_down, refused or (true and not rd_down)),
+               verdict(True, down and rd_down, refused or (true and rd_exact)),
                "RS1 = SPM_A+4: result = bind(SPM_A+0, B) %s (true unaligned %s); RD = SPM_C+132: "
                "written at SPM_C+128 %s" % (down, true, rd_down),
                hypothesis="HDC_Scratchpad_Memory_Interface.vhd:395-535: offset logic constant 0, "
@@ -599,6 +634,9 @@ def a6_partial_rows(ctx: Context) -> None:
     stuck = bool(np.all(bind_after == SENT))
     b_noreset, b_reset = gather(r, s4), gather(r, s5)
     exp_b = ref_bundle(acc[:HV * cb // 4], hv2, cb, ctx.cfg.layout)
+    inc = (ops.counters_to_list(b_noreset, 8 * HV, cb, "v2") -
+           ops.counters_to_list(acc[:HV * cb // 4], 8 * HV, cb, "v2"))
+    plus01 = bool(np.all((inc == 0) | (inc == 1)))    # each counter incremented at most once
     ctx.record("A6_partial_rows_sim",
                verdict(True, sim == d128 and sim != d96, sim == d96 or sim == SENT),
                "SIM with HVSIZE=96: %d (true distance over 96 B: %d, over 2 full rows: %d)" % (
@@ -615,7 +653,8 @@ def a6_partial_rows(ctx: Context) -> None:
                hypothesis="clipping_unit.vhd:128-134 and pipeline_ctrl.vhd:185 wait for whole "
                           "rows")
     ctx.record("A6_partial_rows_bundle_phase",
-               verdict(np.array_equal(b_reset, exp_b), not np.array_equal(b_noreset, exp_b),
+               verdict(np.array_equal(b_reset, exp_b),
+                       plus01 and not np.array_equal(b_noreset, exp_b),
                        np.array_equal(b_noreset, exp_b)),
                "BUNDLE 128 B after a BUNDLE of 96 B: without reset %s, with reset %s" % (
                    "correct" if np.array_equal(b_noreset, exp_b) else
@@ -671,7 +710,7 @@ def a7_perm(ctx: Context) -> None:
     t.raw("PERM", spm(C, 0x2000), spm(A), 1, hvsize=h)
     s0 = t.store(spm(C), h)
     s1 = t.store(spm(C, 0x1000), 0x1000)
-    s2 = t.store(spm(C, 0x2000), 0x400)
+    s2 = t.store(spm(C, 0x2000), 0x4000)          # wide: a wrong start puts rows elsewhere
     r = t.run("A7_perm")
     if r is None:
         return
@@ -692,7 +731,11 @@ def a7_perm(ctx: Context) -> None:
     written2 = [i for i in range(g2.shape[0]) if not np.all(g2[i] == SENT)]
     correct2 = np.array_equal(g2[:R].reshape(-1), ops.permute(x, 1, simd)) and \
         written2 == list(range(R))
-    ctx.record("BS2_perm_uses_previous_rs2", verdict(ctl, not correct2, correct2),
+    rows_src = [next((s_ for s_ in range(R) if np.array_equal(g2[o], xr[s_])), -1)
+                for o in written2]
+    # signature: R or more rows written, all of them source rows, not at the right place
+    sig2 = (not correct2 and len(written2) >= R and -1 not in rows_src)
+    ctx.record("BS2_perm_uses_previous_rs2", verdict(ctl, sig2, correct2),
                "PERM k=1 right after a BIND with RS2=0x10040 (no reset): rows written %s, sources "
                "of rows 0..%d: %s (correct: %s)" % (written2[:12], R - 1, srcs,
                                                     [(o - 1) % R for o in range(R)]),
@@ -710,6 +753,7 @@ def a7_perm_live_rs2(ctx: Context) -> None:
     t.load(spm(A), x)
     t.load(spm(C), np.full(h // 4, SENT, np.uint32))
     t.a.gpio_reset()
+    t.a.set("HVSIZE", h)
     R_ = t.a.reg
     t.p.seq([(P.SEQ_WR, R_("RD"), spm(C)), (P.SEQ_WR, R_("RS1"), spm(A)),
              (P.SEQ_WR, R_("RS2"), 5), (P.SEQ_WR, R_("INSTR"), ctx.cfg.op("PERM")),
@@ -727,8 +771,12 @@ def a7_perm_live_rs2(ctx: Context) -> None:
     # source row of each output row; -2 = still the sentinel (never written), -1 = other data
     srcs = [next((s for s in range(R) if np.array_equal(rows[o], xr[s])),
                  -2 if np.all(rows[o] == SENT) else -1) for o in range(R)]
-    # signature: not the rotation by 5, and every row is a source row or was never written
-    ctx.record("A7_perm_reads_live_rs2", verdict(True, not k5 and -1 not in srcs, k5),
+    # signature (seen on V9: 4 rows of 64 never written): not a whole rotation (by 5 or by 9),
+    # every row a source row or never written, at most 1/8 of the rows never written
+    written = [x_ for x_ in srcs if x_ >= 0]
+    sig = (not k5 and not k9 and -1 not in srcs and srcs.count(-2) <= R // 8 and
+           len(written) >= R - R // 8)
+    ctx.record("A7_perm_reads_live_rs2", verdict(True, sig, k5),
                "PERM issued with k=5, RS2 rewritten to 9 right after: result = rotation by 5 %s, "
                "by 9 %s; source row of each output row (first 12; -2 never written): %s; "
                "rows never written: %d of %d" % (k5, k9, srcs[:12], srcs.count(-2), R),
@@ -767,10 +815,6 @@ def a8_axi_lite(ctx: Context) -> None:
     bursts = [t.p.ldm(base, 8) for _ in range(20)] + [t.p.ldm(base + 0x20, 4) for _ in range(20)]
     t.p.stm(base + 0x18, [0xAAAA0001, 0xAAAA0002])   # HVCLASS, HDC_REQ via one burst
     after_stm = t.p.rdblk(base + 0x18, 2)
-    t.p.wr(base + 0x2C, 0xFFFF)                       # read-only SIMD register
-    simd = t.p.rd(base + 0x2C)
-    t.p.wr(base + 0x80, 0x12345678)                   # outside the 32 registers (aliases?)
-    alias = t.p.rd(base + 0x00)
     t.a.set("HVSIZE", HV)
     r = t.run("A8_axi_lite")
     if r is None:
@@ -779,50 +823,73 @@ def a8_axi_lite(ctx: Context) -> None:
     bad8 = sum(1 for h in bursts[:20] if [int(v) for v in r[h]] != s)
     burst4 = [list(map(int, r[h])) for h in bursts[20:]]
     bad4 = sum(1 for b in burst4 if b != burst4[0])
+    known = set(s) | {int(v) for v in r[after_stm]}
+    vals = {int(v) for h in bursts for v in r[h]}
     ctx.record("A8_arready_ignores_rvalid",
-               "bug-confirmed" if bad8 or bad4 else "bug-not-reproduced",
+               # signature: bursts differ from single reads only by repeating/shifting register
+               # values; any other value is a broken read channel (fail)
+               verdict(True, bool(bad8 or bad4) and vals <= known | set(burst4[0]),
+                       not (bad8 or bad4)),
                "20 LDM bursts of 8 registers and 20 of 4: %d/%d differ from single reads" % (
                    bad8 + bad4, 40),
                hypothesis="axi_regs.vhd:517-519: ARREADY does not wait for RVALID to drop "
                           "(needs back-to-back reads; the GP0 path may serialise them)",
                details={"single": s, "burst8_first": r[bursts[0]], "burst4_first": burst4[0]})
     stm_ok = [int(v) for v in r[after_stm]] == [0xAAAA0001, 0xAAAA0002]
-    # invalid accesses, one batch each: an error answer (SLVERR/DECERR) becomes a data abort
-    # that the executor records (asynchronous aborts are not masked)
+
+    def one(kind: str, addr: int):
+        """One access alone in a batch, then a read of 0x00 and of the address (if no abort).
+        Returns (answer, values read): "abort" only for an external data abort at that address."""
+        p, a_ = ctx.new()
+        if kind == "w":
+            p.wr(addr, 0x12345678)
+        else:
+            p.rd(addr)
+        p.delay_us(20)                    # an asynchronous abort is taken during the delay
+        h0 = p.rd(base + 0x00)
+        h1 = p.rd(addr) if kind == "w" and addr < base + 0x80 else None
+        r2 = ctx.run(p)
+        if r2 is None:
+            return "hang", {}
+        if r2.status == 4:
+            exc = r2.mbox[P.MB["EXC_TYPE"]]
+            dfar = r2.mbox[P.MB["EXC_DFAR"]]
+            dfsr = r2.mbox[P.MB["EXC_DFSR"]] & 0x40F
+            external = dfsr in (0x008, 0x406)          # synchronous / asynchronous external
+            if exc == 4 and external and (dfar == addr or dfsr == 0x406):
+                return "abort", {}
+            return "other exception (type %d, DFSR 0x%X)" % (exc, dfsr), {}
+        vals = {"0x00": r2.val(h0)}
+        if h1 is not None:
+            vals["after"] = r2.val(h1)
+        return "OKAY", vals
+
+    # control: an address without any slave must give a data abort (checks the error path)
+    control, _ = one("r", 0x43C00000)
     accesses = ctx.cfg.accel.get("invalid_accesses",
                                  [["w", "0x2C"], ["w", "0x80"], ["r", "0x80"]])
     answers = []
     for kind, off in accesses:
         off = int(off, 0) if isinstance(off, str) else int(off)
-        p, a = ctx.new()
-        if kind == "w":
-            p.wr(base + off, 0x12345678)
-        else:
-            p.rd(base + off)
-        p.delay_us(20)                    # an imprecise abort is taken during the delay
-        p.rd(base + 0x7C)
-        r2 = ctx.run(p)
-        if r2 is None:
-            answers.append((kind, off, "hang"))
-            continue
-        answers.append((kind, off, "error answer (abort)" if r2.status == 4 else "OKAY"))
+        ans, vals = one(kind, base + off)
+        answers.append((kind, off, ans, vals))
     p, a = ctx.new()
     a.set("HVSIZE", HV)                   # 0x80 may alias 0x00: restore a sane HVSIZE
     ctx.run(p)
     okay = [x for x in answers if x[2] == "OKAY"]
-    errors = [x for x in answers if x[2].startswith("error")]
+    errors = [x for x in answers if x[2] == "abort"]
     ctx.record("A8_responses_okay",
-               verdict(len(answers) == len(accesses), len(okay) == len(answers),
+               verdict(control == "abort", len(okay) == len(answers),
                        len(errors) == len(answers)),
-               "invalid accesses %s; write to the read-only SIMD register left %d; write to "
-               "0x80 then 0x00 = 0x%08X (%s); STM burst of 2 written: %s" % (
-                   ["%s 0x%02X: %s" % x for x in answers], r.val(simd), r.val(alias),
-                   "0x80 aliases 0x00" if r.val(alias) == 0x12345678 else "no alias", stm_ok),
+               "control (no slave at 0x43C00000): %s; invalid accesses: %s; STM burst of 2 "
+               "written: %s" % (
+                   control, "; ".join("%s 0x%02X -> %s%s" % (k, o, ans, " %s" % v if v else "")
+                                      for k, o, ans, v in answers), stm_ok),
                hypothesis="axi_regs.vhd:499-501,535-537: BRESP/RRESP always OKAY, also for a "
                           "write to a read-only register or an offset outside the map; a "
-                          "correct build answers SLVERR (the offsets come from "
-                          "accel.invalid_accesses)",
-               details={"answers": answers})
+                          "correct build answers with an error (offsets from "
+                          "accel.invalid_accesses), which the executor sees as a data abort",
+               details={"control": control, "answers": answers})
 
 # =============================================================================== A.9
 def a9_resets(ctx: Context) -> None:
@@ -867,14 +934,13 @@ def a9_resets(ctx: Context) -> None:
         return
     g = gather(r, s).reshape(6, 16)[:, 0]
     second = {"none": int(g[1]), "gpio_data_2": int(g[3]), "gpio_data": int(g[5])}
-    ctx.record("A9_gpio_reset_keeps_registers",
-               "bug-confirmed" if r.val(rs1_after) == 0x00012340 else "bug-not-reproduced",
+    ctx.record("A9_gpio_reset_keeps_registers", "info",
                "RS1 = 0x%08X after a GPIO reset (written 0x00012340); GPIO_DATA after a PL reset "
                "= %d (rst_ni released)" % (r.val(rs1_after), r.val(gpio_default)),
                hypothesis="the register file is on s00_axi_aresetn, not rst_ni")
-    ok = second["gpio_data"] == 6 and second["none"] != 6
-    ctx.record("A9_gpio_channel2_noop",
-               verdict(ok, second["gpio_data_2"] == second["none"], second["gpio_data_2"] == 6),
+    # info: the GPIO of the block design has one channel, so a write to channel 2 (what the v1
+    # library does at boot) can never reset anything, on any build: a library defect (B.C4)
+    ctx.record("A9_gpio_channel2_noop", "info",
                "SEARCH (exact class 2) then SEARCH (exact class 6); second answer with no reset "
                "between: %d, with a pulse on GPIO_DATA_2 (lib initialize_hardware): %d, with a "
                "pulse on GPIO_DATA (channel 1): %d; GPIO_DATA_2 reads 0x%X" % (
@@ -902,6 +968,8 @@ def a10_counters(ctx: Context) -> None:
     t.a.exec_safe("BUNDLE", spm(C), spm(A), spm(B), HV)
     after = t.p.rdblk(base, 32)
     st = t.a.status_read()                # v2: STATUS with the sticky OVERFLOW flag
+    t.load(spm(C, 0x8000), np.full(32, SENT, np.uint32))
+    t.load(spm(C, 0x9000), np.full(32, SENT, np.uint32))
     t.a.exec_safe("CLIP", spm(C, 0x8000), spm(D, 0x1000), 0x20004, HV)   # N>>1 = 0x10002
     t.a.exec_safe("CLIP", spm(C, 0x9000), spm(D, 0x2000), 10, HV)        # count = N/2
     s1 = t.store(spm(C), cw * 4)
@@ -929,11 +997,13 @@ def a10_counters(ctx: Context) -> None:
                           "flag tells it; a correct build sets the sticky OVERFLOW bit of STATUS "
                           "(driver hook status_read/decode_status)")
     ctx.record("A10_clip_threshold_truncated",
-               verdict(True, bool(np.all(trunc == 0xFFFFFFFF)), bool(np.all(trunc == 0))),
-               "CLIP N=0x20004 on counters = 3: output all %s (threshold truncated to 0x0002 "
-               "gives ones, the true threshold 0x10002 gives zeros)" % (
-                   "ones" if np.all(trunc == 0xFFFFFFFF) else
-                   ("zeros" if np.all(trunc == 0) else "mixed")),
+               verdict(True, bool(np.all(trunc == 0xFFFFFFFF)),
+                       bool(np.all(trunc == 0) or np.all(trunc == SENT))),
+               "CLIP N=0x20004 on counters = 3: output %s (threshold truncated to 0x0002 "
+               "gives all ones, the true threshold 0x10002 all zeros; v2 refuses N >= 2^CB)" % (
+                   "all ones" if np.all(trunc == 0xFFFFFFFF) else
+                   ("all zeros" if np.all(trunc == 0) else
+                    ("refused (sentinel)" if np.all(trunc == SENT) else "mixed"))),
                hypothesis="clipping_unit.vhd:91 truncates N>>1 to CB bits")
     tie_out = gather(r, s3)
     ctx.record("A10_clip_tie_is_zero", "pass" if np.all(tie_out == 0) else "fail",
@@ -1053,9 +1123,18 @@ def as3_sim_during_memld(ctx: Context) -> None:
     # contention is shown only if the load disturbs the SIM while the same register writes
     # without any scratchpad write do not; if both disturb it, the register writes explain it
     contention = any(disturbed) and all(e == 0 for e in err["no_data_all_writes"])
-    ctx.record("AS3_sim_during_memld",
-               "inconclusive" if not (ctl and loads_ok) else
-               ("bug-confirmed" if contention else "bug-not-reproduced"),
+    masked = any(e != 0 for e in err["no_data_all_writes"])
+    if not ctl:
+        as3 = "inconclusive"
+    elif not loads_ok:
+        as3 = "fail"                # the concurrent load itself went wrong
+    elif masked:
+        as3 = "inconclusive"        # the register writes alone (A.1) disturb the SIM
+    elif contention:
+        as3 = "bug-confirmed"
+    else:
+        as3 = "bug-not-reproduced"
+    ctx.record("AS3_sim_during_memld", as3,
                "SIM of 32 KiB, %d trials, error of the distance (SIM minus reference): alone %s; "
                "followed by a 64-row HVMEMLD into the same bank (rows it does not read) %s; "
                "followed by the same register writes with an empty FIFO, i.e. no scratchpad "
@@ -1065,15 +1144,18 @@ def as3_sim_during_memld(ctx: Context) -> None:
                    "Only the load disturbs the SIM: effect of the shared scratchpad"
                    if contention else
                    "The SIM is not disturbed" if not any(disturbed) else
-                   "The register writes alone disturb the SIM too, so an effect of the shared "
-                   "scratchpad cannot be shown"),
+                   "The register writes alone disturb the SIM too (A.1), so an effect of the "
+                   "shared scratchpad cannot be shown either way"),
                hypothesis="a load that writes the scratchpad while a SIM reads it disturbs the "
                           "SIM (similarity_unit.vhd:84-87 clears the accumulator on a gap in "
                           "its enable)", details=err)
-    ctx.record("A1_live_rs1_by_memld",
-               "inconclusive" if not ctl else
-               ("bug-confirmed" if any(e != 0 for e in err["sim_then_memld_other_bank"])
-                else "bug-not-reproduced"),
+    all_zero = all(e == 0 for k in ("sim_then_memld_other_bank", "no_data_all_writes",
+                                    "no_data_wsize_only", "no_data_rs1_only",
+                                    "no_data_instr_only") for e in err[k])
+    sig_a1 = (all(e != 0 for e in err["sim_then_memld_other_bank"]) and
+              all(e == 0 for e in err["no_data_wsize_only"]) and
+              all(e == 0 for e in err["no_data_rs1_only"]))
+    ctx.record("A1_live_rs1_by_memld", verdict(ctl and loads_ok, sig_a1, all_zero),
                "register writes of an HVMEMLD during a SIM, error of the distance per trial: "
                "RS1 into another bank %s; WSIZE + RS1 (same bank) + INSTR %s; only WSIZE %s; "
                "only RS1 in the same bank %s; only INSTR=MEMLD %s" % (
@@ -1215,6 +1297,9 @@ def n1_n3_search_after(ctx: Context) -> None:
             for prev in prevs:
                 seq = [(tt, int(g[sl])) for nn, pp, tt, sl in slots if nn == n and pp == prev]
                 bad = [(tt, a) for tt, a in seq if a not in (0, 1)]
+                answers = [a for _, a in seq]
+                if not bad and answers != sorted(answers):
+                    bad = [("not monotone", answers)]
                 zeros = [tt for tt, a in seq if a == 0]
                 if bad:
                     errors[(h, n, prev)] = "answers outside {0,1}: %s" % bad[:3]
@@ -1243,9 +1328,16 @@ def n1_n3_search_after(ctx: Context) -> None:
 
     for test, sel in (("N1_search_after_search", ("SEARCH",)),
                       ("N3_search_after_bundle_clip", ("BUNDLE", "CLIP"))):
-        wrong = [k for k, v in errors.items() if k[2] in sel and not ok(v)]
-        ctx.record(test, "inconclusive" if ctl_bad else ("bug-confirmed" if wrong else
-                                                         "bug-not-reproduced"),
+        invalid = [k for k, v in errors.items() if k[2] in sel and not isinstance(v, tuple)]
+        wrong = [k for k, v in errors.items() if k[2] in sel and isinstance(v, tuple)
+                 and not ok(v)]
+        if ctl_bad:
+            nv = "inconclusive"
+        elif invalid:
+            nv = "fail"             # answers that no shift of the class-0 distance explains
+        else:
+            nv = "bug-confirmed" if wrong else "bug-not-reproduced"
+        ctx.record(test, nv,
                    "excess of the class-0 distance in bits (2/5/13/26 classes; 0 = exact), HVSIZE "
                    "128-1024 B, after %s: "
                    "%s. Control after BIND: %s" % (
@@ -1416,8 +1508,7 @@ TAGS = {
     "A6_search_packed_classes": "A6.packed_search", "A7_perm_k_ge_r": "A7.k_ge_r",
     "BS2_perm_uses_previous_rs2": "BS2.prev_rs2", "A7_perm_reads_live_rs2": "A7.live_rs2",
     "AS1_perm_single_row": "AS1.perm_r1", "A8_arready_ignores_rvalid": "A8.arready",
-    "A8_responses_okay": "A8.okay", "A9_gpio_reset_keeps_registers": "A9.regs",
-    "A9_gpio_channel2_noop": "A9.gpio2", "A10_bundle_wrap_no_flag": "A10.wrap",
+    "A8_responses_okay": "A8.okay", "A10_bundle_wrap_no_flag": "A10.wrap",
     "A10_clip_threshold_truncated": "A10.threshold",
     "AS2_first_instr_after_axi_reset": "AS2.first_after_reset",
     "AS3_sim_during_memld": "AS3.sim_memld_contention",

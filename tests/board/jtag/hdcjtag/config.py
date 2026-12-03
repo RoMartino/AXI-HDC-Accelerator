@@ -94,6 +94,8 @@ class Config:
             raise SystemExit("accel.layout must be v1 or v2, got %r" % self.layout)
         self.defects = set(c.get("defects", []))
         self.risk_regions = [r for r in c.get("risk_regions", []) if r["defect"] in self.defects]
+        # per-test exceptions to the rule below, each with its reason in the JSON
+        self.expect = {k: set(v) for k, v in c.get("expect", {}).items() if k != "comment"}
 
     def _hw_files(self):
         bit = _path(self.c.get("bitstream"))
@@ -134,13 +136,15 @@ class Config:
     def generics(self) -> Dict[str, int]:
         return self.accel["generics"]
 
-    def expected_verdicts(self, defect: Optional[str]):
+    def expected_verdicts(self, defect: Optional[str], test: Optional[str] = None):
         """Verdicts that count as success for a record tagged with ``defect``.
 
         A record without a defect id must pass. A defect listed in ``defects`` (present on
         this build) must be confirmed; any other defect must not be reproduced. So the same
         test that passes on V9 as ``bug-confirmed`` makes a run fail on a build that lists no
-        defects (v2)."""
+        defects (v2). ``expect`` in the configuration overrides the rule for single tests."""
+        if test is not None and test in self.expect:
+            return set(self.expect[test])
         if defect is None:
             return {"pass", "info"}
         return {"bug-confirmed"} if defect in self.defects else {"bug-not-reproduced"}

@@ -98,7 +98,8 @@ class Context:
                expected: Optional[set] = None) -> Dict:
         if defect is None:
             defect = self.tags.get(test)
-        exp = set(expected) if expected is not None else self.cfg.expected_verdicts(defect)
+        exp = (set(expected) if expected is not None
+               else self.cfg.expected_verdicts(defect, test))
         ok = verdict in exp
         rec = {"suite": self.suite, "test": test, "seed": self.seed, "defect": defect,
                "hypothesis": hypothesis, "verdict": verdict, "expected": sorted(exp),

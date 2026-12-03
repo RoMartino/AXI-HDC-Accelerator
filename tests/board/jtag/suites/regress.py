@@ -34,8 +34,10 @@ BANK = 0x10000
 # signature of each defect that can show in a regression region: f(case description) -> bool
 SIGNATURES = {
     "AS1.perm_r1": lambda d: d.get("unwritten", False),
-    "N2.search_one_row": lambda d: d.get("got") == 0 and d.get("exp") != 0,
-    "A2.d8192": lambda d: d.get("min_dist", 0) > 8192 and d.get("got") == 0,
+    "N2.search_one_row": lambda d: (d.get("got") == 0 and d.get("exp") != 0 and
+                                    d.get("rest_intact", False)),
+    "A2.d8192": lambda d: (d.get("min_dist", 0) > 8192 and d.get("got") == 0 and
+                           d.get("rest_intact", False)),
     "N4.bundle_64k": lambda d: d.get("unwritten", False),
     "N4.clip_64k": lambda d: d.get("unwritten", False),
     "N4.search_64k": lambda d: d.get("unwritten", False),
@@ -273,6 +275,7 @@ def batch_search(ctx: Context, h: int, n: int, t: Tally) -> None:
             t.add("SEARCH", h, bool(ok),
                   {"i": i, "classes": nc, "got": g, "exp": e, "min_dist": dist,
                    "ties": dists.count(dist), "unwritten": bool(np.all(row == SENT)),
+                   "rest_intact": bool(np.all(row[1:] == SENT)),
                    "got_dist": dists[g] if 0 <= g < nc else None})
 
     run_batch(ctx, t, "SEARCH", h, a, prog, xs, dst, slots * 64, check)

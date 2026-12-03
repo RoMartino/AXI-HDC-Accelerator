@@ -73,10 +73,12 @@ def diag_a_clock(ctx: Context) -> None:
     bytes_per_cycle = a.max_xfer / (mm2s_us * 1e-6 * fclk) if mm2s_us else None
     ok = abs(fclk - expected) / expected < 0.005
     ctx.record("a_clock", "pass" if ok else "fail",
-               "FCLK0 = %.3f MHz from SLCR (FPGA0_CLK_CTRL %s), expected %.3f MHz "
+               "FCLK0 = %.3f MHz from SLCR (FPGA0_CLK_CTRL %s), expected %s MHz "
                "(lib/inc/config.hpp of v1 assumes 110 MHz: audit B.M7); global timer/host clock "
                "= %.4f; MM2S 65472 B in %.1f us = %.2f B per FCLK0 cycle (at most 8)"
-               % (fclk / 1e6, b.info["fpga0_clk_ctrl"], expected / 1e6, timer_vs_host,
+               % (fclk / 1e6, b.info["fpga0_clk_ctrl"],
+                  "%.3f" % (expected / 1e6) if expected else "? (fclk0.expected_hz not set)",
+                  timer_vs_host,
                   mm2s_us or -1, bytes_per_cycle or -1),
                hypothesis="the PS programs FCLK0 as the configuration expects (fclk0.expected_hz)",
                details={"fclk0_hz": fclk, "expected_hz": expected, "timer_hz": b.timer_hz,

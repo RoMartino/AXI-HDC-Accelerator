@@ -380,13 +380,20 @@ class V1:
     exec_safe = execute
 
     # -- extension points for builds with a status register (v2) ----------------------------
-    def status_read(self) -> Optional[P.Handle]:
-        """Read the status register, or None if the build has none (v1: no STATUS)."""
+    def status_offset(self) -> Optional[int]:
+        """Offset of the status register in the map, or None (v1 has no STATUS)."""
         return None
 
-    def decode_status(self, r: P.RunResult, h: P.Handle) -> Dict[str, bool]:
-        """Flags of a status read: busy, done, error, overflow, rejected (v2 driver)."""
+    def status_read(self) -> Optional[P.Handle]:
+        """Read the status register, or None if the build has none."""
+        off = self.status_offset()
+        return None if off is None else self.p.rd(self.cfg.accel["base"] + off)
+
+    def decode_status_value(self, v: int) -> Dict[str, bool]:
+        """Flags of a status value: busy, done, error, overflow, rejected (v2 driver)."""
         raise NotImplementedError("v1 has no status register")
 
+    def decode_status(self, r: P.RunResult, h: P.Handle) -> Dict[str, bool]:
+        return self.decode_status_value(r.val(h))
 
 Driver = V1

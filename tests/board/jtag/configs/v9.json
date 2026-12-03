@@ -114,8 +114,6 @@
     "A7.k_ge_r",
     "A7.live_rs2",
     "A8.okay",
-    "A9.regs",
-    "A9.gpio2",
     "A10.wrap",
     "A10.threshold",
     "A12.sim_rd_rs1",
@@ -133,7 +131,7 @@
     "N5.hvsize_zero",
     "IRIS.v1_driver"
   ],
-  "defects_comment": "Defects present on this build: tests tagged with them must give bug-confirmed, every other tagged test bug-not-reproduced (hdcboard.py exits 1 otherwise). Ids not listed and used by the tests: A3.memld_rs2, A8.arready, BS2.prev_rs2, AS3.sim_memld_contention.",
+  "defects_comment": "Defects present on this build: tests tagged with them must give bug-confirmed, every other tagged test bug-not-reproduced (hdcboard.py exits 1 otherwise). Ids not listed and used by the tests: A3.memld_rs2, A8.arready, BS2.prev_rs2, AS3.sim_memld_contention. A9 (GPIO reset keeps the registers, no GPIO channel 2) is recorded as info: board and library facts, not accelerator defects.",
   "risk_regions": [
     {
       "defect": "AS1.perm_r1",
@@ -174,5 +172,11 @@
       "always": true
     }
   ],
-  "risk_regions_comment": "Regression regions where a listed defect may show: there every failure must carry that defect's signature (always: every case fails). A region whose defect is not listed is an ordinary region."
+  "risk_regions_comment": "Regression regions where a listed defect may show: there every failure must carry that defect's signature (always: every case fails). A region whose defect is not listed is an ordinary region.",
+  "expect": {
+    "comment": "Exceptions to the defects rule. AS3 cannot be decided on V9: the register writes of the load alone already disturb the SIM (A.1), so a further effect of the shared scratchpad can be neither shown nor excluded.",
+    "AS3_sim_during_memld": [
+      "inconclusive"
+    ]
+  }
 }
