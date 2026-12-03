@@ -88,6 +88,8 @@ because breaking it hits a defect listed in section 7:
 | A MEMSTR of the query (and so a reset) right before every SEARCH | A.2, N1, N3 (the driver's `accl_encoding` does it) |
 | D a whole number of rows (HVSIZE a multiple of 4 x SIMD bytes) | A.6 |
 | Row-aligned addresses, every footprint inside its bank as v1 checks it (`addr + HVSIZE - 1`) | A.3, A.6 |
+| SIM and SEARCH write 4 bytes, but their RD still needs HVSIZE bytes before the end of the bank | A.3 (v1 checks `RD + HVSIZE - 1` for every opcode) |
+| No footprint of exactly one whole bank (2^AW bytes) | N4 |
 | The two sources of BIND, BUNDLE, SIM, SEARCH in different banks | READ_SAME_SCRATCHPAD |
 | RD disjoint from the sources, or exactly equal where the ISA allows it (BIND, BUNDLE rd = rs1, SIM, SEARCH) | design spec section 4, aliasing |
 | CLIP: N < 2^CB, N + HVSIZE <= 2^AW, counters not in bank 0 | A.10, A.3 (v1 checks N as if it were an address in bank 0) |
@@ -105,15 +107,19 @@ also works at D = 8192 and 16384.
 | `test_char_memld_valid_gaps` | loads with random bubbles on TVALID (probability 0.3) |
 | `test_char_bind`, `_bundle`, `_clip`, `_permute`, `_sim`, `_search` | `CASES` random cases of one operation (section 5.3) |
 | `test_char_mixed_sequence` | `CASES` instructions of all six kinds in random order, no reset between them |
+| `test_char_chain_bind_bundle_clip` | the encoder chain: BIND of base and level vectors, BUNDLE in place, CLIP; the result must also equal `hdcref.encoder.encode` (seen through pi on v1) |
 | `test_char_large_d` | every operation at D = 8192 and 16384 (bank capacity permitting) |
 | `test_char_permute_direction` | tags every source row and decodes the destination for every k < R: confirms `rd.row[(r + k) mod R] = rs1.row[r]` |
 
 ### 5.3 How the random cases are built and checked
 
-Cases are grouped in batches. Each batch allocates its operands and results in the banks with a
-guard row between allocations, loads random data over the whole allocated span (operands patched
-in, results and guards random), runs its instructions one after the other, then reads the whole
-span back and compares it with the scoreboard. A difference anywhere (a wrong result, a write
+Cases are grouped in batches. Each batch picks, in every bank, a random window of rows; one
+time in three the window is the end of the bank and is filled from the top, so the first
+operand ends on the last row of the bank. With AW = 20 the windows fall anywhere in the bank,
+so the high address bits are used too. The batch allocates its operands and results in these
+windows with a guard row between allocations, loads random data over the whole allocated span
+(operands patched in, results and guards random), runs its instructions one after the other,
+then reads the whole span back and compares it with the scoreboard. A difference anywhere (a wrong result, a write
 outside RD, a modified source) fails the test with the address, bank, row and lane of the first
 differing words and the instruction that wrote there.
 
@@ -121,7 +127,8 @@ The random generators favour small vectors (half the cases have D <= 1024) but c
 whole-row D up to 4096, and include edge values: equal, complementary, nearly equal and zero
 vectors (BIND, SIM); counters at 0, near 2^CB - 1 (wrap) and uniform (BUNDLE); thresholds with
 ties (CLIP, even N with counter = N/2); duplicated classes so the first minimum must win
-(SEARCH); aliased RD (BIND, BUNDLE, SIM, SEARCH).
+(SEARCH); aliased RD (BIND, BUNDLE, SIM, SEARCH). At every SIMD, SEARCH classes have from 2
+up to at least 4 rows, so no width is tested with 2-row classes only.
 
 ### 5.4 Cycles per instruction (information only)
 
@@ -145,9 +152,10 @@ observed because v1 has no status register: the BUNDLE overflow flag and the SEA
 ## 7. Bug reproductions (`sim/top/test_bugs.py`)
 
 One test per defect of the RTL audit (section A of the 25/11 audit), plus the defects found
-while building this environment (N1-N3). The name is `test_bug_<id>_<short description>`.
-Suspected items of audit section A are `AS1`-`AS4`; `BS2` is the RTL-related suspicion of
-audit section B.
+while building this environment (N1-N3) and those found on the V9 silicon by the board tests
+(N3 after CLIP, N4, N5; `docs/piani/axi-v2/P8-jtag-report.md` in the project notes). The name
+is `test_bug_<id>_<short description>`. Suspected items of audit section A are `AS1`-`AS4`;
+`BS2` is the RTL-related suspicion of audit section B.
 
 Each test asserts the behaviour v2 specifies. On an RTL that still has the bug, the test is a
 **strict expected failure** (cocotb `expect_fail=True`): the run stays green only if the test
@@ -157,14 +165,23 @@ fixes the bug.
 
 A test may only fail in the expected way. `verdict()` passes if the specified behaviour is
 seen, raises the expected failure only if the observed behaviour matches the documented
-signature of that defect (for example "bank B untouched, row 2 of bank A = first row of Y,
-beats left in the FIFO"), and raises a test-bench error (never expected, always red) for
+signature of that defect, and raises a test-bench error (never expected, always red) for
 anything else. Every set-up step is checked the same way (`control()`). A bug test is therefore
-green on v1 only when it reproduces *that* bug.
+green on v1 only when it reproduces *that* bug. Two rules keep this true while P4 fixes the
+bugs one at a time:
+
+* a signature describes the defect itself (data, busy port), never the absence of the STATUS
+  register: when P4 adds STATUS, the tests of the bugs not fixed yet still reproduce them;
+* a signature is an exact, deterministic outcome where the RTL allows it ("returns 1", "row 0
+  all zeros", "the result equals a BUNDLE whose phase starts at CB / 2", "rows R+1 .. 2R after
+  RD hold the source"), not "any wrong result".
+
+Tests that write a register while an instruction runs (A.1, A.7) first check on the busy port
+that the instruction is really still running when the write arrives.
 
 One test cannot run on v1: `test_bug_A6_search_packed_classes` makes GHDL stop the whole
-simulation with "overflow detected" (a 32-bit size wraps below zero and is converted with
-`to_integer`). It is skipped on v1 (`SIMULATION_FATAL` in `bugs.py`) and runs on v2;
+simulation with "overflow detected" about 4 cycles after the opcode write (cause not isolated;
+it is not in `exec_ctrl.vhd`). It is skipped on v1 (`SIMULATION_FATAL` in `bugs.py`) and runs on v2;
 `make -C sim bugs TESTCASE=test_bug_A6_search_packed_classes HDC_RUN_FATAL=1` reproduces the
 stop.
 
@@ -188,6 +205,10 @@ The similarity unit also carries `test_bug_AS3_sim_gap_clears_accumulator` (sect
 `HDC_TB_MUTATE=1` corrupts one bit of every expected value (scoreboard, golden outputs) and of
 every output a unit test reads. With it, every characterisation, golden and unit test must
 fail; if one passed, it would not be checking anything.
+
+`sim/scripts/check_results.py` also checks the number of tests of every suite
+(`EXPECTED_TESTS`): a test that disappears, for example after a rename or an import error,
+turns the run red. A run of a single test (`TESTCASE=...`) is not counted.
 
 ## 10. Status on v1 (3 December 2026, seed 1)
 
