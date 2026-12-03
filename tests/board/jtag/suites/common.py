@@ -13,7 +13,7 @@ from hdcjtag import program as P
 from hdcjtag.accel_v1 import V1, Xfer
 
 A, B, C, D = 0, 1, 2, 3
-LAYOUT = "v1"   # the V9 bitstream implements the v1 RTL (counter layout with pi)
+SENT = 0x5EAF00D5   # sentinel written in every destination before an instruction
 
 
 def rand_words(rng: np.random.Generator, n: int) -> np.ndarray:
@@ -80,9 +80,15 @@ def xfers_ok(r: P.RunResult, xs: Sequence[Xfer]) -> Optional[str]:
     return None
 
 
-def v1_bundle(acc: np.ndarray, hv: np.ndarray, cb: int) -> np.ndarray:
-    return ops.bundle(acc, hv, cb, LAYOUT)[0]
+def ref_bundle(acc: np.ndarray, hv: np.ndarray, cb: int, layout: str) -> np.ndarray:
+    """BUNDLE of hdcref in the counter layout of the build (configuration accel.layout)."""
+    return ops.bundle(acc, hv, cb, layout)[0]
 
 
-def v1_clip(acc: np.ndarray, n: int, cb: int) -> np.ndarray:
-    return ops.clip(acc, n, cb, LAYOUT)
+def ref_clip(acc: np.ndarray, n: int, cb: int, layout: str) -> np.ndarray:
+    return ops.clip(acc, n, cb, layout)
+
+
+def fill_sentinel(a, addr: int, nbytes: int) -> List[Xfer]:
+    """Write the sentinel over ``nbytes`` of scratchpad (pattern made by the executor)."""
+    return [a.load_fill(addr + off, n, SENT) for off, n in chunks(nbytes, a.max_xfer)]

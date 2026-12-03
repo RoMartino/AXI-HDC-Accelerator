@@ -86,6 +86,14 @@ class Config:
         self.gpio = c["gpio"]
         self.timeouts = c.get("timeouts", {})
         self.executor_elf = os.path.join(HERE, "executor", "build", "executor.elf")
+        # extension points: driver module, protocol of use, counter layout, expected defects
+        self.driver = c.get("driver", "accel_v1")
+        self.protocol = c.get("protocol", {"name": "v1_safe"})
+        self.layout = self.accel.get("layout", "v2")
+        if self.layout not in ("v1", "v2"):
+            raise SystemExit("accel.layout must be v1 or v2, got %r" % self.layout)
+        self.defects = set(c.get("defects", []))
+        self.risk_regions = [r for r in c.get("risk_regions", []) if r["defect"] in self.defects]
 
     def _hw_files(self):
         bit = _path(self.c.get("bitstream"))
@@ -126,7 +134,20 @@ class Config:
     def generics(self) -> Dict[str, int]:
         return self.accel["generics"]
 
+    def expected_verdicts(self, defect: Optional[str]):
+        """Verdicts that count as success for a record tagged with ``defect``.
+
+        A record without a defect id must pass. A defect listed in ``defects`` (present on
+        this build) must be confirmed; any other defect must not be reproduced. So the same
+        test that passes on V9 as ``bug-confirmed`` makes a run fail on a build that lists no
+        defects (v2)."""
+        if defect is None:
+            return {"pass", "info"}
+        return {"bug-confirmed"} if defect in self.defects else {"bug-not-reproduced"}
+
     def summary(self) -> Dict[str, Any]:
         return {"name": self.name, "config": os.path.relpath(self.path, REPO),
                 "bitstream": self.bitstream, "ps7_init": self.ps7_init,
-                "fclk0": self.fclk0, "generics": self.generics, "layout": self.accel["layout"]}
+                "fclk0": self.fclk0, "generics": self.generics, "layout": self.layout,
+                "driver": self.driver, "protocol": self.protocol,
+                "defects": sorted(self.defects), "risk_regions": self.risk_regions}

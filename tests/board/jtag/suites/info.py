@@ -14,6 +14,7 @@ from .common import rand_words
 
 
 def run(ctx: Context) -> None:
+    ctx.tags = {}
     cfg = ctx.cfg
     g = cfg.generics
     prog, a = ctx.new()
@@ -54,12 +55,18 @@ def run(ctx: Context) -> None:
     rr = r[rd]
     wns = (int(w[-1]) - int(w[0])) / hz * 1e9 / 64
     rns = (int(rr[-1]) - int(rr[0])) / hz * 1e9 / 64
-    ctx.record("clocks", "pass",
-               "FCLK0 %.3f MHz (FPGA0_CLK_CTRL %s), CPU global timer %.3f MHz; AXI-Lite write "
-               "%.0f ns (%.1f FCLK0 cycles), read %.0f ns, from the executor (Strongly-ordered)" % (
-                   ctx.board.fclk0_hz / 1e6, ctx.board.info["fpga0_clk_ctrl"], hz / 1e6, wns,
-                   wns * ctx.board.fclk0_hz / 1e9, rns),
+    fclk = ctx.board.fclk0_hz
+    expected = ctx.cfg.fclk0.get("expected_hz")
+    ok = expected is not None and abs(fclk - expected) / expected < 0.005
+    ctx.record("clocks", "pass" if ok else "fail",
+               "FCLK0 %.3f MHz (FPGA0_CLK_CTRL %s), expected %s MHz; CPU global timer %.3f MHz" % (
+                   fclk / 1e6, ctx.board.info["fpga0_clk_ctrl"],
+                   "%.3f" % (expected / 1e6) if expected else "?", hz / 1e6),
+               hypothesis="the PS programs FCLK0 as the configuration expects (fclk0.expected_hz)",
                details=ctx.board.info)
+    ctx.record("axi_lite_times", "info",
+               "AXI-Lite write %.0f ns (%.1f FCLK0 cycles), read %.0f ns, from the executor "
+               "(Strongly-ordered accesses)" % (wns, wns * fclk / 1e9, rns))
     good = sum(1 for d, lx, sx in checks
                if lx.ok(r) and sx.ok(r) and np.array_equal(r.words(sx.name), d))
     ctx.record("load_store_all_banks", "pass" if good == len(checks) else "fail",

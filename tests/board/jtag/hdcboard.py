@@ -3,18 +3,23 @@
 # Copyright (c) 2025-2026 Rocco Martino
 """Run board test suites over JTAG with one command.
 
-    tests/board/jtag/hdcboard.py [--config configs/v9.json] [--set key=value] [--seed N]
+    tests/board/jtag/hdcboard.py [--config configs/v9.json] [--set key=value] [--seeds N,M]
                                  [--scale X] SUITE [SUITE ...]
 
-Suites: info, diag, regress, audit, iris, edge, all. Results go to
-``tests/board/jtag/results/<UTC>-<config>/`` (results.jsonl, summary.txt, meta.json,
-xsdb.log). The executor is rebuilt if needed. Exit status: 0 if every record is pass /
-bug-confirmed / bug-not-reproduced, 1 otherwise.
+Suites: info, diag, regress, audit, iris, edge, all. Results go to a new directory
+``tests/board/jtag/results/<UTC>-<config>/`` or ``--out`` (results.jsonl, summary.txt,
+meta.json with git state and SHA-256 of bitstream, ps7_init, executor and configuration,
+xsdb.log). The executor is rebuilt if needed.
+
+Exit status 0 only if every record has the verdict the configuration expects: records without
+a defect id must pass; a record tagged with a defect must be ``bug-confirmed`` if the
+configuration lists that defect (``defects``) and ``bug-not-reproduced`` otherwise.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 import os
@@ -44,14 +49,27 @@ def parse_set(items):
     return out
 
 
-def git_rev() -> str:
+def git_state() -> dict:
+    """Revision, modified tracked files and untracked files of the repository."""
+    def run(*a):
+        return subprocess.check_output(["git", "-C", REPO] + list(a), universal_newlines=True)
     try:
-        rev = subprocess.check_output(["git", "-C", REPO, "rev-parse", "--short", "HEAD"],
-                                      universal_newlines=True).strip()
-        dirty = subprocess.call(["git", "-C", REPO, "diff", "--quiet", "HEAD"]) != 0
-        return rev + ("-dirty" if dirty else "")
+        rev = run("rev-parse", "--short", "HEAD").strip()
+        status = run("status", "--porcelain", "--untracked-files=all").splitlines()
     except (OSError, subprocess.CalledProcessError):
-        return "unknown"
+        return {"rev": "unknown", "dirty": True, "modified": [], "untracked": []}
+    modified = [ln[3:] for ln in status if not ln.startswith("??")]
+    untracked = [ln[3:] for ln in status if ln.startswith("??")]
+    return {"rev": rev + ("-dirty" if modified or untracked else ""),
+            "dirty": bool(modified or untracked), "modified": modified, "untracked": untracked}
+
+
+def sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def main() -> int:
@@ -60,49 +78,73 @@ def main() -> int:
     ap.add_argument("--config", default=os.path.join(HERE, "configs", "v9.json"))
     ap.add_argument("--set", action="append", metavar="KEY=VALUE",
                     help="override a configuration value, e.g. fclk0.divisor0=10")
-    ap.add_argument("--seed", type=int, default=20261203)
+    ap.add_argument("--seeds", default="20261203",
+                    help="comma-separated seeds; every suite runs once per seed")
     ap.add_argument("--scale", type=float, default=1.0, help="multiply the case counts")
-    ap.add_argument("--out", help="results directory (default: results/<UTC>-<name>)")
+    ap.add_argument("--only", default="",
+                    help="comma-separated test functions to run (e.g. N1_N3_search_after); "
+                         "for debugging, not for a campaign")
+    ap.add_argument("--out", help="results directory, must not exist "
+                                  "(default: results/<UTC>-<name>)")
     args = ap.parse_args()
 
     cfg = Config(args.config, parse_set(args.set))
+    seeds = [int(x, 0) for x in args.seeds.split(",") if x.strip()]
     subprocess.check_call(["make", "-s", "-C", os.path.join(HERE, "executor")])
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out = args.out or os.path.join(HERE, "results", "%s-%s" % (stamp, cfg.name))
-    os.makedirs(out, exist_ok=True)
+    if os.path.exists(out):
+        raise SystemExit("%s exists: every run needs a new results directory" % out)
+    os.makedirs(out)
     suites = SUITES if "all" in args.suites else args.suites
 
+    git = git_state()
+    if git["dirty"]:
+        print("WARNING: the repository has changes not committed (%d modified, %d untracked): "
+              "the run is recorded as %s" % (len(git["modified"]), len(git["untracked"]),
+                                             git["rev"]), flush=True)
     board = Board(cfg, out)
     t0 = time.monotonic()
     board.open()
-    meta = {"started_utc": stamp, "git": git_rev(), "seed": args.seed, "scale": args.scale,
-            "suites": suites, "config": cfg.summary(), "board": board.info}
+    meta = {"started_utc": stamp, "git": git, "seeds": seeds, "scale": args.scale,
+            "suites": suites, "overrides": parse_set(args.set), "config": cfg.summary(),
+            "board": board.info,
+            "sha256": {"bitstream": sha256(cfg.bitstream), "ps7_init": sha256(cfg.ps7_init),
+                       "executor_elf": sha256(cfg.executor_elf), "config": sha256(cfg.path)}}
     print("board up: FCLK0 %.3f MHz, global timer %.3f MHz, bring-up %.1f s" % (
         board.fclk0_hz / 1e6, board.timer_hz / 1e6, board.info["bringup_s"]), flush=True)
-    ctx = Context(board, cfg, out, args.seed, args.scale)
+    ctx = Context(board, cfg, out, seeds[0], args.scale)
+    ctx.only = set(x for x in args.only.split(",") if x)
+    meta["only"] = sorted(ctx.only)
     try:
-        for name in suites:
-            print("== suite %s" % name, flush=True)
-            ts = time.monotonic()
-            mod = importlib.import_module("suites." + name)
-            ctx.suite = name
-            ctx.guarded(name, mod.run)
-            print("   (%s: %.1f s)" % (name, time.monotonic() - ts), flush=True)
+        for seed in seeds:
+            ctx.reseed(seed)
+            for name in suites:
+                print("== suite %s (seed %d)" % (name, seed), flush=True)
+                ts = time.monotonic()
+                mod = importlib.import_module("suites." + name)
+                ctx.suite = name
+                ctx.guarded(name, mod.run)
+                print("   (%s: %.1f s)" % (name, time.monotonic() - ts), flush=True)
     finally:
         board.close()
         ctx.close()
+    bad = [r for r in ctx.records if not r["as_expected"]]
     meta.update({"elapsed_s": round(time.monotonic() - t0, 1), "recoveries": board.recoveries,
-                 "bringups": board.bringups, "hangs": ctx.hangs})
+                 "bringups": board.bringups, "hangs": ctx.hangs, "records": len(ctx.records),
+                 "not_as_expected": len(bad)})
     with open(os.path.join(out, "meta.json"), "w") as fh:
         json.dump(meta, fh, indent=2)
-    good = {"pass", "bug-confirmed", "bug-not-reproduced"}
-    lines = ["%-8s %-10s %-36s %s" % (r["suite"], r["verdict"], r["test"], r["observed"])
-             for r in ctx.records]
+    lines = ["%-8s %-6s %-19s %-3s %-36s %s" % (
+        r["suite"], r["seed"], r["verdict"], "" if r["as_expected"] else "!!", r["test"],
+        r["observed"]) for r in ctx.records]
     with open(os.path.join(out, "summary.txt"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
-    bad = [r for r in ctx.records if r["verdict"] not in good]
-    print("results: %s (%d records, %d not pass/confirmed, %d recoveries, %.0f s)" % (
+    print("results: %s (%d records, %d not as expected, %d recoveries, %.0f s)" % (
         out, len(ctx.records), len(bad), board.recoveries, meta["elapsed_s"]))
+    for r in bad:
+        print("  NOT AS EXPECTED: %s/%s: %s (expected %s)" % (r["suite"], r["test"], r["verdict"],
+                                                           "/".join(r["expected"])))
     return 0 if not bad else 1
 
 

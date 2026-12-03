@@ -19,7 +19,7 @@ from hdcjtag import program as P
 from hdcjtag.suite import Context, words_diff
 
 from .common import (A, B, C, D, bulk_load, bulk_store, flip_bits, gather, rand_counters,
-                     rand_words, v1_bundle, v1_clip, xfers_ok)
+                     rand_words, ref_bundle, ref_clip, xfers_ok)
 
 BANK = 0x10000
 HV = 128          # bytes, D = 1024 (lib/inc/config.hpp)
@@ -72,13 +72,13 @@ def diag_a_clock(ctx: Context) -> None:
     mm2s_us = (r2.ts(t_b) - r2.ts(t_a)) / b.timer_hz * 1e6 if r2 else None
     bytes_per_cycle = a.max_xfer / (mm2s_us * 1e-6 * fclk) if mm2s_us else None
     ok = abs(fclk - expected) / expected < 0.005
-    ctx.record("a_clock", "bug-confirmed" if abs(fclk - 110e6) > 1e6 and ok else
-               ("bug-not-reproduced" if abs(fclk - 110e6) < 1e6 else "inconclusive"),
-               "FCLK0 = %.3f MHz from SLCR (FPGA0_CLK_CTRL %s), lib/inc/config.hpp assumes 110 MHz; "
-               "global timer/host clock = %.4f; MM2S 65472 B in %.1f us = %.2f B per FCLK0 cycle"
-               % (fclk / 1e6, b.info["fpga0_clk_ctrl"], timer_vs_host, mm2s_us or -1,
-                  bytes_per_cycle or -1),
-               hypothesis="lib assumes 110 MHz; the PS programs FCLK0 = IO PLL/11 = 90.909 MHz",
+    ctx.record("a_clock", "pass" if ok else "fail",
+               "FCLK0 = %.3f MHz from SLCR (FPGA0_CLK_CTRL %s), expected %.3f MHz "
+               "(lib/inc/config.hpp of v1 assumes 110 MHz: audit B.M7); global timer/host clock "
+               "= %.4f; MM2S 65472 B in %.1f us = %.2f B per FCLK0 cycle (at most 8)"
+               % (fclk / 1e6, b.info["fpga0_clk_ctrl"], expected / 1e6, timer_vs_host,
+                  mm2s_us or -1, bytes_per_cycle or -1),
+               hypothesis="the PS programs FCLK0 as the configuration expects (fclk0.expected_hz)",
                details={"fclk0_hz": fclk, "expected_hz": expected, "timer_hz": b.timer_hz,
                         "timer_vs_host": timer_vs_host, "host_wall_s": wall, "overhead_s": over,
                         "mm2s_65472_us": mm2s_us, "bytes_per_fclk_cycle": bytes_per_cycle,
@@ -126,7 +126,7 @@ def diag_b_pi(ctx: Context) -> None:
     is_id = consistent and np.array_equal(mapping, idx)
     rnd_ok = np.array_equal(out[-1], ops.pi_v1(rnd, cb))
     cnt_ok = np.array_equal(r.words(outs[0].name),
-                            v1_bundle(np.zeros(HV * cb // 4, dtype=np.uint32), vecs[0], cb))
+                            ref_bundle(np.zeros(HV * cb // 4, dtype=np.uint32), vecs[0], cb, ctx.cfg.layout))
     verdict = "bug-confirmed" if is_pi and rnd_ok else ("bug-not-reproduced" if is_id else
                                                        "inconclusive")
     ctx.record("b_pi_bundle_clip", verdict,
@@ -422,7 +422,7 @@ def diag_g_back_to_back(ctx: Context) -> None:
         seq = r[h_seq]
         return {"bind_ok": bool(np.array_equal(g_bind, ops.bind(av, bv))),
                 "bind_untouched": bool(np.all(g_bind == SENT)),
-                "bundle_ok": bool(np.array_equal(g_cnt, v1_bundle(cnt, x, cb))),
+                "bundle_ok": bool(np.array_equal(g_cnt, ref_bundle(cnt, x, cb, ctx.cfg.layout))),
                 "spm_c_intact": bool(np.array_equal(g_c, creg)),
                 "issue_ns": float((int(seq[-1]) - int(seq[0])) / ctx.board.timer_hz * 1e9)}
 
@@ -499,7 +499,13 @@ def diag_h_baseline(ctx: Context) -> None:
                hypothesis="safe usage (reset around transfers, settle) works")
 
 
+TAGS = {"b_pi_bundle_clip": "A13.pi", "c_sim_rd_eq_rs1": "A12.sim_rd_rs1",
+        "d_search_state": "A2.state", "e_memld_prefill": "A4.prefill",
+        "f_memstr_backpressure": "A5.backpressure", "g_back_to_back": "A1.dropped"}
+
+
 def run(ctx: Context) -> None:
+    ctx.tags = TAGS
     for name, fn in (("a_clock", diag_a_clock), ("h_baseline", diag_h_baseline),
                      ("b_pi_bundle_clip", diag_b_pi), ("c_sim_rd_eq_rs1", diag_c_sim_rd_eq_rs1),
                      ("d_search_state", diag_d_search_state),
