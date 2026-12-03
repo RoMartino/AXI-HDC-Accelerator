@@ -307,13 +307,19 @@ def safe_flow(ctx: Context, m: Model) -> Dict:
         blk = SPM_D + (1 + int(y)) * cw
         a.exec_safe("BUNDLE", blk, blk, SPM_C + 0x1000, HV)
     counts = np.bincount(m.ytr, minlength=3)
-    # prototypes, then pi applied once more: clip(bundle(0, p), 1) = pi(p)
     for c in range(3):
         a.exec_safe("CLIP", SPM_C + 0x2000 + c * HV, SPM_D + (1 + c) * cw, int(counts[c]), HV)
     protos_st = a.store(SPM_C + 0x2000, 3 * HV)
+    # associative memory in SPM_B + 0x8000. With the v1 layout the queries come out in pi order
+    # and the prototypes in natural order: pass the prototypes once more through
+    # BUNDLE + CLIP(N = 1), which applies pi (an involution), so both are in pi order.
     for c in range(3):
-        a.exec_safe("BUNDLE", SPM_D + 5 * cw, SPM_D, SPM_C + 0x2000 + c * HV, HV)
-        a.exec_safe("CLIP", SPM_B + 0x8000 + c * HV, SPM_D + 5 * cw, 1, HV)
+        if ctx.cfg.layout == "v1":
+            a.exec_safe("BUNDLE", SPM_D + 5 * cw, SPM_D, SPM_C + 0x2000 + c * HV, HV)
+            a.exec_safe("CLIP", SPM_B + 0x8000 + c * HV, SPM_D + 5 * cw, 1, HV)
+        else:
+            a.exec_safe("CLIP", SPM_B + 0x8000 + c * HV, SPM_D + (1 + c) * cw, int(counts[c]),
+                        HV)
     am_st = a.store(SPM_B + 0x8000, 3 * HV)
     r = ctx.run(prog, timeout_s=600)
     if r is None or not r.ok or xfers_ok(r, xs + enc_tr + [protos_st, am_st]):
@@ -330,7 +336,6 @@ def safe_flow(ctx: Context, m: Model) -> Dict:
         encs.append(a.store(SPM_A + 0x8000, HV))
         for c in range(3):
             a.exec_safe("SIM", SPM_C + 0x4000 + c * 64, SPM_A + 0x8000, SPM_B + 0x8000 + c * HV, HV)
-        a.exec_safe("BIND", SPM_C + 0x6000, SPM_A + 0x8000, SPM_B, HV)    # guard (N1/N3)
         a.exec_safe("SEARCH", SPM_C + 0x4000 + 3 * 64, SPM_A + 0x8000, SPM_B + 0x8000, HV,
                     hvclass=3 * HV)
         st = a.store(SPM_C + 0x4000, 4 * 64)
@@ -345,11 +350,13 @@ def safe_flow(ctx: Context, m: Model) -> Dict:
 
 
 def run(ctx: Context) -> None:
+    ctx.tags = {}
     cb = ctx.cfg.generics["COUNTER_BITS"]
     m = Model(cb)
     ref = reference(m)
-    dm = driver_model(m)
+    dm = driver_model(m, ctx.cfg.layout)
     n = len(m.yte)
+    perm = (lambda v: ops.pi_v1(v, cb)) if ctx.cfg.layout == "v1" else (lambda v: v)
     acc_ref = float(np.mean(ref["pred"] == m.yte))
     acc_dm = float(np.mean(dm["pred"] == m.yte))
 
@@ -360,17 +367,19 @@ def run(ctx: Context) -> None:
     else:
         same_pred = int(np.sum(sf["pred"] == ref["pred"]))
         same_dist = int(np.sum(np.all(sf["dist"] == ref["dist"], axis=1)))
-        enc_ok = np.array_equal(sf["enc_tr"], np.stack([ops.pi_v1(e, cb) for e in
+        enc_ok = np.array_equal(sf["enc_tr"], np.stack([perm(e) for e in
                                                         [encoder.encode(q, m.bv, m.lv, cb)
                                                          for q in m.qtr]]))
-        proto_ok = np.array_equal(sf["am_pi"], np.stack([ops.pi_v1(p, cb) for p in ref["protos"]]))
+        proto_ok = np.array_equal(sf["am_pi"], np.stack([perm(p) for p in ref["protos"]]))
         acc = float(np.mean(sf["pred"] == m.yte))
         ok = same_pred == n and same_dist == n and enc_ok and proto_ok
         ctx.record("iris_safe_flow", "pass" if ok else "fail",
                    "accuracy %.1f%% (reference hdcref v2: %.1f%%); classes identical to the "
-                   "reference %d/%d, distances identical %d/%d; training encodings = pi(ref) %s; "
-                   "AM = pi(ref prototypes) %s; on-board time train %.2f s, inference %.2f s" % (
-                       100 * acc, 100 * acc_ref, same_pred, n, same_dist, n, enc_ok, proto_ok,
+                   "reference %d/%d, distances identical %d/%d; training encodings as predicted "
+                   "for layout %s %s; associative memory as predicted %s; on-board time train "
+                   "%.2f s, inference %.2f s" % (
+                       100 * acc, 100 * acc_ref, same_pred, n, same_dist, n, ctx.cfg.layout,
+                       enc_ok, proto_ok,
                        sf["train_run_s"], sf["infer_run_s"]),
                    hypothesis="in the safe conditions, with pi compensated, the hardware gives "
                               "exactly the reference classes and distances",
@@ -398,8 +407,14 @@ def run(ctx: Context) -> None:
     whatif = {"no_pi_with_rd_eq_rs1": float(np.mean(driver_model(m, "v2", True)["pred"] == m.yte)),
               "pi_without_rd_eq_rs1": float(np.mean(driver_model(m, "v1", False)["pred"] == m.yte)),
               "no_pi_no_rd_eq_rs1": float(np.mean(driver_model(m, "v2", False)["pred"] == m.yte))}
-    # software what-if: the same driver flow without pi (v2 layout) but with the rd == rs1 bug
-    ctx.record("iris_driver_flow", "bug-confirmed" if acc_print < acc_ref else "bug-not-reproduced",
+    # the silicon must follow the software model of the driver flow on this build exactly;
+    # the defect is "the v1 driver flow loses accuracy" and is confirmed only with that match
+    matches = (enc_match == len(m.ytr) and proto_match and dist_match == n and pred_match == n)
+    if not matches:
+        verdict = "fail"
+    else:
+        verdict = "bug-confirmed" if acc_print < acc_ref else "bug-not-reproduced"
+    ctx.record("iris_driver_flow", verdict,
                "accuracy of the class printed by accl_inference %.1f%%, of the label inference.cpp "
                "uses (SPM_C word 0 = last distance) %.1f%% (%d/%d labels out of range), with "
                "INFERENCE_WITH_ASS_SEARCH=1 %s; reference %.1f%%. Silicon vs software model of the "
@@ -418,4 +433,5 @@ def run(ctx: Context) -> None:
                         "model_dist": dm["dist"][:5], "search_pred": srch.get("pred"),
                         "ref_pred": ref["pred"], "truth": m.yte,
                         "train_run_s": dr["train_run_s"], "infer_run_s": sim.get("run_s"),
-                        "whatif": whatif})
+                        "whatif": whatif, "silicon_matches_model": matches},
+               defect="IRIS.v1_driver")

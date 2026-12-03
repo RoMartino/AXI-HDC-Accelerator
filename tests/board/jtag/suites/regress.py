@@ -1,34 +1,56 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025-2026 Rocco Martino
-"""(b) Random regression of every operation in the safe conditions, against hdcref (layout v1).
+"""(b) Random regression of every operation under the protocol of the build, against hdcref.
 
-Safe conditions (``hdcjtag.accel_v1``): GPIO reset around every transfer and before every
-instruction, HVMEMLD before MM2S, S2MM armed before HVMEMSTR, settle after each instruction,
-row-aligned addresses, HVSIZE a whole number of rows, the two sources in different banks,
-footprints inside their bank and smaller than 64 KiB, and (found on the board, N1/N3) a
-SEARCH never directly after a SEARCH, BUNDLE or CLIP: a dummy BIND goes in between.
-Single-row vectors (HVSIZE = 64 B), D > 8192 for SEARCH and 64-KiB footprints are known-risk
-regions (audit AS1, N2, A.2, N4): they are run and reported in their own rows, with the
-failures classified by signature.
+The protocol (configuration ``protocol``, for V9 ``v1_safe``, see ``hdcjtag.accel_v1``) decides
+resets, waits and guards; this suite decides only the operands: row-aligned addresses, HVSIZE a
+whole number of rows, the two sources in different banks, footprints inside their bank. The
+counter layout of the reference comes from ``accel.layout``.
 
-Operands are loaded in bulk (one bank per operand), the instructions run one after the other
-with a reset in between, and the destination bank is stored in bulk at the end of the batch.
+Each batch writes a sentinel over the whole destination bank, runs the instructions one after
+the other, then stores the destination plus one row: a slot left at the sentinel was never
+written, and the row after the last slot must still hold the sentinel (no stray writes).
+
+Risk regions come from the configuration (``risk_regions``, only those whose defect the build
+lists): there every failure must carry the signature of that defect, and with ``always`` every
+case must fail. A region whose defect is not listed is an ordinary region.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Dict, List
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from hdcref import ops
 
 from hdcjtag.suite import Context, words_diff
 
-from .common import (bulk_load, bulk_store, flip_bits, gather, rand_counters, rand_words,
-                     v1_bundle, v1_clip, xfers_ok)
+from .common import (SENT, bulk_load, bulk_store, fill_sentinel, flip_bits, gather,
+                     rand_counters, rand_words, ref_bundle, ref_clip, xfers_ok)
 
 BANK = 0x10000
+
+# signature of each defect that can show in a regression region: f(case description) -> bool
+SIGNATURES = {
+    "AS1.perm_r1": lambda d: d.get("unwritten", False),
+    "N2.search_one_row": lambda d: d.get("got") == 0 and d.get("exp") != 0,
+    "A2.d8192": lambda d: d.get("min_dist", 0) > 8192 and d.get("got") == 0,
+    "N4.bundle_64k": lambda d: d.get("unwritten", False),
+    "N4.clip_64k": lambda d: d.get("unwritten", False),
+    "N4.search_64k": lambda d: d.get("unwritten", False),
+}
+
+
+def region_for(ctx: Context, op: str, h: int) -> Optional[Dict]:
+    for reg in ctx.cfg.risk_regions:
+        if reg["op"] != op:
+            continue
+        if "hvsize" in reg and h in reg["hvsize"]:
+            return reg
+        if "min_hvsize" in reg and h >= reg["min_hvsize"]:
+            return reg
+    return None
 
 
 class Tally:
@@ -36,7 +58,8 @@ class Tally:
         self.cases = defaultdict(int)     # (op, hvsize) -> cases
         self.fails = defaultdict(list)    # (op, hvsize) -> [case descriptions]
         self.batches = 0
-        self.transfer_errors = []         # type: List[str]
+        self.errors = []                  # type: List[str]
+        self.stray = []                   # type: List[str]
 
     def add(self, op: str, h: int, ok: bool, desc: Dict) -> None:
         self.cases[(op, h)] += 1
@@ -52,57 +75,66 @@ def _banks(rng: np.random.Generator, forbid_src1_bank0: bool = False):
             return b
 
 
+def run_batch(ctx: Context, t: Tally, op: str, h: int, a, prog, xs: List, dst: int,
+              used: int, check: Callable[[np.ndarray], None]) -> None:
+    """Store ``used`` bytes of the destination bank plus one row, run, check the tail row,
+    then call ``check(destination words)``."""
+    span = min(BANK, used + 64)
+    st = bulk_store(a, dst * BANK, span)
+    r = ctx.run(prog)
+    t.batches += 1
+    if r is None or not r.ok:
+        t.errors.append("%s h=%d: %s" % (op, h, ctx.last_hang if r is None else r.describe()))
+        return
+    bad = xfers_ok(r, xs + st)
+    if bad:
+        t.errors.append("%s h=%d: transfer %s" % (op, h, bad))
+        return
+    got = gather(r, st)
+    if span > used and not np.all(got[used // 4:] == SENT):
+        t.stray.append("%s h=%d: row after the last slot overwritten" % (op, h))
+    check(got[:used // 4])
+
+
 def batch_bind_sim(ctx: Context, op: str, h: int, n: int, t: Tally) -> None:
     rng = ctx.rng
     prog, a = ctx.new()
     s1, s2, dst = _banks(rng)
-    slots = min(n, BANK // h)
+    out_row = h if op == "BIND" else 64
+    slots = min(n, (BANK - 64) // out_row, BANK // h)
     w = h // 4
     X = rand_words(rng, slots * w).reshape(slots, w)
     Y = rand_words(rng, slots * w).reshape(slots, w)
-    # occasional equal / complementary operands
-    for i in range(slots):
+    for i in range(slots):                       # occasional equal / complementary operands
         u = rng.random()
         if u < 0.03:
             Y[i] = X[i]
         elif u < 0.06:
             Y[i] = ~X[i]
-    p1 = rng.permutation(slots)
-    p2 = rng.permutation(slots)
+    p1, p2 = rng.permutation(slots), rng.permutation(slots)
     xs = bulk_load(a, s1 * BANK, X.reshape(-1)) + bulk_load(a, s2 * BANK, Y.reshape(-1))
-    out_row = h if op == "BIND" else 64
-    if op == "SIM":
-        pattern = rand_words(rng, slots * 16)
-        xs += bulk_load(a, dst * BANK, pattern)
+    xs += fill_sentinel(a, dst * BANK, BANK)
     for i in range(slots):
-        rd = dst * BANK + i * out_row
-        a.exec_safe(op, rd, s1 * BANK + int(p1[i]) * h, s2 * BANK + int(p2[i]) * h, h)
-    st = bulk_store(a, dst * BANK, slots * out_row)
-    r = ctx.run(prog)
-    t.batches += 1
-    if r is None or not r.ok:
-        t.transfer_errors.append("%s h=%d: %s" % (op, h, ctx.last_hang if r is None else r.describe()))
-        return
-    bad = xfers_ok(r, xs + st)
-    if bad:
-        t.transfer_errors.append("%s h=%d: transfer %s" % (op, h, bad))
-        return
-    got = gather(r, st)
-    for i in range(slots):
-        x, y = X[p1[i]], Y[p2[i]]
-        if op == "BIND":
-            g = got[i * w:(i + 1) * w]
-            e = ops.bind(x, y)
-            ok = np.array_equal(g, e)
-            desc = {"i": i, **words_diff(g, e)}
-        else:
-            g = got[i * 16:(i + 1) * 16]
-            e = pattern[i * 16:(i + 1) * 16].copy()
-            e[0] = ops.hamming(x, y)
-            ok = np.array_equal(g, e)
-            desc = {"i": i, "got0": int(g[0]), "exp0": int(e[0]),
-                    "rest_intact": bool(np.array_equal(g[1:], e[1:]))}
-        t.add(op, h, ok, desc)
+        a.execute(op, dst * BANK + i * out_row, s1 * BANK + int(p1[i]) * h,
+                  s2 * BANK + int(p2[i]) * h, h)
+
+    def check(got):
+        for i in range(slots):
+            x, y = X[p1[i]], Y[p2[i]]
+            if op == "BIND":
+                g = got[i * w:(i + 1) * w]
+                e = ops.bind(x, y)
+                desc = {"i": i, "unwritten": bool(np.all(g == SENT)), **words_diff(g, e)}
+            else:
+                g = got[i * 16:(i + 1) * 16]
+                e = np.full(16, SENT, np.uint32)
+                e[0] = ops.hamming(x, y)
+                desc = {"i": i, "got0": int(g[0]), "exp0": int(e[0]),
+                        "unwritten": bool(np.all(g == SENT)),
+                        "rest_intact": bool(np.all(g[1:] == SENT))}
+            t.add(op, h, np.array_equal(g, e), desc)
+
+    run_batch(ctx, t, op, h, a, prog, xs, dst, slots * out_row, check)
 
 
 def batch_bundle(ctx: Context, h: int, n: int, t: Tally) -> None:
@@ -111,29 +143,24 @@ def batch_bundle(ctx: Context, h: int, n: int, t: Tally) -> None:
     prog, a = ctx.new()
     s1, s2, dst = _banks(rng)
     c = h * cb                              # counter block bytes (8h dims x cb bits / 8)
-    slots = min(n, BANK // c)
+    slots = max(1, min(n, (BANK - 64) // c))
     cw, w = c // 4, h // 4
     ACC = np.stack([rand_counters(rng, cw, cb) for _ in range(slots)])
     HV = rand_words(rng, slots * w).reshape(slots, w)
     p2 = rng.permutation(slots)
     xs = bulk_load(a, s1 * BANK, ACC.reshape(-1)) + bulk_load(a, s2 * BANK, HV.reshape(-1))
+    xs += fill_sentinel(a, dst * BANK, BANK)
     for i in range(slots):
-        a.exec_safe("BUNDLE", dst * BANK + i * c, s1 * BANK + i * c, s2 * BANK + int(p2[i]) * h, h)
-    st = bulk_store(a, dst * BANK, slots * c)
-    r = ctx.run(prog)
-    t.batches += 1
-    if r is None or not r.ok:
-        t.transfer_errors.append("BUNDLE h=%d: %s" % (h, ctx.last_hang if r is None else r.describe()))
-        return
-    bad = xfers_ok(r, xs + st)
-    if bad:
-        t.transfer_errors.append("BUNDLE h=%d: transfer %s" % (h, bad))
-        return
-    got = gather(r, st)
-    for i in range(slots):
-        g = got[i * cw:(i + 1) * cw]
-        e = v1_bundle(ACC[i], HV[p2[i]], cb)
-        t.add("BUNDLE", h, np.array_equal(g, e), {"i": i, **words_diff(g, e)})
+        a.execute("BUNDLE", dst * BANK + i * c, s1 * BANK + i * c, s2 * BANK + int(p2[i]) * h, h)
+
+    def check(got):
+        for i in range(slots):
+            g = got[i * cw:(i + 1) * cw]
+            e = ref_bundle(ACC[i], HV[p2[i]], cb, ctx.cfg.layout)
+            t.add("BUNDLE", h, np.array_equal(g, e),
+                  {"i": i, "unwritten": bool(np.all(g == SENT)), **words_diff(g, e)})
+
+    run_batch(ctx, t, "BUNDLE", h, a, prog, xs, dst, min(BANK, slots * c), check)
 
 
 def batch_clip(ctx: Context, h: int, n: int, t: Tally) -> None:
@@ -142,10 +169,9 @@ def batch_clip(ctx: Context, h: int, n: int, t: Tally) -> None:
     prog, a = ctx.new()
     s1, s2, dst = _banks(rng, forbid_src1_bank0=True)   # N < 64 Ki decodes as bank 0 (A.3)
     c = h * cb
-    slots = min(n, BANK // c)
+    slots = max(1, min(n, BANK // c, (BANK - 64) // h))
     cw, w = c // 4, h // 4
-    Ns = []
-    ACC = []
+    Ns, ACC = [], []
     for _ in range(slots):
         kind = rng.choice(["small", "random", "tie"])
         if kind == "small":
@@ -161,23 +187,18 @@ def batch_clip(ctx: Context, h: int, n: int, t: Tally) -> None:
         ACC.append(ops.counters_from_list(vals, cb, "v2"))   # raw natural slots
     ACC = np.stack(ACC)
     xs = bulk_load(a, s1 * BANK, ACC.reshape(-1))
+    xs += fill_sentinel(a, dst * BANK, BANK)
     for i in range(slots):
-        a.exec_safe("CLIP", dst * BANK + i * h, s1 * BANK + i * c, Ns[i], h)
-    st = bulk_store(a, dst * BANK, slots * h)
-    r = ctx.run(prog)
-    t.batches += 1
-    if r is None or not r.ok:
-        t.transfer_errors.append("CLIP h=%d: %s" % (h, ctx.last_hang if r is None else r.describe()))
-        return
-    bad = xfers_ok(r, xs + st)
-    if bad:
-        t.transfer_errors.append("CLIP h=%d: transfer %s" % (h, bad))
-        return
-    got = gather(r, st)
-    for i in range(slots):
-        g = got[i * w:(i + 1) * w]
-        e = v1_clip(ACC[i], Ns[i], cb)
-        t.add("CLIP", h, np.array_equal(g, e), {"i": i, "N": Ns[i], **words_diff(g, e)})
+        a.execute("CLIP", dst * BANK + i * h, s1 * BANK + i * c, Ns[i], h)
+
+    def check(got):
+        for i in range(slots):
+            g = got[i * w:(i + 1) * w]
+            e = ref_clip(ACC[i], Ns[i], cb, ctx.cfg.layout)
+            t.add("CLIP", h, np.array_equal(g, e),
+                  {"i": i, "N": Ns[i], "unwritten": bool(np.all(g == SENT)), **words_diff(g, e)})
+
+    run_batch(ctx, t, "CLIP", h, a, prog, xs, dst, slots * h, check)
 
 
 def batch_perm(ctx: Context, h: int, n: int, t: Tally) -> None:
@@ -185,34 +206,28 @@ def batch_perm(ctx: Context, h: int, n: int, t: Tally) -> None:
     simd = ctx.cfg.generics["SIMD"]
     prog, a = ctx.new()
     s1, s2, dst = _banks(rng)
-    slots = min(n, BANK // h)
+    slots = min(n, (BANK - 64) // h)
     w = h // 4
     R = h // 64
     X = rand_words(rng, slots * w).reshape(slots, w)
     ks = [int(rng.integers(0, R)) for _ in range(slots)]
     xs = bulk_load(a, s1 * BANK, X.reshape(-1))
+    xs += fill_sentinel(a, dst * BANK, BANK)
     for i in range(slots):
-        a.exec_safe("PERM", dst * BANK + i * h, s1 * BANK + i * h, ks[i], h)
-    st = bulk_store(a, dst * BANK, slots * h)
-    r = ctx.run(prog)
-    t.batches += 1
-    if r is None or not r.ok:
-        t.transfer_errors.append("PERM h=%d: %s" % (h, ctx.last_hang if r is None else r.describe()))
-        return
-    bad = xfers_ok(r, xs + st)
-    if bad:
-        t.transfer_errors.append("PERM h=%d: transfer %s" % (h, bad))
-        return
-    got = gather(r, st)
-    for i in range(slots):
-        g = got[i * w:(i + 1) * w]
-        e = ops.permute(X[i], ks[i], simd)
-        rows_g = g.reshape(R, simd)
-        rows_x = X[i].reshape(R, simd)
-        # where did each output row come from? (-1: not a source row)
-        src = [next((s for s in range(R) if np.array_equal(rows_g[o], rows_x[s])), -1)
-               for o in range(R)]
-        t.add("PERM", h, np.array_equal(g, e), {"i": i, "k": ks[i], "R": R, "row_sources": src})
+        a.execute("PERM", dst * BANK + i * h, s1 * BANK + i * h, ks[i], h)
+
+    def check(got):
+        for i in range(slots):
+            g = got[i * w:(i + 1) * w]
+            e = ops.permute(X[i], ks[i], simd)
+            rows_g, rows_x = g.reshape(R, simd), X[i].reshape(R, simd)
+            src = [next((s for s in range(R) if np.array_equal(rows_g[o], rows_x[s])), -1)
+                   for o in range(R)]
+            t.add("PERM", h, np.array_equal(g, e),
+                  {"i": i, "k": ks[i], "R": R, "row_sources": src,
+                   "unwritten": bool(np.all(g == SENT))})
+
+    run_batch(ctx, t, "PERM", h, a, prog, xs, dst, slots * h, check)
 
 
 def batch_search(ctx: Context, h: int, n: int, t: Tally) -> None:
@@ -221,11 +236,11 @@ def batch_search(ctx: Context, h: int, n: int, t: Tally) -> None:
     s1, s2, dst = _banks(rng)
     w = h // 4
     d = 8 * h
-    max_classes = min(26, BANK // h - 1)       # HVCLASS < 64 KiB (N4)
-    slots = min(n, BANK // h, 1024)
+    full = "N4.search_64k" in ctx.cfg.defects        # a 64-KiB class set is a known defect
+    max_classes = min(26, BANK // h - (1 if full else 0))
+    slots = min(n, BANK // h, (BANK - 64) // 64)
     AMB = rand_words(rng, BANK // 4)            # the whole class bank
-    cases = []
-    Q = []
+    cases, Q = [], []
     for _ in range(slots):
         nc = int(rng.integers(1, max_classes + 1))
         base = int(rng.integers(0, BANK // h - nc + 1)) * h
@@ -234,7 +249,7 @@ def batch_search(ctx: Context, h: int, n: int, t: Tally) -> None:
         if u < 0.5:
             tgt = int(rng.integers(0, nc))
             q = flip_bits(rng, classes[tgt], int(rng.integers(0, d // 3)))
-        elif u < 0.6 and nc > 1:   # exact tie between two classes: query in the middle
+        elif u < 0.6 and nc > 1:   # equal to class 0
             q = classes[0].copy()
         else:
             q = rand_words(rng, w)
@@ -242,31 +257,25 @@ def batch_search(ctx: Context, h: int, n: int, t: Tally) -> None:
         Q.append(q)
     Q = np.stack(Q)
     xs = bulk_load(a, s1 * BANK, Q.reshape(-1)) + bulk_load(a, s2 * BANK, AMB)
-    spare = 6 - s1 - s2 - dst                   # the fourth bank: scratch for the guard
+    xs += fill_sentinel(a, dst * BANK, BANK)
     for i, (nc, base) in enumerate(cases):
-        # guard (N1/N3): the instruction before a SEARCH must not be SEARCH/BUNDLE/CLIP
-        a.exec_safe("BIND", spare * BANK, s1 * BANK, s2 * BANK, h)
-        a.exec_safe("SEARCH", dst * BANK + i * 64, s1 * BANK + i * h, s2 * BANK + base, h,
-                    hvclass=nc * h)
-    st = bulk_store(a, dst * BANK, slots * 64)
-    r = ctx.run(prog)
-    t.batches += 1
-    if r is None or not r.ok:
-        t.transfer_errors.append("SEARCH h=%d: %s" % (h, ctx.last_hang if r is None else r.describe()))
-        return
-    bad = xfers_ok(r, xs + st)
-    if bad:
-        t.transfer_errors.append("SEARCH h=%d: transfer %s" % (h, bad))
-        return
-    got = gather(r, st)
-    for i, (nc, base) in enumerate(cases):
-        classes = AMB[base // 4:base // 4 + nc * w].reshape(nc, w)
-        e, dist = ops.search(Q[i], classes)
-        g = int(got[i * 16])
-        dists = [ops.hamming(Q[i], cl) for cl in classes]
-        t.add("SEARCH", h, g == e, {"i": i, "classes": nc, "got": g, "exp": e,
-                                    "min_dist": dist, "ties": dists.count(dist),
-                                    "got_dist": dists[g] if 0 <= g < nc else None})
+        a.execute("SEARCH", dst * BANK + i * 64, s1 * BANK + i * h, s2 * BANK + base, h,
+                  hvclass=nc * h)
+
+    def check(got):
+        for i, (nc, base) in enumerate(cases):
+            classes = AMB[base // 4:base // 4 + nc * w].reshape(nc, w)
+            e, dist = ops.search(Q[i], classes)
+            row = got[i * 16:(i + 1) * 16]
+            g = int(row[0])
+            dists = [ops.hamming(Q[i], cl) for cl in classes]
+            ok = g == e and np.all(row[1:] == SENT)
+            t.add("SEARCH", h, bool(ok),
+                  {"i": i, "classes": nc, "got": g, "exp": e, "min_dist": dist,
+                   "ties": dists.count(dist), "unwritten": bool(np.all(row == SENT)),
+                   "got_dist": dists[g] if 0 <= g < nc else None})
+
+    run_batch(ctx, t, "SEARCH", h, a, prog, xs, dst, slots * 64, check)
 
 
 def batch_memld_memstr(ctx: Context, n: int, t: Tally) -> None:
@@ -289,7 +298,7 @@ def batch_memld_memstr(ctx: Context, n: int, t: Tally) -> None:
     r = ctx.run(prog)
     t.batches += 1
     if r is None or not r.ok:
-        t.transfer_errors.append("MEMLD/MEMSTR: %s" % (ctx.last_hang if r is None else r.describe()))
+        t.errors.append("MEMLD/MEMSTR: %s" % (ctx.last_hang if r is None else r.describe()))
         return
     for bank, off, size, order, data, lx, sx in cases:
         key = 64 if size == 64 else (1024 if size <= 1024 else 65472)
@@ -302,32 +311,42 @@ def batch_memld_memstr(ctx: Context, n: int, t: Tally) -> None:
 
 SIZES_HV = [64, 128, 192, 256, 384, 512, 1024, 2048, 4096]
 SIZES_CNT = [64, 128, 256, 512, 1024, 2048, 4096]
-RISK = {("PERM", 64): "AS1 (R = 1)", ("SEARCH", 64): "N2 (one row per class)",
-        ("SEARCH", 2048): "A.2 (D > 8192)", ("SEARCH", 4096): "A.2 (D > 8192)",
-        ("BUNDLE", 4096): "N4 (64-KiB counter block)", ("CLIP", 4096): "N4 (64-KiB counter block)"}
 
 
-def signature(op: str, h: int, fails: List[Dict]) -> str:
-    """How many failures carry the signature of the known defect of that region."""
-    if not fails:
-        return ""
-    if op == "SEARCH" and h > 1024:
-        n = sum(1 for f in fails if f.get("min_dist", 0) > 8192 and f.get("got") == 0)
-        return "; %d/%d failures have the A.2 signature (all distances > 8192, answer 0)" % (
-            n, len(fails))
-    if op == "SEARCH" and h == 64:
-        n = sum(1 for f in fails if f.get("got") == 0)
-        return "; %d/%d failures answer 0 (N2)" % (n, len(fails))
-    if op == "PERM" and h == 64:
-        n = sum(1 for f in fails if f.get("row_sources") == [-1])
-        return "; %d/%d failures leave the destination unwritten (AS1)" % (n, len(fails))
-    if op in ("BUNDLE", "CLIP") and h == 4096:
-        return "; destination not written (N4)"
-    return ""
+def record_row(ctx: Context, t: Tally, op: str, h: int) -> Tuple[int, bool]:
+    """One verdict per (operation, HVSIZE); returns (failures, in a declared region)."""
+    cases, fails = t.cases[(op, h)], t.fails[(op, h)]
+    reg = region_for(ctx, op, h)
+    head = "%d/%d cases exact (D=%d)" % (cases - len(fails), cases, 8 * h)
+    if reg is None:
+        ctx.record("%s_h%d" % (op.lower(), h), "pass" if cases and not fails else "fail", head,
+                   hypothesis="%s matches hdcref (layout %s)" % (op, ctx.cfg.layout),
+                   details={"op": op, "hvsize": h, "cases": cases, "failures": len(fails),
+                            "first_failures": fails[:5]})
+        return len(fails), False
+    sig = SIGNATURES[reg["defect"]]
+    with_sig = sum(1 for f in fails if sig(f))
+    if with_sig < len(fails):
+        verdict = "fail"            # a failure the declared defect does not explain
+    elif fails:
+        verdict = "bug-confirmed"
+    else:
+        verdict = "pass"
+    expected = {"bug-confirmed"} if reg.get("always") else {"bug-confirmed", "pass"}
+    if reg.get("always") and len(fails) < cases:
+        verdict = "fail"            # the defect must show on every case of this region
+    ctx.record("%s_h%d" % (op.lower(), h), verdict,
+               "%s; declared region of %s: %d/%d failures carry its signature" % (
+                   head, reg["defect"], with_sig, len(fails)),
+               hypothesis="%s matches hdcref except where %s applies" % (op, reg["defect"]),
+               details={"op": op, "hvsize": h, "cases": cases, "failures": len(fails),
+                        "with_signature": with_sig, "region": reg, "first_failures": fails[:5]},
+               defect=reg["defect"], expected=expected)
+    return len(fails), True
 
 
 def run(ctx: Context) -> None:
-    ctx.suite = "regress"
+    ctx.tags = {}
     t = Tally()
     per_op = ctx.n(2000)
     plan = []
@@ -337,6 +356,7 @@ def run(ctx: Context) -> None:
     for op in ("BUNDLE", "CLIP"):
         for h in SIZES_CNT:
             plan.append((op, h, max(4, per_op // len(SIZES_CNT))))
+    outside = inside = cases_in = 0
     for op, h, total in plan:
         done = 0
         while done < total:
@@ -355,35 +375,27 @@ def run(ctx: Context) -> None:
             if got == 0:
                 break
             done += got
-        nfail = len(t.fails[(op, h)])
-        risk = RISK.get((op, h))
-        verdict = "pass" if nfail == 0 and t.cases[(op, h)] else "fail"
-        if risk and nfail:
-            verdict = "bug-confirmed"
-        ctx.record("%s_h%d" % (op.lower(), h), verdict,
-                   "%d/%d cases exact (D=%d%s)%s" % (t.cases[(op, h)] - nfail, t.cases[(op, h)],
-                                                     8 * h, ", known risk: " + risk if risk else "",
-                                                     signature(op, h, t.fails[(op, h)])),
-                   hypothesis="%s matches hdcref layout v1 in safe conditions" % op,
-                   details={"op": op, "hvsize": h, "cases": t.cases[(op, h)], "failures": nfail,
-                            "first_failures": t.fails[(op, h)][:5], "risk": risk})
+        nf, in_region = record_row(ctx, t, op, h)
+        if in_region:
+            inside += nf
+            cases_in += t.cases[(op, h)]
+        else:
+            outside += nf
     for _ in range(max(1, ctx.n(4))):
         batch_memld_memstr(ctx, 120, t)
     for key in sorted(k for k in t.cases if k[0] == "MEMLD+MEMSTR"):
         nfail = len(t.fails[key])
+        outside += nfail
         ctx.record("memld_memstr_le%d" % key[1], "pass" if nfail == 0 else "fail",
                    "%d/%d round trips exact (size bucket <= %d B)" % (
                        t.cases[key] - nfail, t.cases[key], key[1]),
-                   hypothesis="HVMEMLD then HVMEMSTR returns the data (safe orders)",
+                   hypothesis="HVMEMLD then HVMEMSTR returns the data",
                    details={"first_failures": t.fails[key][:5]})
     total = sum(t.cases.values())
-    fails = sum(len(v) for v in t.fails.values())
-    outside = sum(len(v) for k, v in t.fails.items() if k not in RISK)
-    risk_cases = sum(n for k, n in t.cases.items() if k in RISK)
-    ctx.record("regression_total", "pass" if outside == 0 and not t.transfer_errors else "fail",
-               "%d cases in %d batches: %d mismatches outside the known-risk regions (%d cases); "
-               "%d mismatches inside them (%d cases), each row checked against its defect "
-               "signature above; %d batch/transfer errors" % (
-                   total, t.batches, outside, total - risk_cases, fails - outside, risk_cases,
-                   len(t.transfer_errors)),
-               details={"transfer_errors": t.transfer_errors[:10]})
+    ok = outside == 0 and not t.errors and not t.stray
+    ctx.record("regression_total", "pass" if ok else "fail",
+               "%d cases in %d batches: %d mismatches outside the declared regions (%d cases); "
+               "%d inside them (%d cases); %d batch/transfer errors; %d stray writes" % (
+                   total, t.batches, outside, total - cases_in, inside, cases_in,
+                   len(t.errors), len(t.stray)),
+               details={"errors": t.errors[:10], "stray": t.stray[:10]})

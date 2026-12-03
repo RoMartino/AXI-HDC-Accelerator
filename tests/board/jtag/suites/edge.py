@@ -14,7 +14,7 @@ from hdcjtag import program as P
 from hdcjtag.suite import Context, words_diff
 
 from .common import (A, B, C, D, bulk_load, bulk_store, flip_bits, gather, rand_counters,
-                     rand_words, v1_bundle, v1_clip, xfers_ok)
+                     rand_words, ref_bundle, ref_clip, xfers_ok)
 
 BANK = 0x10000
 HV = 128
@@ -29,6 +29,7 @@ class Operands:
         rng = ctx.rng
         cb = ctx.cfg.generics["COUNTER_BITS"]
         self.cb = cb
+        self.layout = ctx.cfg.layout
         self.cw = HV * cb // 4
         self.x = rand_words(rng, reps * 32).reshape(reps, 32)        # SPM_A + 128 i
         self.y = rand_words(rng, reps * 32).reshape(reps, 32)        # SPM_B + 128 i
@@ -76,9 +77,9 @@ class Operands:
         if op == "BIND":
             return ops.bind(self.x[i], self.y[i])
         if op == "BUNDLE":
-            return v1_bundle(self.acc[i], self.y[i], self.cb)
+            return ref_bundle(self.acc[i], self.y[i], self.cb, self.layout)
         if op == "CLIP":
-            return v1_clip(self.cacc[i], self.N[i], self.cb)
+            return ref_clip(self.cacc[i], self.N[i], self.cb, self.layout)
         if op == "PERM":
             return ops.permute(self.x[i], self.k[i], 16)
         if op == "SIM":
@@ -139,7 +140,12 @@ def edge_pairs(ctx: Context) -> None:
         matrix = {"%s->%s" % (k[1], k[2]): "%d/%d" % v for k, v in results.items()
                   if k[0] == mode}
         known = {"BUNDLE->SEARCH", "CLIP->SEARCH", "SEARCH->SEARCH"}   # N1/N3 (+ A.2)
-        verdict = "pass" if not bad else ("bug-confirmed" if set(bad) <= known else "fail")
+        if not bad:
+            verdict = "bug-not-reproduced"
+        elif set(bad) <= known:
+            verdict = "bug-confirmed"
+        else:
+            verdict = "fail"            # a pair the known defects do not explain
         ctx.record("pairs_%s" % mode, verdict,
                    "%d/%d second instructions correct after %s; failing pairs (correct/total): %s"
                    % (good, total, "a GPIO reset" if mode == "reset" else "the settle delay only",
@@ -147,7 +153,7 @@ def edge_pairs(ctx: Context) -> None:
                    hypothesis="the result of an instruction does not depend on the instruction "
                               "before it" + (" when a GPIO reset separates them" if mode == "reset"
                                              else ""),
-                   details={"matrix": matrix})
+                   details={"matrix": matrix}, defect="N1.search_after")
 
 
 # =============================================================================== latency
@@ -239,7 +245,7 @@ def edge_latency(ctx: Context) -> None:
                 v["busy_cycles"][1]))
         else:
             lines.append("%s: %s" % (k, v if not isinstance(v, dict) else "never accepted"))
-    ctx.record("latency", "pass", "; ".join(lines),
+    ctx.record("latency", "info", "; ".join(lines),
                hypothesis="busy time per instruction, from INSTR to INSTR of a probe BIND that is "
                           "dropped while the instruction runs (resolution one AXI-Lite read, "
                           "about 0.3 us)",
@@ -307,7 +313,7 @@ def edge_transfers(ctx: Context) -> None:
         ctx.record("dma_errors", "inconclusive", "batch failed")
         return
     recov = lx.ok(r) and l2.ok(r) and s3.ok(r) and np.array_equal(r.words(s3.name), data)
-    ctx.record("dma_length_16_bits", "pass",
+    ctx.record("dma_length_16_bits", "info",
                "MM2S with LENGTH=0x10040: %s, LENGTH reads back 0x%X (the register is %d bits "
                "wide: a transfer of 64 KiB + 64 B moves 64 B)" % (
                    xlen.describe(r), r.val(len_rb), ctx.cfg.dma["length_bits"]),
@@ -368,7 +374,71 @@ def edge_recovery(ctx: Context) -> None:
                         "recoveries": ctx.board.recoveries - rec0})
 
 
+# =============================================================================== GIC poll
+def edge_gic_poll(ctx: Context) -> None:
+    """Interrupt lines read by polling the GIC (the way the v2 driver can wait for the
+    accelerator interrupt on IRQ_F2P[2]), validated on V9 with the AXI DMA interrupts:
+    IRQ_F2P[0] = mm2s_introut (ID 61), IRQ_F2P[1] = s2mm_introut (ID 62)."""
+    from hdcjtag import gic
+    from hdcjtag.accel_v1 import DMACR_RS, MM2S_DMACR, MM2S_DMASR, S2MM_DMACR, S2MM_DMASR
+    ids = [gic.irq_f2p_id(0), gic.irq_f2p_id(1)]
+    prog, a = ctx.new()
+    a.pl_reset()
+    gic.setup(prog, ids)
+    data = rand_words(ctx.rng, 32)
+    h_idle = [gic.pending(prog, i) for i in ids]
+    # MM2S with the IOC interrupt enabled (DMACR bit 12): line up when done
+    src = a.tx_put(data)
+    a.memld_issue(A * BANK, HV)
+    prog.wr(a.dma + MM2S_DMACR, DMACR_RS | (1 << 12))
+    prog.wr(a.dma + 0x18, src)
+    prog.wr(a.dma + 0x28, HV)
+    x1 = a.mm2s_wait()
+    h_mm2s = [gic.pending(prog, i) for i in ids]
+    prog.wr(a.dma + MM2S_DMASR, 1 << 12)           # clear IOC: the line drops
+    prog.delay_us(5)
+    h_mm2s_clr = [gic.pending(prog, i) for i in ids]
+    # S2MM likewise
+    a.gpio_reset()
+    dst, name = a.rx_alloc(HV)
+    prog.wr(a.dma + S2MM_DMACR, DMACR_RS | (1 << 12))
+    prog.wr(a.dma + 0x48, dst)
+    prog.wr(a.dma + 0x58, HV)
+    a.memstr_issue(A * BANK, HV)
+    x2 = a.s2mm_wait()
+    x2.name = name
+    h_s2mm = [gic.pending(prog, i) for i in ids]
+    prog.wr(a.dma + S2MM_DMASR, 1 << 12)
+    prog.delay_us(5)
+    h_s2mm_clr = [gic.pending(prog, i) for i in ids]
+    gic.teardown(prog, ids)
+    a.pl_reset()
+    r = ctx.run(prog)
+    if r is None or not r.ok or not (x1.ok(r) and x2.ok(r)):
+        ctx.record("gic_poll_dma_irq", "inconclusive", "batch failed")
+        return
+
+    def st(hs):
+        return [gic.is_pending(r, h, i) for h, i in zip(hs, ids)]
+    seen = {"idle": st(h_idle), "mm2s_done": st(h_mm2s), "mm2s_cleared": st(h_mm2s_clr),
+            "s2mm_done": st(h_s2mm), "s2mm_cleared": st(h_s2mm_clr)}
+    ok = (seen["idle"] == [False, False] and seen["mm2s_done"] == [True, False]
+          and seen["mm2s_cleared"] == [False, False] and seen["s2mm_done"] == [False, True]
+          and seen["s2mm_cleared"] == [False, False]
+          and np.array_equal(r.words(name), data))
+    ctx.record("gic_poll_dma_irq", "pass" if ok else "fail",
+               "pending bits of IDs 61/62 (IRQ_F2P[0]/[1]) in ICDISPR: idle %s, after MM2S %s, "
+               "after clearing IOC %s, after S2MM %s, after clearing IOC %s" % (
+                   seen["idle"], seen["mm2s_done"], seen["mm2s_cleared"], seen["s2mm_done"],
+                   seen["s2mm_cleared"]),
+               hypothesis="a PL interrupt line can be observed by polling the GIC distributor "
+                          "with interrupts masked in the core (level-sensitive SPI)",
+               details=seen)
+
+
 def run(ctx: Context) -> None:
+    ctx.tags = {}
     for name, fn in (("pairs", edge_pairs), ("latency", edge_latency),
-                     ("transfers", edge_transfers), ("recovery", edge_recovery)):
+                     ("transfers", edge_transfers), ("recovery", edge_recovery),
+                     ("gic_poll", edge_gic_poll)):
         ctx.guarded(name, fn)

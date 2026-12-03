@@ -15,7 +15,13 @@ rule exists):
 * HVMEMLD issued before the MM2S transfer starts (FIFO empty in the start cycle, A.4);
 * the S2MM channel armed before HVMEMSTR, and stores no larger than the FIFO (A.5);
 * a settle delay after each instruction, longer than the instruction (no done/busy, A.1);
-  no register is written while an instruction runs.
+  no register is written while an instruction runs;
+* no SEARCH right after SEARCH/BUNDLE/CLIP and no instruction first after a PL reset: a
+  64-B HVMEMSTR goes in between (N1, AS2, found on the board).
+
+These rules live in :class:`ProtocolV1Safe`, chosen by the ``protocol`` entry of the
+configuration; the driver class is chosen by ``driver`` (this module exports ``Driver``). A v2
+driver module will bring its own register map and protocol (completion from STATUS, no reset).
 """
 
 from __future__ import annotations
@@ -63,6 +69,67 @@ class Xfer:
         return s
 
 
+class ProtocolV1Safe:
+    """How v1 must be driven to give exact results (configuration ``protocol``, name
+    ``v1_safe``). Kept apart from the driver so that a build with another contract (v2: no
+    reset, completion read from STATUS) plugs in its own protocol.
+
+    * GPIO reset before and after every transfer and before every instruction;
+    * a settle delay after every instruction (no completion flag);
+    * guard: a 64-B HVMEMSTR (it writes nothing in the scratchpad) before an instruction in
+      ``guard_before`` whose predecessor is in ``guard_after`` (N1: SEARCH after
+      SEARCH/BUNDLE/CLIP), and before the first instruction after a PL reset (AS2). At the
+      start of a program the predecessor is unknown and counts as one of ``guard_after``.
+    """
+
+    name = "v1_safe"
+
+    def __init__(self, spec: Dict) -> None:
+        self.guard_before = set(spec.get("guard_before", []))
+        self.guard_after = set(spec.get("guard_after", []))
+        self.transfer_after_pl_reset = bool(spec.get("transfer_after_pl_reset", False))
+        self.last = "UNKNOWN"
+        self.need_transfer = False
+        self.guards = 0
+
+    def pre_transfer(self, a: "V1") -> None:
+        a.gpio_reset()
+
+    def post_transfer(self, a: "V1") -> None:
+        a.gpio_reset()
+        self.last = "TRANSFER"
+        self.need_transfer = False
+
+    def pre_instr(self, a: "V1", op: str) -> None:
+        stale = self.last == "UNKNOWN" or self.last in self.guard_after
+        if (op in self.guard_before and stale) or self.need_transfer:
+            a.guard_transfer()
+            self.guards += 1
+        a.gpio_reset()
+
+    def wait_instr(self, a: "V1", op: str, hvsize: int, hvclass: int,
+                   settle_us: Optional[int]) -> None:
+        a.p.delay_us(settle_us if settle_us is not None else a.settle_us(op, hvsize, hvclass))
+
+    def post_instr(self, a: "V1", op: str) -> None:
+        self.last = op
+
+    def after_pl_reset(self, a: "V1") -> None:
+        self.need_transfer = self.transfer_after_pl_reset
+        self.last = "UNKNOWN"
+
+
+PROTOCOLS = {"v1_safe": ProtocolV1Safe}
+
+
+def make_protocol(spec: Dict):
+    name = spec.get("name", "v1_safe")
+    if name not in PROTOCOLS:
+        raise SystemExit("protocol %r is not implemented (known: %s); a v2 protocol (poll STATUS, "
+                         "no reset) goes in its driver module" % (name, sorted(PROTOCOLS)))
+    return PROTOCOLS[name](spec)
+
+
 class V1:
     def __init__(self, cfg: Config, prog: P.Program) -> None:
         self.cfg = cfg
@@ -84,6 +151,7 @@ class V1:
         self.rx_ptr = 0
         self.dma_us = cfg.timeouts.get("dma_us", 200000)
         self._nstore = 0
+        self.proto = make_protocol(cfg.protocol)
 
     # -- addresses ---------------------------------------------------------------------------
     def spm(self, bank: int, offset: int = 0) -> int:
@@ -121,6 +189,7 @@ class V1:
         bit = 1 << self.cfg.gpio.get("reset_bit", 0)
         self.p.wr(self.gpio, bit)       # GPIO output back to "run" whatever its default is
         self.p.delay_us(2)
+        self.proto.after_pl_reset(self)
 
     # -- DMA -------------------------------------------------------------------------------
     def dma_reset(self) -> P.Handle:
@@ -155,6 +224,14 @@ class V1:
         if self.tx_ptr > self.buf_bytes:
             raise ValueError("TX buffer full")
         self.p.upload(addr, words)
+        return addr
+
+    def tx_alloc(self, nbytes: int) -> int:
+        """Reserve ``nbytes`` of the TX buffer (filled by the program, not uploaded)."""
+        addr = self.tx_base + self.tx_ptr
+        self.tx_ptr += (nbytes + 63) // 64 * 64
+        if self.tx_ptr > self.buf_bytes:
+            raise ValueError("TX buffer full")
         return addr
 
     def rx_alloc(self, nbytes: int, name: Optional[str] = None, fill: Optional[int] = 0xDEADBEEF
@@ -192,8 +269,20 @@ class V1:
         """
         nbytes = int(np.asarray(words).size) * 4
         src = self.tx_put(words)
+        return self._load_from(spm_addr, src, nbytes, order, settle_us)
+
+    def load_fill(self, spm_addr: int, nbytes: int, value: int, step: int = 0,
+                  order: str = "safe") -> Xfer:
+        """HVMEMLD of a pattern written into the TX buffer by the executor (no upload): used
+        for sentinels. Word i = value + i * step."""
+        src = self.tx_alloc(nbytes)
+        self.p.fill(src, nbytes // 4, value, step)
+        return self._load_from(spm_addr, src, nbytes, order, 20)
+
+    def _load_from(self, spm_addr: int, src: int, nbytes: int, order: str,
+                   settle_us: int) -> Xfer:
         if order == "safe":
-            self.gpio_reset()
+            self.proto.pre_transfer(self)
         if order in ("safe", "instr_first"):
             self.memld_issue(spm_addr, nbytes)
             self.mm2s_start(src, nbytes)
@@ -208,7 +297,9 @@ class V1:
             self.set("INTERRUPT", 0x1)
         else:
             raise ValueError(order)
-        if order in ("safe", "driver"):
+        if order == "safe":
+            self.proto.post_transfer(self)
+        elif order == "driver":
             self.gpio_reset()
         return x
 
@@ -226,7 +317,7 @@ class V1:
         else:
             dst, name = self.rx_base + self.buf_bytes - 0x10000, None
         if order == "safe":
-            self.gpio_reset()
+            self.proto.pre_transfer(self)
         if order in ("safe", "s2mm_first"):
             self.s2mm_start(dst, nbytes)
             self.memstr_issue(spm_addr, nbytes)
@@ -239,9 +330,16 @@ class V1:
         x.name = name
         if settle_us:
             self.p.delay_us(settle_us)
-        if order in ("safe", "driver"):
+        if order == "safe":
+            self.proto.post_transfer(self)
+        elif order == "driver":
             self.gpio_reset()
         return x
+
+    def guard_transfer(self) -> Xfer:
+        """A 64-B HVMEMSTR of SPM row 0 into a scratch DDR area: writes nothing in the
+        scratchpad and clears the stale state of the previous instruction (protocol guard)."""
+        return self.store(self.spm(0, 0), self.row, order="safe", download=False)
 
     # -- instructions ----------------------------------------------------------------------
     def issue(self, op: str, rd: int, rs1: int, rs2: int, driver_style: bool = False) -> None:
@@ -267,12 +365,19 @@ class V1:
             rows = rows * 3
         return 5 + int(rows * 5 / 90.0) + 1
 
-    def exec_safe(self, op: str, rd: int, rs1: int, rs2: int, hvsize: int, hvclass: int = 0,
-                  settle_us: Optional[int] = None) -> None:
-        """Reset, program HVSIZE (and HVCLASS), issue, settle."""
-        self.gpio_reset()
+    def execute(self, op: str, rd: int, rs1: int, rs2: int, hvsize: int, hvclass: int = 0,
+                settle_us: Optional[int] = None) -> None:
+        """One instruction under the protocol: its preamble (v1: guard if needed, GPIO reset),
+        HVSIZE (and HVCLASS), the issue, its wait (v1: settle delay)."""
+        self.proto.pre_instr(self, op)
         self.set("HVSIZE", hvsize)
         if op == "SEARCH":
             self.set("HVCLASS", hvclass)
         self.issue(op, rd, rs1, rs2)
-        self.p.delay_us(settle_us if settle_us is not None else self.settle_us(op, hvsize, hvclass))
+        self.proto.wait_instr(self, op, hvsize, hvclass, settle_us)
+        self.proto.post_instr(self, op)
+
+    exec_safe = execute
+
+
+Driver = V1
