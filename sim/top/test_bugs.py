@@ -92,6 +92,12 @@ def status_text(st) -> str:
     return "no status register" if st is None else repr(st)
 
 
+def reported_error(st) -> bool:
+    """The status (if there is one) shows an error. Signatures use ``not reported_error(st)``:
+    they describe the defect itself, so they hold with or without a STATUS register."""
+    return st is not None and bool(st.error)
+
+
 # --- A.1: no busy/done/exception visible, live operand registers, dropped instructions ----------
 
 @bug_test
@@ -103,12 +109,29 @@ async def test_bug_A1_no_status_register(dut):
             observed=status_text(st) + "; busy_hdc_o and done_hdc_o are not readable in V9")
 
 
+def long_bundle_d(env: HdcEnv, counter_rows: int = 256) -> int:
+    """D of a BUNDLE that reads at least ``counter_rows`` counter rows (several hundred cycles),
+    so that a few AXI-Lite writes surely land while it runs."""
+    rows = max(2, -(-counter_rows // env.cfg.cb))
+    return rows * env.cfg.row_bits
+
+
+def rows_equal(a: np.ndarray, b: np.ndarray, simd: int) -> np.ndarray:
+    """Per row (SIMD words), True where ``a`` and ``b`` are equal."""
+    return (a.reshape(-1, simd) == b.reshape(-1, simd)).all(axis=1)
+
+
 @bug_test
 async def test_bug_A1_live_operands(dut):
-    """A.1: rewriting RD/RS1/RS2 while BUNDLE runs must not affect it (operands latched)."""
+    """A.1: rewriting RD/RS1/RS2 while BUNDLE runs must not affect it (operands latched).
+
+    v1 signature: the bank selects follow the live registers, so the first m counter rows reach
+    RD and the rest are written into the bank of the new RD (where the next instruction's RD
+    lies): RD holds a correct prefix of rows followed by its old contents.
+    """
     env = await setup(dut)
     cfg = env.cfg
-    d = d_std(env, rows=8)
+    d = long_bundle_d(env)
     acc = env.random_words(d * cfg.cb // 32)
     hv = env.random_words(d // 32)
     rd1, rs1, rs2 = addr(env, 3, 64), addr(env, 0), addr(env, 1)
@@ -121,25 +144,34 @@ async def test_bug_A1_live_operands(dut):
     await env.issue_raw("bundle", rd1, rs1, rs2, d=d)
     # The next instruction's operands, written while the bundle runs (as the driver does).
     await env.write_operands(rd2, x, y)
+    control(stuck(env), "the BUNDLE is still running after the operands were rewritten")
     await env.protocol.settle(env, "bundle", d)
     control(not stuck(env), "the bundle finished")
     got1 = await read(env, rd1, d * cfg.cb // 8)
     got2 = await read(env, rd2, d // 8)
     expected, _ = ops.bundle(acc, hv, cfg.cb, env.layout)
     correct = np.array_equal(got1, expected) and np.array_equal(got2, canary2)
-    bad_rows = int(np.count_nonzero((got1 != expected).reshape(-1, cfg.simd).any(axis=1)))
-    rd2_state = "untouched" if np.array_equal(got2, canary2) else "overwritten"
-    verdict(dut._log, "A.1 live operands", correct, signature=not correct,
-            observed=f"{bad_rows} of {got1.size // cfg.simd} counter rows wrong, "
-                     f"next instruction's RD {rd2_state}")
+    good, old = rows_equal(got1, expected, cfg.simd), rows_equal(got1, canary1, cfg.simd)
+    m = int(np.argmin(good)) if not good.all() else good.size      # length of the good prefix
+    prefix_then_old = 0 < m < good.size and good[:m].all() and old[m:].all()
+    rd2_written = not np.array_equal(got2, canary2)
+    verdict(dut._log, "A.1 live operands", correct, signature=prefix_then_old and rd2_written,
+            observed=f"RD: first {m} of {good.size} counter rows correct, "
+                     f"{'the rest untouched' if old[m:].all() else 'the rest mixed'}; next "
+                     f"instruction's RD {'overwritten' if rd2_written else 'untouched'}")
 
 
 @bug_test
 async def test_bug_A1_back_to_back_dropped(dut):
-    """A.1: an instruction written while busy is rejected and flagged, never lost silently."""
+    """A.1: an instruction written while busy is rejected and flagged, never lost silently.
+
+    v1 signature (as on the V9 silicon): the BIND written while the BUNDLE runs is not executed,
+    nothing tells software, and the BIND's RD is overwritten by the rest of the BUNDLE (whose
+    operands follow the registers the BIND rewrote, see test_bug_A1_live_operands).
+    """
     env = await setup(dut)
     cfg = env.cfg
-    d = d_std(env, rows=8)
+    d = long_bundle_d(env)
     acc, hv = env.random_words(d * cfg.cb // 32), env.random_words(d // 32)
     a, b = env.random_words(d // 32), env.random_words(d // 32)
     rd1, rs1, rs2 = addr(env, 3, 64), addr(env, 0), addr(env, 1)
@@ -151,17 +183,20 @@ async def test_bug_A1_back_to_back_dropped(dut):
     await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_CLEAR_DONE)    # hvbundle() ends here
     await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_ENABLE)
     await env.issue_raw("bind", rd2, x, y)                            # hvbind(), no wait
+    control(stuck(env), "the BUNDLE is still running when the BIND opcode is written")
     st = await settled_status(env, "bundle", d)
     await env.protocol.settle(env, "bind", d)
     got2 = await read(env, rd2, d // 8)
     executed = np.array_equal(got2, ops.bind(a, b))
     untouched = np.array_equal(got2, canary2)
-    correct = st is not None and st.rejected and untouched
+    flagged = st is not None and st.rejected
+    correct = flagged and untouched
     verdict(dut._log, "A.1 back-to-back", correct,
-            signature=st is None and not executed,
+            signature=not executed and not untouched and not flagged,
             observed=f"{status_text(st)}; second instruction "
                      f"{'executed' if executed else 'not executed'}"
-                     f"{'' if untouched or executed else ', its RD corrupted'}, nothing flagged")
+                     f"{'' if untouched or executed else ', its RD corrupted'}, "
+                     f"{'flagged' if flagged else 'nothing flagged'}")
 
 
 # --- A.2: search state never reset, initial distance 8192 ---------------------------------------
@@ -267,7 +302,7 @@ async def test_bug_A3_exception_not_reported(dut):
     reported = (st is not None and not st.busy and st.error
                 and st.exception_code == regs.EXC_ILLEGAL_ADDRESS)
     correct = reported and await recovers(env, d, a, b)
-    verdict(dut._log, "A.3 exception", correct, signature=st is None and hung,
+    verdict(dut._log, "A.3 exception", correct, signature=hung and not reported_error(st),
             observed=f"{status_text(st)}; busy {'stuck high' if hung else 'low'} after the wait")
 
 
@@ -284,7 +319,7 @@ async def test_bug_A3_hvsize_zero_hangs(dut):
     correct = (st is not None and not st.busy and st.error
                and st.exception_code == regs.EXC_ILLEGAL_VECTOR_SIZE
                and await recovers(env, d, a, b))
-    verdict(dut._log, "A.3 HVSIZE = 0", correct, signature=st is None and hung,
+    verdict(dut._log, "A.3 HVSIZE = 0", correct, signature=hung and not reported_error(st),
             observed=f"{status_text(st)}; busy {'stuck high' if hung else 'low'}")
 
 
@@ -314,22 +349,40 @@ async def test_bug_A3_false_exception_clip_scalar(dut):
 
 @bug_test
 async def test_bug_A3_missed_overflow_bundle(dut):
-    """A.3: a counter block that crosses the end of its bank raises SCRATCHPAD_OVERFLOW."""
+    """A.3: a counter block that crosses the end of its bank raises SCRATCHPAD_OVERFLOW.
+
+    v1 signature (as on the V9 silicon): no exception, and the counter rows past the end of the
+    bank are read from the start of the same bank.
+    """
     env = await setup(dut)
     cfg = env.cfg
     d = d_std(env)
+    counters = d * cfg.cb // 8
     rs1 = cfg.base(0) + cfg.spm_bytes - d // 8              # HVSIZE fits, HVSIZE x CB does not
-    await env.load_region(rs1, env.random_words(d // 32))
-    await env.load_region(addr(env, 1), env.random_words(d // 32))
+    tail = env.random_words(d // 32)                        # the part inside the bank
+    head = env.random_words((counters - d // 8) // 4)       # what wraps: start of bank 0
+    hv = env.random_words(d // 32)
+    await env.load_region(rs1, tail)
+    await env.load_region(cfg.base(0), head)
+    await env.load_region(addr(env, 1), hv)
+    canary = env.random_words(counters // 4)
+    await env.load_region(addr(env, 2), canary)
     await env.issue_raw("bundle", addr(env, 2), rs1, addr(env, 1), d=d)
     st = await settled_status(env, "bundle", d)
     hung = stuck(env)
+    got = await read(env, addr(env, 2), counters)
+    wrapped, _ = ops.bundle(np.concatenate([tail, head]), hv, cfg.cb, env.layout)
     correct = (st is not None and st.error
-               and st.exception_code == regs.EXC_SCRATCHPAD_OVERFLOW)
-    verdict(dut._log, "A.3 missed overflow", correct, signature=st is None and not hung,
-            observed=f"counters at {rs1:#x} ({d * cfg.cb // 8} B, bank ends at "
+               and st.exception_code == regs.EXC_SCRATCHPAD_OVERFLOW
+               and np.array_equal(got, canary))
+    signature = not hung and not reported_error(st) and np.array_equal(got, wrapped)
+    rd_text = ("= BUNDLE of the counters wrapped to the start of bank 0"
+               if np.array_equal(got, wrapped) else "other")
+    verdict(dut._log, "A.3 missed overflow", correct, signature=signature,
+            observed=f"counters at {rs1:#x} ({counters} B, bank ends at "
                      f"{cfg.base(0) + cfg.spm_bytes:#x}): {status_text(st)}, the bundle "
-                     f"{'hung' if hung else 'ran'}")
+                     f"{'hung' if hung else 'ran'}, RD "
+                     f"{rd_text}")
 
 
 @bug_test
@@ -346,7 +399,7 @@ async def test_bug_A3_memld_checks_leftover_rs2(dut):
     ok = await recovers(env, d, a, b)
     correct = st is not None and not st.busy and not st.error and ok
     verdict(dut._log, "A.3 MEMLD vs leftover RS2", correct,
-            signature=st is None and hung_after_load,
+            signature=hung_after_load and not reported_error(st),
             observed=f"load into the bank of the leftover RS2: {status_text(st)}, busy "
                      f"{'stuck high (false READ_SAME_SCRATCHPAD)' if hung_after_load else 'low'} "
                      f"after the load; the next BIND {'executed' if ok else 'failed'} "
@@ -389,16 +442,21 @@ async def test_bug_A3_false_overflow_sim_result(dut):
 async def test_bug_A3_missed_overflow_search_classes(dut):
     """A.3: SEARCH whose classes cross the end of their bank raises SCRATCHPAD_OVERFLOW.
 
-    v1 checks only ``RS2 + HVSIZE - 1``: the associative memory (HVCLASS bytes) is not checked,
-    so the search runs past the end of the bank without any report.
+    v1 checks only ``RS2 + HVSIZE - 1``: the associative memory (HVCLASS bytes) is not checked.
+    v1 signature (as on the V9 silicon): no exception, and the classes past the end of the bank
+    are read from the start of the same bank. The query equals the second class that wraps
+    (class 3), all the others are random, so the wrapped search answers 3.
     """
     env = await setup(dut)
     cfg = env.cfg
     d, n = d_std(env), 4
     rs2 = cfg.base(1) + cfg.spm_bytes - 2 * (d // 8)          # room for 2 of the 4 classes
-    query = env.random_words(d // 32)
+    inside = env.random_words(2 * d // 32)
+    wrapped_classes = env.random_words(2 * d // 32)          # start of bank 1
+    query = wrapped_classes[d // 32:].copy()                 # = class 3 after the wrap
     await env.load_region(addr(env, 0), query)
-    await env.load_region(rs2, env.random_words(2 * d // 32))
+    await env.load_region(rs2, inside)
+    await env.load_region(cfg.base(1), wrapped_classes)
     rd = addr(env, 2, 8)
     canary = env.random_words(cfg.simd)
     await env.load_region(rd, canary)
@@ -411,12 +469,13 @@ async def test_bug_A3_missed_overflow_search_classes(dut):
     written = not np.array_equal(got, canary)
     correct = (st is not None and st.error and st.exception_code == regs.EXC_SCRATCHPAD_OVERFLOW
                and not written)
-    verdict(dut._log, "A.3 missed overflow (SEARCH classes)", correct,
-            signature=st is None and not hung and written,
+    signature = not hung and not reported_error(st) and int(got[0]) == 3
+    verdict(dut._log, "A.3 missed overflow (SEARCH classes)", correct, signature=signature,
             observed=f"{n} classes of {d // 8} B from {rs2:#x}, bank ends at "
                      f"{cfg.base(1) + cfg.spm_bytes:#x}: {status_text(st)}, busy "
                      f"{'stuck high' if hung else 'low'}, RD "
-                     f"{'written (index ' + str(int(got[0])) + ')' if written else 'untouched'}")
+                     f"{'written (index ' + str(int(got[0])) + ')' if written else 'untouched'}"
+                     f"; 3 = the query is the class read from the start of the bank")
 
 
 # --- A.4: HVMEMLD after a load without reset ----------------------------------------------------
@@ -560,7 +619,8 @@ async def test_bug_A6_unaligned_address(dut):
     correct = (st is not None and st.error and st.exception_code == regs.EXC_ILLEGAL_ADDRESS
                and np.array_equal(got, canary))
     aligned = np.array_equal(got, ops.bind(a, b))
-    verdict(dut._log, "A.6 unaligned address", correct, signature=st is None and aligned,
+    verdict(dut._log, "A.6 unaligned address", correct,
+            signature=aligned and not reported_error(st),
             observed=f"RS1 = row + 4 bytes: {status_text(st)}, result "
                      f"{'= BIND of the row-aligned address' if aligned else 'other'}")
 
@@ -587,7 +647,7 @@ async def test_bug_A6_hvsize_not_whole_rows(dut):
     whole = ops.hamming(a, b)
     correct = st is not None and st.error and st.exception_code == regs.EXC_ILLEGAL_VECTOR_SIZE
     verdict(dut._log, "A.6 HVSIZE not whole rows", correct,
-            signature=st is None and not hung and got != exact,
+            signature=not hung and not reported_error(st) and got == whole,
             observed=f"HVSIZE = {nbytes} B: {status_text(st)}, SIM wrote {got} (distance of the "
                      f"declared bytes {exact}, of the whole rows {whole})")
 
@@ -608,22 +668,56 @@ async def test_bug_A6_clip_partial_rows_hangs(dut):
     hung = stuck(env)
     correct = (st is not None and not st.busy and st.error
                and st.exception_code == regs.EXC_ILLEGAL_VECTOR_SIZE)
-    verdict(dut._log, "A.6 CLIP partial rows", correct, signature=st is None and hung,
+    verdict(dut._log, "A.6 CLIP partial rows", correct,
+            signature=hung and not reported_error(st),
             observed=f"HVSIZE = {nbytes} B: {status_text(st)}, busy "
                      f"{'stuck high' if hung else 'low'}")
 
 
+def bundle_with_phase(acc: np.ndarray, hv_ext: np.ndarray, d: int, cb: int, layout: str,
+                      p0: int, simd: int) -> np.ndarray:
+    """v1 BUNDLE whose phase counter starts at ``p0`` instead of 0.
+
+    The v1 bundling unit adds, for counter row j, the slice of phase j mod CB of the HV row the
+    pointer is on, S = 32 * SIMD / CB bits wide (of the row as the unit sees it, after pi); the
+    pointer moves to the next HV row at the first phase wrap after the phase passed CB - 3
+    (exec_ctrl.vhd:342). Starting at p0 <= CB - 3, counter row j gets slice j + p0 of the slice
+    stream: the HV seen by the unit is shifted by p0 * S bits, the last slices coming from the
+    row after the vector (``hv_ext`` holds it). With p0 > CB - 3 the first wrap comes before
+    the pointer is told to move, so HV row 0 is used once more: the stream is row 0, then the
+    whole vector.
+    """
+    s_bits = 32 * simd // cb
+    seen = ops.pi_v1(hv_ext, cb) if layout == "v1" else hv_ext
+    if p0 > cb - 3:
+        seen = np.concatenate([seen[:simd], seen])
+    stream = 0
+    for i, w in enumerate(seen):
+        stream |= int(w) << (32 * i)
+    shifted = (stream >> (p0 * s_bits)) & ((1 << d) - 1)
+    words = np.array([(shifted >> (32 * i)) & 0xFFFFFFFF for i in range(d // 32)],
+                     dtype=np.uint32)
+    feed = ops.pi_v1(words, cb) if layout == "v1" else words       # pi is an involution
+    return ops.bundle(acc, feed, cb, layout)[0]
+
+
 @bug_test
 async def test_bug_A6_bundle_phase_left_mid_cycle(dut):
-    """A.6: a BUNDLE with partial rows must not corrupt the next, correct BUNDLE."""
+    """A.6: a BUNDLE with partial rows must not corrupt the next, correct BUNDLE.
+
+    v1 signature: the bundling unit's phase counter (cleared only by reset) is left in the
+    middle of a cycle: after 1.5 rows (1.5 x CB counter rows) the next BUNDLE equals a BUNDLE
+    whose phase starts at p0 = CB / 2 (:func:`bundle_with_phase`).
+    """
     env = await setup(dut)
     cfg = env.cfg
     if cfg.simd < 2:
         return
     d = d_std(env)
     acc, hv = env.random_words(d * cfg.cb // 32), env.random_words(d // 32)
+    hv_ext = np.concatenate([hv, env.random_words(cfg.simd)])    # a known row after the HV
     await env.load_region(addr(env, 0), acc)
-    await env.load_region(addr(env, 1), hv)
+    await env.load_region(addr(env, 1), hv_ext)
     await env.write_reg(regs.HVSIZE, cfg.row_bytes + cfg.row_bytes // 2)
     env._hvsize = None
     await env.issue_raw("bundle", addr(env, 3), addr(env, 0), addr(env, 1))
@@ -633,10 +727,16 @@ async def test_bug_A6_bundle_phase_left_mid_cycle(dut):
     got = await read(env, addr(env, 2), d * cfg.cb // 8)
     expected, _ = ops.bundle(acc, hv, cfg.cb, env.layout)
     exact = np.array_equal(got, expected)
+    phases = [p for p in range(1, cfg.cb)
+              if np.array_equal(got, bundle_with_phase(acc, hv_ext, d, cfg.cb, env.layout, p,
+                                                       cfg.simd))]
     correct = exact and st1 is not None and st1.error
-    verdict(dut._log, "A.6 bundle phase", correct, signature=st1 is None and not exact,
+    model = f"; it equals a bundle whose phase starts at {phases or 'no p0'}" if not exact else ""
+    verdict(dut._log, "A.6 bundle phase", correct,
+            signature=not exact and not reported_error(st1) and phases == [cfg.cb // 2],
             observed=f"after a 1.5-row bundle: {status_text(st1)}, the next whole-row bundle "
-                     f"is {'exact' if exact else 'wrong'}")
+                     f"is {'exact' if exact else 'wrong'}"
+                     f"{model}")
 
 
 @bug_test
@@ -670,7 +770,7 @@ async def test_bug_A6_search_packed_classes(dut):
     correct = (st is not None and st.error
                and st.exception_code == regs.EXC_ILLEGAL_VECTOR_SIZE)
     verdict(dut._log, "A.6 packed-class SEARCH", correct,
-            signature=st is None and not hung and got != 2,
+            signature=not hung and not reported_error(st) and got != 2,
             observed=f"HVSIZE = {d // 8} B (half a row), 4 classes, distances "
                      f"{[ops.hamming(query, c) for c in classes]}: {status_text(st)}, busy "
                      f"{'stuck high' if hung else 'low'}, returned {got}")
@@ -680,7 +780,11 @@ async def test_bug_A6_search_packed_classes(dut):
 
 @bug_test
 async def test_bug_A7_perm_k_ge_r(dut):
-    """A.7: PERM with k >= R rotates by k mod R and writes nothing outside RD."""
+    """A.7: PERM with k >= R rotates by k mod R and writes nothing outside RD.
+
+    v1 signature: k is not reduced, so source row r lands on row k + r after RD (outside the
+    vector), and RD itself keeps its old contents.
+    """
     env = await setup(dut)
     cfg = env.cfg
     d = d_std(env)
@@ -695,35 +799,55 @@ async def test_bug_A7_perm_k_ge_r(dut):
     got = await read(env, addr(env, 2), span * cfg.row_bytes)
     exp = canary.copy()
     exp[:d // 32] = ops.permute(src, k, cfg.simd)
+    shifted = canary.copy()                            # the v1 signature
+    shifted[k * cfg.simd:(k + rows) * cfg.simd] = src
     outside = int(np.count_nonzero((got[d // 32:] != canary[d // 32:]).reshape(
         -1, cfg.simd).any(axis=1)))
     correct = np.array_equal(got, exp)
-    verdict(dut._log, "A.7 k >= R", correct, signature=outside > 0 or not correct,
+    layout = ("source rows at RD + k .. RD + k + R - 1, RD untouched"
+              if np.array_equal(got, shifted) else "other layout")
+    verdict(dut._log, "A.7 k >= R", correct, signature=np.array_equal(got, shifted),
             observed=f"R={rows}, k={k}: {outside} rows written after RD, RD "
-                     f"{'exact' if np.array_equal(got[:d // 32], exp[:d // 32]) else 'wrong'}")
+                     f"{'exact' if np.array_equal(got[:d // 32], exp[:d // 32]) else 'wrong'}; "
+                     f"{layout}")
 
 
 @bug_test
 async def test_bug_A7_perm_reads_live_rs2(dut):
-    """A.7: rewriting RS2 while PERM runs does not change its shift (operand latched)."""
+    """A.7: rewriting RS2 while PERM runs does not change its shift (operand latched).
+
+    PERM with k = 1 on 128 rows; RS2 is rewritten to 0 while it runs (checked on the busy
+    port). v1 signature: the wrap of the destination is decided on the live RS2, so the last
+    source row is not wrapped to RD row 0: RD row 0 keeps its old contents and that source row
+    lands on the row right after RD.
+    """
     env = await setup(dut)
     cfg = env.cfg
-    d = max(d_std(env), min(8192, 64 * cfg.row_bits))
-    rows = d // cfg.row_bits
-    k = 1
+    rows, k = 128, 1
+    d = rows * cfg.row_bits
     src = env.random_words(d // 32)
+    canary = env.random_words((rows + 2) * cfg.simd)
     await env.load_region(addr(env, 0), src)
-    await env.load_region(addr(env, 2), env.random_words(d // 32))
+    await env.load_region(addr(env, 2), canary)
     await env.issue_raw("permute", addr(env, 2), addr(env, 0), k, d=d)
     await env.write_reg(regs.RS2, 0)               # the next instruction's operand
+    control(stuck(env), "the PERM is still running after RS2 was rewritten")
     await env.protocol.settle(env, "permute", d)
-    got = await read(env, addr(env, 2), d // 8)
-    exp = ops.permute(src, k, cfg.simd)
+    got = await read(env, addr(env, 2), (rows + 2) * cfg.row_bytes)
+    exp = canary.copy()
+    exp[:d // 32] = ops.permute(src, k, cfg.simd)
+    unwrapped = canary.copy()                      # rows 1..R-1 right, row 0 old, row R = last
+    unwrapped[cfg.simd:(rows + 1) * cfg.simd] = src
+    g = got.reshape(-1, cfg.simd)
+    e = exp.reshape(-1, cfg.simd)
+    wrong = [r for r in range(rows + 2) if not np.array_equal(g[r], e[r])]
+    layout = ("RD row 0 untouched, last source row written after RD"
+              if np.array_equal(got, unwrapped) else "other layout")
     verdict(dut._log, "A.7 live RS2", np.array_equal(got, exp),
-            signature=not np.array_equal(got, exp),
-            observed=f"R={rows}, k={k}, RS2 rewritten to 0 during the permutation: "
-                     f"{int(np.count_nonzero((got != exp).reshape(-1, cfg.simd).any(axis=1)))} "
-                     f"rows wrong")
+            signature=np.array_equal(got, unwrapped),
+            observed=f"R={rows}, k={k}, RS2 rewritten to 0 during the permutation: rows wrong "
+                     f"{wrong[:6]}; "
+                     f"{layout}")
 
 
 @bug_test
@@ -871,7 +995,8 @@ async def test_bug_A10_bundle_overflow_not_flagged(dut):
     control(overflow, "hdcref reports an overflow")
     st = await env.status()
     verdict(dut._log, "A.10 overflow flag", st is not None and st.overflow,
-            signature=st is None, observed=f"every counter wrapped to 0: {status_text(st)}")
+            signature=not (st is not None and st.overflow),
+            observed=f"every counter wrapped to 0: {status_text(st)}")
 
 
 @bug_test
@@ -894,7 +1019,8 @@ async def test_bug_A10_clip_threshold_truncated(dut):
     got = await read(env, addr(env, rd_bank, 50), d // 8)
     truncated = np.array_equal(got, ops.clip(acc, n, cfg.cb, "v1"))
     correct = st is not None and st.error and np.array_equal(got, canary)
-    verdict(dut._log, "A.10 clip threshold", correct, signature=st is None and truncated,
+    verdict(dut._log, "A.10 clip threshold", correct,
+            signature=truncated and not reported_error(st),
             observed=f"N = {n}: {status_text(st)}, result "
                      f"{'= clip with threshold (N >> 1) mod 2**CB = 2' if truncated else 'other'}")
 
@@ -978,27 +1104,30 @@ async def test_bug_AS2_first_instr_after_axi_reset(dut):
     """AS2 (suspected, audit A): the first instruction after an AXI reset reads its operands.
 
     Audit suspicion: the SPM selects re-decoded from the cleared registers make the first row
-    read as zeros (S00_AXI:537).
+    read as zeros (S00_AXI:537). v1 signature (as on the V9 silicon): row 0 of the BIND is all
+    zeros, the other rows are right. On a top level with a single reset (v2) the test resets
+    everything and must pass.
     """
     env = await setup(dut)
     cfg = env.cfg
     d = d_std(env)
     a, b = await bind_operands(env, d)
-    await env.axi_reset()
+    if env.axi_rst_n is not None:
+        await env.axi_reset()
     await env.reset()
     await env.issue_raw("bind", addr(env, 2), addr(env, 0), addr(env, 1), d=d)
     await env.protocol.settle(env, "bind", d)
     got = await read(env, addr(env, 2), d // 8)
     exp = ops.bind(a, b)
-    wrong = [r for r in range(d // cfg.row_bits)
-             if not np.array_equal(rows_of(got, cfg.simd)[r], rows_of(exp, cfg.simd)[r])]
-    row0 = rows_of(got, cfg.simd)[0]
-    zero_read = (np.array_equal(row0, rows_of(a, cfg.simd)[0])
-                 or np.array_equal(row0, rows_of(b, cfg.simd)[0]) or not row0.any())
+    g, e = rows_of(got, cfg.simd), rows_of(exp, cfg.simd)
+    wrong = [r for r in range(d // cfg.row_bits) if not np.array_equal(g[r], e[r])]
+    ra, rb = rows_of(a, cfg.simd)[0], rows_of(b, cfg.simd)[0]
+    row0 = ("RS1 row 0 alone (RS2 read as zeros)" if np.array_equal(g[0], ra)
+            else "RS2 row 0 alone (RS1 read as zeros)" if np.array_equal(g[0], rb)
+            else "all zeros" if not g[0].any() else "other")
     verdict(dut._log, "AS2 first instruction after AXI reset", not wrong,
-            signature=wrong == [0] and zero_read,
-            observed=f"rows wrong: {wrong}; row 0 "
-                     f"{'= one operand alone (the other read as zeros)' if zero_read else 'other'}")
+            signature=wrong == [0] and row0 == "all zeros",
+            observed=f"rows wrong: {wrong}; row 0 = {row0}")
 
 
 @bug_test
@@ -1019,7 +1148,7 @@ async def test_bug_AS4_memld_tlast_after_wsize(dut):
     loaded = np.array_equal(got, packet[:rows * cfg.simd])
     correct = st is not None and st.error and loaded
     verdict(dut._log, "AS4 TLAST after WSIZE", correct,
-            signature=st is None and loaded and not drained,
+            signature=loaded and not drained and not reported_error(st),
             observed=f"{status_text(st)}; declared rows loaded: {loaded}; "
                      f"{'FIFO empty' if drained else '1 beat left in the FIFO for the next load'}")
     env.stream.flush_input()
@@ -1051,7 +1180,7 @@ async def test_bug_AS4_memld_tlast_before_wsize(dut):
     stopped = (np.array_equal(got[:(rows - 1) * cfg.simd], short)
                and np.array_equal(got[(rows - 1) * cfg.simd:], canary[(rows - 1) * cfg.simd:]))
     verdict(dut._log, "AS4 TLAST before WSIZE", st is not None and st.error,
-            signature=st is None and stopped and not drained,
+            signature=stopped and not drained and not reported_error(st),
             observed=f"{status_text(st)}; load stopped at TLAST after {rows - 1} of {rows} rows: "
                      f"{stopped}; {'FIFO empty' if drained else 'next packet left in the FIFO'}")
     env.stream.flush_input()
@@ -1067,6 +1196,7 @@ async def test_bug_N1_search_after_search(dut):
     registers follow HVSIZE; the next search starts with a stale AMSIZE_READ_lat and compares
     the first class against a misaligned query. It shows only with two rows per class (R = 2,
     the "two rows left" case of exec_ctrl.vhd:326); R = 3, 4, 5, 8 score correctly.
+    v1 signature: class 0 equals the query, class 1 is 5 bits away, and the answer is 1.
     """
     env = await setup(dut)
     d, n = 2 * env.cfg.row_bits, 4
@@ -1080,26 +1210,51 @@ async def test_bug_N1_search_after_search(dut):
     await env.issue_raw("search", addr(env, 0, 100), addr(env, 2), addr(env, 3), d=d, classes=n)
     await env.protocol.settle(env, "search", d, n)
     got = int((await read(env, addr(env, 0, 100), env.cfg.row_bytes))[0])
-    verdict(dut._log, "N1 search after search", got == 0, signature=got != 0,
+    verdict(dut._log, "N1 search after search", got == 0, signature=got == 1,
             observed=f"class 0 equals the query (distance 0), the others are 5 away: "
                      f"returned {got}")
 
 
 @bug_test
 async def test_bug_N2_search_single_row(dut):
-    """N2: SEARCH with one row per class (HVSIZE = 4 * SIMD bytes) returns the nearest class."""
+    """N2: SEARCH with one row per class (HVSIZE = 4 * SIMD bytes) returns the nearest class.
+
+    v1 signature (as on the V9 silicon): the answer is always 0. The nearest class is put in
+    position 1, 2 and 3 in turn.
+    """
     env = await setup(dut)
     d, n = env.cfg.row_bits, 4
-    query = env.random_words(d // 32)
-    classes = np.stack([flip(env, query, 40), flip(env, query, 30), query.copy(),
-                        flip(env, query, 20)])
+    answers = []
+    for best in (1, 2, 3):
+        query = env.random_words(d // 32)
+        classes = np.stack([query.copy() if c == best else flip(env, query, 20 + 10 * c)
+                            for c in range(n)])
+        await env.load_region(addr(env, 0), query)
+        await env.load_region(addr(env, 1), classes.reshape(-1))
+        await env.execute("search", addr(env, 2), addr(env, 0), addr(env, 1), d, classes=n)
+        answers.append(int((await read(env, addr(env, 2), env.cfg.row_bytes))[0]))
+    verdict(dut._log, "N2 search R = 1", answers == [1, 2, 3], signature=answers == [0, 0, 0],
+            observed=f"D = {d} (one row), nearest class 1, 2, 3 (distance 0): returned {answers}")
+
+
+async def search_after(env: HdcEnv, op: str) -> int:
+    """SEARCH with 2 rows per class right after ``op`` (no transfer in between); class 0 wins."""
+    cfg = env.cfg
+    d, n = 2 * cfg.row_bits, 3
+    classes, query = search_set(env, d, n, best=0)
     await env.load_region(addr(env, 0), query)
     await env.load_region(addr(env, 1), classes.reshape(-1))
-    await env.execute("search", addr(env, 2), addr(env, 0), addr(env, 1), d, classes=n)
-    got = int((await read(env, addr(env, 2), env.cfg.row_bytes))[0])
-    verdict(dut._log, "N2 search R = 1", got == 2, signature=got != 2,
-            observed=f"D = {d} (one row), distances {[ops.hamming(query, c) for c in classes]}: "
-                     f"returned {got}")
+    await env.load_region(addr(env, 2), env.random_words(d // 32))
+    small = ops.counters_from_list(env.np_rng.integers(0, 4, size=d).astype(np.int64), cfg.cb)
+    await env.load_region(addr(env, 3), small)
+    await env.store_region(addr(env, 0), d // 8)          # clean start (reset)
+    if op == "bundle":
+        await env.execute("bundle", addr(env, 3, 200), addr(env, 3), addr(env, 2), d)
+    else:
+        await env.execute("clip", addr(env, 2, 200), addr(env, 3), 3, d)
+    await env.issue_raw("search", addr(env, 2, 100), addr(env, 0), addr(env, 1), d=d, classes=n)
+    await env.protocol.settle(env, "search", d, n)
+    return int((await read(env, addr(env, 2, 100), cfg.row_bytes))[0])
 
 
 @bug_test
@@ -1108,22 +1263,205 @@ async def test_bug_N3_search_after_bundle(dut):
 
     v1: the stale HVSIZE_READ_lat left by the bundle (HVSIZE x CB) rewinds the query pointer
     too early in the first class. Like N1 it shows only with two rows per class (R = 2).
+    v1 signature: class 0 equals the query, class 1 is 5 bits away, and the answer is 1.
+    """
+    env = await setup(dut)
+    got = await search_after(env, "bundle")
+    verdict(dut._log, "N3 search after bundle", got == 0, signature=got == 1,
+            observed=f"class 0 equals the query, the others are 5 away: returned {got}")
+
+
+@bug_test
+async def test_bug_N3_search_after_clip(dut):
+    """N3 (found on the V9 silicon by P8): SEARCH right after CLIP, as after BUNDLE.
+
+    CLIP leaves the same stale HVSIZE_READ_lat (HVSIZE x CB) as BUNDLE.
+    v1 signature: class 0 equals the query, class 1 is 5 bits away, and the answer is 1.
+    """
+    env = await setup(dut)
+    got = await search_after(env, "clip")
+    verdict(dut._log, "N3 search after clip", got == 0, signature=got == 1,
+            observed=f"class 0 equals the query, the others are 5 away: returned {got}")
+
+
+# --- defects found on the V9 silicon by P8 (P8-jtag-report.md) ---------------------------------
+
+async def bank_ends(env: HdcEnv, base: int, words: int, rows: int):
+    """Load random data on the first and last ``rows`` rows of a block of ``words`` words."""
+    simd = env.cfg.simd
+    head = env.random_words(rows * simd)
+    tail = env.random_words(rows * simd)
+    await env.load_region(base, head)
+    await env.load_region(base + 4 * (words - rows * simd), tail)
+    return head, tail
+
+
+async def read_ends(env: HdcEnv, base: int, words: int, rows: int):
+    simd = env.cfg.simd
+    head = await read(env, base, rows * env.cfg.row_bytes)
+    tail = await read(env, base + 4 * (words - rows * simd), rows * env.cfg.row_bytes)
+    return head, tail
+
+
+@bug_test
+async def test_bug_N4_bundle_64k(dut):
+    """N4: a BUNDLE whose counter block fills a whole bank (2**AW bytes) executes.
+
+    The v1 state machines compare only the low ADDR_WIDTH bits of the byte counts with zero.
+    v1 signature (as on the V9 silicon at 64 KiB): RD is never written and the core is free
+    afterwards. Only the first and last CB counter rows (one HV row each) are loaded and checked.
     """
     env = await setup(dut)
     cfg = env.cfg
-    d, n = 2 * cfg.row_bits, 3
-    classes, query = search_set(env, d, n, best=0)
-    await env.load_region(addr(env, 0), query)
-    await env.load_region(addr(env, 1), classes.reshape(-1))
-    await env.load_region(addr(env, 2), env.random_words(d // 32))
-    await env.load_region(addr(env, 3), env.random_words(d * cfg.cb // 32))
-    await env.store_region(addr(env, 0), d // 8)          # clean start (reset)
-    await env.execute("bundle", addr(env, 3, 200), addr(env, 3), addr(env, 2), d)
-    await env.issue_raw("search", addr(env, 2, 100), addr(env, 0), addr(env, 1), d=d, classes=n)
-    await env.protocol.settle(env, "search", d, n)
-    got = int((await read(env, addr(env, 2, 100), cfg.row_bytes))[0])
-    verdict(dut._log, "N3 search after bundle", got == 0, signature=got != 0,
-            observed=f"class 0 equals the query, the others are 5 away: returned {got}")
+    hvsize = cfg.spm_bytes // cfg.cb                  # counters = HVSIZE x CB = the whole bank
+    d, words = 8 * hvsize, cfg.spm_bytes // 4
+    acc_head, acc_tail = await bank_ends(env, cfg.base(1), words, cfg.cb)
+    hv_head, hv_tail = await bank_ends(env, cfg.base(0), d // 32, 1)
+    old_head, old_tail = await bank_ends(env, cfg.base(2), words, cfg.cb)
+    await env.issue_raw("bundle", cfg.base(2), cfg.base(1), cfg.base(0), d=d)
+    st = await settled_status(env, "bundle", d)
+    hung = stuck(env)
+    await env.reset()
+    got_head, got_tail = await read_ends(env, cfg.base(2), words, cfg.cb)
+    exp_head, _ = ops.bundle(acc_head, hv_head, cfg.cb, env.layout)
+    exp_tail, _ = ops.bundle(acc_tail, hv_tail, cfg.cb, env.layout)
+    executed = np.array_equal(got_head, exp_head) and np.array_equal(got_tail, exp_tail)
+    untouched = np.array_equal(got_head, old_head) and np.array_equal(got_tail, old_tail)
+    verdict(dut._log, "N4 BUNDLE of a whole bank", executed and not hung,
+            signature=untouched and not hung and not reported_error(st),
+            observed=f"HVSIZE = {hvsize} B, counters = {cfg.spm_bytes} B: RD "
+                     f"{'untouched' if untouched else 'written' if executed else 'other'}, "
+                     f"core {'busy' if hung else 'free'} afterwards")
+
+
+@bug_test
+async def test_bug_N4_clip_64k(dut):
+    """N4: a CLIP whose counter block fills a whole bank (2**AW bytes) executes.
+
+    v1 signature (as on the V9 silicon at 64 KiB): RD is never written and the core stays busy
+    until a reset. Only the first and last output rows are checked.
+    """
+    env = await setup(dut)
+    cfg = env.cfg
+    hvsize = cfg.spm_bytes // cfg.cb
+    d, words, n = 8 * hvsize, cfg.spm_bytes // 4, 3
+    acc_head, acc_tail = await bank_ends(env, cfg.base(1), words, cfg.cb)
+    old_head, old_tail = await bank_ends(env, cfg.base(2), d // 32, 1)
+    await env.issue_raw("clip", cfg.base(2), cfg.base(1), n, d=d)
+    st = await settled_status(env, "clip", d)
+    hung = stuck(env)
+    await env.reset()
+    got_head, got_tail = await read_ends(env, cfg.base(2), d // 32, 1)
+    executed = (np.array_equal(got_head, ops.clip(acc_head, n, cfg.cb, env.layout))
+                and np.array_equal(got_tail, ops.clip(acc_tail, n, cfg.cb, env.layout)))
+    untouched = np.array_equal(got_head, old_head) and np.array_equal(got_tail, old_tail)
+    verdict(dut._log, "N4 CLIP of a whole bank", executed and not hung,
+            signature=untouched and hung and not reported_error(st),
+            observed=f"HVSIZE = {hvsize} B, counters = {cfg.spm_bytes} B: RD "
+                     f"{'untouched' if untouched else 'written' if executed else 'other'}, "
+                     f"core {'stuck busy' if hung else 'free'} afterwards")
+
+
+@bug_test
+async def test_bug_N4_search_64k(dut):
+    """N4: a SEARCH whose classes fill a whole bank (16 classes of 2**AW / 16 bytes) executes.
+
+    v1 signature (as on the V9 silicon at 64 KiB): RD is never written and the core stays busy
+    until a reset. The query equals class 5.
+    """
+    env = await setup(dut)
+    cfg = env.cfg
+    n = 16
+    hvsize = cfg.spm_bytes // n
+    d = 8 * hvsize
+    classes = env.random_words(n * d // 32)
+    query = classes[5 * d // 32:6 * d // 32].copy()
+    await env.load_region(cfg.base(0), query)
+    await env.load_region(cfg.base(1), classes)
+    rd = addr(env, 2, 8)
+    canary = env.random_words(cfg.simd)
+    await env.load_region(rd, canary)
+    await env.store_region(cfg.base(0), cfg.row_bytes)   # the driver's store before a search
+    await env.issue_raw("search", rd, cfg.base(0), cfg.base(1), d=d, classes=n)
+    st = await settled_status(env, "search", d, n)
+    hung = stuck(env)
+    await env.reset()
+    got = await read(env, rd, cfg.row_bytes)
+    untouched = np.array_equal(got, canary)
+    verdict(dut._log, "N4 SEARCH over a whole bank", int(got[0]) == 5 and not hung,
+            signature=untouched and hung and not reported_error(st),
+            observed=f"{n} classes of {hvsize} B = {cfg.spm_bytes} B: RD "
+                     f"{'untouched' if untouched else 'written (' + str(int(got[0])) + ')'}, "
+                     f"core {'stuck busy' if hung else 'free'} afterwards")
+
+
+@bug_test
+async def test_bug_N5_rejected_instruction_runs_later(dut):
+    """N5: an instruction rejected by an exception never runs later.
+
+    v1 (as on the V9 silicon): after the exception the core keeps re-checking the live
+    registers, and the rejected BIND (both sources in bank 0) runs as soon as the operands of
+    the next instruction, a SIM, make it legal: RD receives BIND(A, B) of the SIM's operands,
+    then the SIM writes its distance in word 0 (or is lost, A.1, if the BIND still runs).
+    """
+    env = await setup(dut)
+    cfg = env.cfg
+    d = 2 * cfg.row_bits
+    first_a, first_b = env.random_words(d // 32), env.random_words(d // 32)
+    a, b = env.random_words(d // 32), env.random_words(d // 32)
+    await env.load_region(addr(env, 0), first_a)
+    await env.load_region(addr(env, 0, 16), first_b)
+    await env.load_region(addr(env, 0, 32), a)
+    await env.load_region(addr(env, 1), b)
+    rd = addr(env, 2, 2)
+    canary = env.random_words(d // 32)
+    await env.load_region(rd, canary)
+    await env.issue_raw("bind", addr(env, 3), addr(env, 0), addr(env, 0, 16), d=d)  # READ_SAME
+    st = await settled_status(env, "bind", d)
+    await env.issue_raw("sim", rd, addr(env, 0, 32), addr(env, 1), d=d)            # no reset
+    await env.protocol.settle(env, "sim", d)
+    await env.protocol.settle(env, "bind", d)
+    got = await read(env, rd, d // 8)
+    distance = ops.hamming(a, b)
+    bound = ops.bind(a, b)
+    expected = canary.copy()
+    expected[0] = distance
+    sim_ran = np.array_equal(got[1:], bound[1:]) and int(got[0]) == distance
+    sim_lost = np.array_equal(got, bound)
+    correct = reported_error(st) and np.array_equal(got, expected)
+    rest = "= BIND of the SIM operands" if np.array_equal(got[1:], bound[1:]) else "other"
+    word0 = ("the SIM distance" if int(got[0]) == distance
+             else "the BIND word" if sim_lost else "other")
+    verdict(dut._log, "N5 rejected BIND runs later", correct,
+            signature=(sim_ran or sim_lost) and not reported_error(st),
+            observed=f"{status_text(st)}; RD words 1.. "
+                     f"{rest}, word 0 = {word0}")
+
+
+@bug_test
+async def test_bug_N5_hvsize_zero_deferred(dut):
+    """N5: a BIND rejected for HVSIZE = 0 does not run when HVSIZE is written later.
+
+    v1 signature (as on the V9 silicon): writing only HVSIZE makes the rejected BIND run, and
+    RD receives its result.
+    """
+    env = await setup(dut)
+    d = d_std(env)
+    a, b = await bind_operands(env, d)
+    canary = await read(env, addr(env, 2), d // 8)
+    await env.write_reg(regs.HVSIZE, 0)
+    await env.issue_raw("bind", addr(env, 2), addr(env, 0), addr(env, 1))
+    st = await settled_status(env, "bind", d)
+    await env.write_reg(regs.HVSIZE, d // 8)             # no opcode written
+    await env.protocol.settle(env, "bind", d)
+    got = await read(env, addr(env, 2), d // 8)
+    ran = np.array_equal(got, ops.bind(a, b))
+    correct = reported_error(st) and np.array_equal(got, canary)
+    rd_text = ("= BIND(A, B), the rejected instruction ran" if ran
+               else "untouched" if np.array_equal(got, canary) else "other")
+    verdict(dut._log, "N5 HVSIZE = 0 deferred", correct, signature=ran and not reported_error(st),
+            observed=f"{status_text(st)}; after writing only HVSIZE = {d // 8}: RD "
+                     f"{rd_text}")
 
 
 __all__: List[str] = []

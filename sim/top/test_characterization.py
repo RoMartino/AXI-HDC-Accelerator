@@ -38,7 +38,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import cocotb
 import numpy as np
 from hdc_tb import Allocator, HdcEnv, Mismatch
-from hdcref import ops
+from hdcref import encoder, ops
 
 CASES = int(os.environ.get("HDC_CASES", "200"))
 D_MAX = 4096
@@ -197,7 +197,9 @@ class Batch:
         self.env = env
         cfg = env.cfg
         limit = span_rows or min(cfg.spm_rows, 4 * env.max_transfer_bytes() // cfg.row_bytes)
-        self.alloc = Allocator(cfg, guard_rows=1, end_row=min(cfg.spm_rows, limit))
+        # A random window of rows in every bank, sometimes against the end of the bank, so
+        # that operands use the high address bits (AW 20) and the last row of a bank.
+        self.alloc = Allocator.random(cfg, env.rng, min(cfg.spm_rows, limit), guard_rows=1)
         self.max_cases = max_cases
         self.patches: List[Tuple[int, np.ndarray]] = []
         self.steps: List[Callable] = []
@@ -351,7 +353,7 @@ def add_sim(env: HdcEnv, batch: Batch, d: Optional[int] = None) -> None:
     rs1, rs2 = batch.place(b1, a), batch.place(b2, b)
     alias = env.rng.random()
     rd = rs1 if alias < 0.15 else rs2 if alias < 0.3 else \
-        batch.place(env.rng.randrange(env.cfg.spm_num), nbytes=env.cfg.row_bytes)
+        batch.place(env.rng.randrange(env.cfg.spm_num), nbytes=max(env.cfg.row_bytes, d // 8))
     batch.add(f"SIM d={d} rd={rd:#x} rs1={rs1:#x} rs2={rs2:#x}", rd, 4,
               lambda: env.sim(rd, rs1, rs2, d))
 
@@ -377,14 +379,16 @@ def search_operands(env: HdcEnv, d: int, n: int) -> Tuple[np.ndarray, np.ndarray
 
 
 def add_search(env: HdcEnv, batch: Batch, d: Optional[int] = None) -> None:
-    d = d or pick_d(env, rows_min=2, d_max=2048)     # R = 1 is wrong on v1 (finding N2)
+    # R = 1 is wrong on v1 (finding N2); at least 4 rows at every SIMD (R = 2 alone at SIMD 32
+    # would miss the general case).
+    d = d or pick_d(env, rows_min=2, d_max=max(2048, 4 * env.cfg.row_bits))
     n = env.rng.choice([1, 2, 3, 4, env.rng.randint(1, 8), env.rng.randint(1, 32), 26])
     classes, query = search_operands(env, d, n)
     b1, b2 = two_banks(env)
     rs1, rs2 = batch.place(b1, query), batch.place(b2, classes.reshape(-1))
     alias = env.rng.random()
     rd = rs1 if alias < 0.15 else rs2 if alias < 0.3 else \
-        batch.place(env.rng.randrange(env.cfg.spm_num), nbytes=env.cfg.row_bytes)
+        batch.place(env.rng.randrange(env.cfg.spm_num), nbytes=max(env.cfg.row_bytes, d // 8))
     exp = ops.search(query, classes)
     batch.add(f"SEARCH d={d} classes={n} rd={rd:#x} rs1={rs1:#x} rs2={rs2:#x} "
               f"(expected index {exp[0]}, distance {exp[1]}, all distances "
@@ -444,6 +448,51 @@ async def test_char_mixed_sequence(dut):
     done = await run_cases(env, list(ADDERS.values()), CASES, "mixed")
     record_cycles(env, "test_char_mixed_sequence")
     dut._log.info("mixed sequence: %d instructions verified", done)
+
+
+@cocotb.test()
+async def test_char_chain_bind_bundle_clip(dut):
+    """The encoder chain: BIND of base and level vectors, BUNDLE in place, then CLIP.
+
+    Each result feeds the next instruction, as in the driver's ``accl_encoding``. The scoreboard
+    checks every region; the final HV must also equal ``hdcref.encoder.encode`` seen through the
+    v1 counter layout (pi), which ties the operations to the encoder specification.
+    """
+    env = await new_env(dut)
+    cfg = env.cfg
+    samples = max(4, CASES // 50)
+    for s in range(samples):
+        d = pick_d(env, d_max=2048)
+        levels = env.rng.randint(2, 8)
+        features = env.rng.randint(2, min(15, (1 << cfg.cb) - 1))
+        q = np.array([env.rng.randrange(levels) for _ in range(features)], dtype=np.int64)
+        bv = np.stack([env.random_words(d // 32) for _ in range(features)])
+        lv = np.stack([env.random_words(d // 32) for _ in range(levels)])
+        hv_bytes, acc_bytes = d // 8, d * cfg.cb // 8
+        bv_at = cfg.base(0)                              # base vectors in bank 0
+        lv_at = cfg.base(1)                              # level vectors in bank 1
+        tmp = cfg.base(2)                                # BIND result in bank 2
+        out = cfg.base(2) + hv_bytes + cfg.row_bytes     # CLIP result, after a guard row
+        acc = cfg.base(3)                                # counters in bank 3
+        await env.load_region(bv_at, bv.reshape(-1))
+        await env.load_region(lv_at, lv.reshape(-1))
+        await env.load_region(tmp, env.random_words(d // 32))
+        await env.load_region(out, env.random_words(d // 32))
+        await env.load_region(acc, ops.zero_counters(d, cfg.cb))
+        for f in range(features):
+            await env.bind(tmp, bv_at + f * hv_bytes, lv_at + int(q[f]) * hv_bytes, d)
+            await env.bundle(acc, acc, tmp, d)
+        expected = await env.clip(out, acc, features, d)
+        await env.check(acc, acc_bytes, f"chain sample {s}: counters")
+        got = await env.check(out, hv_bytes, f"chain sample {s}: encoded HV")
+        if env.layout == "v1":
+            spec = ops.pi_v1(encoder.encode(q, bv, lv, cfg.cb), cfg.cb)
+        else:
+            spec = encoder.encode(q, bv, lv, cfg.cb)
+        assert np.array_equal(expected, spec), "scoreboard and hdcref.encoder disagree"
+        assert np.array_equal(got, spec), f"chain sample {s}: encoded HV differs from the encoder"
+    record_cycles(env, "test_char_chain_bind_bundle_clip")
+    dut._log.info("encoder chain: %d samples verified against hdcref.encoder", samples)
 
 
 LARGE_D = (8192, 16384)
