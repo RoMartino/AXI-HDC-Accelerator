@@ -392,90 +392,52 @@ begin
 	rst_status <= rst_ni;
 	busy_hdc_o <= busy_hdc;
 	
-	u_axi_regs : entity work.HDCU_axi_regs
+	-- P3 step 2: register file (rtl/axi/hdc_axil_regs.vhd).
+	u_axi_regs : entity work.hdc_axil_regs
 	generic map (
-        ADDR_WIDTH          => ADDR_WIDTH,
-        SPM_NUM             => SPM_NUM,
-        SIMD                => SIMD,
-        SIMD_BITS           => SIMD_BITS,
-        SIMD_WIDTH          => SIMD_WIDTH,
+		SIMD               => SIMD,
+		SPM_NUM            => SPM_NUM,
 		C_S_AXI_DATA_WIDTH => C_S_AXI_DATA_WIDTH,
 		C_S_AXI_ADDR_WIDTH => C_S_AXI_ADDR_WIDTH
 	)
 	port map (
-		----------------------------------------------------------------
-		-- AXI4-Lite Slave Interface 
-		----------------------------------------------------------------
-		S_AXI_ACLK    => S_AXI_ACLK,
-		S_AXI_ARESETN => S_AXI_ARESETN,
-		S_AXI_AWADDR  => S_AXI_AWADDR,
-		S_AXI_AWPROT  => S_AXI_AWPROT,
-		S_AXI_AWVALID => S_AXI_AWVALID,
-		S_AXI_AWREADY => S_AXI_AWREADY,
-		S_AXI_WDATA   => S_AXI_WDATA,
-		S_AXI_WSTRB   => S_AXI_WSTRB,
-		S_AXI_WVALID  => S_AXI_WVALID,
-		S_AXI_WREADY  => S_AXI_WREADY,
-		S_AXI_BRESP   => S_AXI_BRESP,
-		S_AXI_BVALID  => S_AXI_BVALID,
-		S_AXI_BREADY  => S_AXI_BREADY,
-		S_AXI_ARADDR  => S_AXI_ARADDR,
-		S_AXI_ARPROT  => S_AXI_ARPROT,
-		S_AXI_ARVALID => S_AXI_ARVALID,
-		S_AXI_ARREADY => S_AXI_ARREADY,
-		S_AXI_RDATA   => S_AXI_RDATA,
-		S_AXI_RRESP   => S_AXI_RRESP,
-		S_AXI_RVALID  => S_AXI_RVALID,
-		S_AXI_RREADY  => S_AXI_RREADY,
-
-		------------------------------------------------------------
-		-- AXI register file (outputs to design)
-		------------------------------------------------------------
-		AXI_HVSIZE              => AXI_HVSIZE,
-		AXI_HVTYPE              => AXI_HVTYPE,
-		AXI_RS1                 => AXI_RS1,
-		AXI_RS2                 => AXI_RS2,
-		AXI_RD                  => AXI_RD,
-		AXI_HDC_INSTR           => AXI_HDC_INSTR,
-		AXI_HDC_INSTR_replicate => AXI_HDC_INSTR_replicate,
-		AXI_HVCLASS             => AXI_HVCLASS,
-		AXI_HDC_REQ             => AXI_HDC_REQ,
-		AXI_RSIZE               => AXI_RSIZE,
-		AXI_WSIZE               => AXI_WSIZE,
-		AXI_INTERRUPT           => AXI_INTERRUPT,      -- <- becomes AXI_INTERRUPT via alias above
-		AXI_SIMD_VALUE          => AXI_SIMD_VALUE,
-		AXI_SPM_NUM_VALUE       => AXI_SPM_NUM_VALUE,
-		slv_reg13               => slv_reg13,
-		slv_reg14               => slv_reg14,
-		slv_reg15               => slv_reg15,
-		slv_reg16               => slv_reg16,
-		slv_reg17               => slv_reg17,
-		slv_reg18               => slv_reg18,
-		slv_reg19               => slv_reg19,
-		slv_reg20               => slv_reg20,
-		slv_reg21               => slv_reg21,
-		slv_reg22               => slv_reg22,
-		slv_reg23               => slv_reg23,
-		slv_reg24               => slv_reg24,
-		slv_reg25               => slv_reg25,
-		slv_reg26               => slv_reg26,
-		slv_reg27               => slv_reg27,
-		slv_reg28               => slv_reg28,
-		slv_reg29               => slv_reg29,
-		slv_reg30               => slv_reg30,
-		AXI_TEST                => AXI_TEST,
-		axi_test_written        => axi_test_written_signal,
-		
-		------------------------------------------------------------
-		-- Performance counter inputs
-		------------------------------------------------------------
-		perf_bundle_count_i     => perf_bundle_count_axi,
-		perf_bind_count_i       => perf_bind_count_axi,
-		perf_sim_count_i        => perf_sim_count_axi,
-		perf_clip_count_i       => perf_clip_count_axi,
-		perf_perm_count_i       => perf_perm_count_axi,
-		perf_as_count_i         => perf_as_count_axi
+		s_axi_aclk_i    => S_AXI_ACLK,
+		s_axi_aresetn_i => S_AXI_ARESETN,
+		s_axi_awaddr_i  => S_AXI_AWADDR,
+		s_axi_awvalid_i => S_AXI_AWVALID,
+		s_axi_awready_o => S_AXI_AWREADY,
+		s_axi_wdata_i   => S_AXI_WDATA,
+		s_axi_wstrb_i   => S_AXI_WSTRB,
+		s_axi_wvalid_i  => S_AXI_WVALID,
+		s_axi_wready_o  => S_AXI_WREADY,
+		s_axi_bresp_o   => S_AXI_BRESP,
+		s_axi_bvalid_o  => S_AXI_BVALID,
+		s_axi_bready_i  => S_AXI_BREADY,
+		s_axi_araddr_i  => S_AXI_ARADDR,
+		s_axi_arvalid_i => S_AXI_ARVALID,
+		s_axi_arready_o => S_AXI_ARREADY,
+		s_axi_rdata_o   => S_AXI_RDATA,
+		s_axi_rresp_o   => S_AXI_RRESP,
+		s_axi_rvalid_o  => S_AXI_RVALID,
+		s_axi_rready_i  => S_AXI_RREADY,
+		hvsize_o        => AXI_HVSIZE,
+		rs1_o           => AXI_RS1,
+		rs2_o           => AXI_RS2,
+		rd_o            => AXI_RD,
+		instr_o         => AXI_HDC_INSTR,
+		instr_rep_o     => AXI_HDC_INSTR_replicate,
+		hvclass_o       => AXI_HVCLASS,
+		rsize_o         => AXI_RSIZE,
+		wsize_o         => AXI_WSIZE,
+		interrupt_o     => AXI_INTERRUPT,
+		perf_bundle_i   => perf_bundle_count_axi,
+		perf_bind_i     => perf_bind_count_axi,
+		perf_sim_i      => perf_sim_count_axi,
+		perf_clip_i     => perf_clip_count_axi,
+		perf_perm_i     => perf_perm_count_axi,
+		perf_search_i   => perf_as_count_axi
 	);
+	AXI_HDC_REQ <= (others => '0');   -- unused register (read back by the register file only)
 
 	-----------------------------------------------------------------
 	-- Add user logic here

@@ -5,7 +5,7 @@
 # Read by sim/Makefile and by the synthesis scripts. Comment lines start with '#'.
 hdc_pkg.vhd
 legacy/mappings.vhd
-legacy/axi_regs.vhd
+axi/hdc_axil_regs.vhd
 legacy/exec_ctrl.vhd
 legacy/exception_ctrl.vhd
 legacy/pipeline_ctrl.vhd
