@@ -240,6 +240,10 @@ class Board:
                 time.sleep(interval)
                 interval = min(interval * 2, 0.2)
             self.E("stop")
+            if out[P.MB["VERSION"]] != P.EXEC_VERSION:
+                raise SystemExit("executor version %d on the board, host expects %d: rebuild "
+                                 "(make -C tests/board/jtag/executor)"
+                                 % (out[P.MB["VERSION"]], P.EXEC_VERSION))
             nres = out[P.MB["RES_WORDS"]]
             res = np.frombuffer(self.read_bytes(mem["res"], 4 * nres), dtype="<u4").astype(np.uint32)
             blobs = {}

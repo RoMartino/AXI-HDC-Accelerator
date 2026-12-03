@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-EXEC_VERSION = 1
+EXEC_VERSION = 2
 MBOX_ADDR = 0x00100000
 MB_WORDS = 32
 MAGIC_IN = 0x48444358
@@ -33,7 +33,7 @@ EXC_NAMES = {1: "undefined", 2: "svc", 3: "prefetch-abort", 4: "data-abort", 5: 
              6: "irq", 7: "fiq"}
 
 OP_END, OP_WR, OP_RD, OP_POLL, OP_DELAY_US, OP_TS, OP_MARK, OP_SEQ = range(8)
-OP_RDBLK, OP_FILL, OP_COPY, OP_DELAY_TICKS, OP_WRBLK = 8, 9, 10, 11, 12
+OP_RDBLK, OP_FILL, OP_COPY, OP_DELAY_TICKS, OP_WRBLK, OP_LDM, OP_STM = 8, 9, 10, 11, 12, 13, 14
 SEQ_MAX = 256
 
 SEQ_WR, SEQ_RD, SEQ_TS = 0, 1, 2
@@ -135,6 +135,19 @@ class Program:
         self.words.append(addr)
         self.words.append(len(vals))
         self.words.extend(int(v) & 0xFFFFFFFF for v in vals)
+
+    def ldm(self, addr: int, n: int) -> Handle:
+        """One LDM of ``n`` (2, 4, 8) words: a single multi-beat read burst."""
+        if n not in (2, 4, 8):
+            raise ValueError("ldm of 2, 4 or 8 words")
+        self._emit(OP_LDM, addr, sub=n)
+        return self._res(n, "ldm")
+
+    def stm(self, addr: int, vals: Sequence[int]) -> None:
+        """One STM of 2, 4 or 8 words: a single multi-beat write burst."""
+        if len(vals) not in (2, 4, 8):
+            raise ValueError("stm of 2, 4 or 8 words")
+        self._emit(OP_STM, addr, *[int(v) & 0xFFFFFFFF for v in vals], sub=len(vals))
 
     def end(self) -> None:
         self._emit(OP_END)

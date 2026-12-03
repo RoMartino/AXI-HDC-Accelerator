@@ -55,6 +55,50 @@ static void delay_ticks(uint64_t ticks) {
   }
 }
 
+/* One LDM / STM of n (2, 4, 8) consecutive words: the core issues a single
+ * multi-beat AXI burst to Strongly-ordered memory. */
+static void ldm_burst(uint32_t addr, uint32_t n, uint32_t* v) {
+  register uint32_t r0 __asm__("r0") = addr;
+  if (n == 2u) {
+    register uint32_t a1 __asm__("r1"), a2 __asm__("r2");
+    __asm__ volatile("ldm %2, {%0, %1}" : "=r"(a1), "=r"(a2) : "r"(r0) : "memory");
+    v[0] = a1; v[1] = a2;
+  } else if (n == 4u) {
+    register uint32_t a1 __asm__("r1"), a2 __asm__("r2"), a3 __asm__("r3"), a4 __asm__("r4");
+    __asm__ volatile("ldm %4, {%0, %1, %2, %3}"
+                     : "=r"(a1), "=r"(a2), "=r"(a3), "=r"(a4) : "r"(r0) : "memory");
+    v[0] = a1; v[1] = a2; v[2] = a3; v[3] = a4;
+  } else {
+    register uint32_t a1 __asm__("r1"), a2 __asm__("r2"), a3 __asm__("r3"), a4 __asm__("r4");
+    register uint32_t a5 __asm__("r5"), a6 __asm__("r6"), a7 __asm__("r7"), a8 __asm__("r8");
+    __asm__ volatile("ldm %8, {%0, %1, %2, %3, %4, %5, %6, %7}"
+                     : "=r"(a1), "=r"(a2), "=r"(a3), "=r"(a4), "=r"(a5), "=r"(a6), "=r"(a7),
+                       "=r"(a8)
+                     : "r"(r0) : "memory");
+    v[0] = a1; v[1] = a2; v[2] = a3; v[3] = a4; v[4] = a5; v[5] = a6; v[6] = a7; v[7] = a8;
+  }
+}
+
+static void stm_burst(uint32_t addr, uint32_t n, const uint32_t* v) {
+  register uint32_t r0 __asm__("r0") = addr;
+  register uint32_t a1 __asm__("r1") = v[0], a2 __asm__("r2") = v[1];
+  if (n == 2u) {
+    __asm__ volatile("stm %0, {%1, %2}" : : "r"(r0), "r"(a1), "r"(a2) : "memory");
+  } else if (n == 4u) {
+    register uint32_t a3 __asm__("r3") = v[2], a4 __asm__("r4") = v[3];
+    __asm__ volatile("stm %0, {%1, %2, %3, %4}" : : "r"(r0), "r"(a1), "r"(a2), "r"(a3), "r"(a4)
+                     : "memory");
+  } else {
+    register uint32_t a3 __asm__("r3") = v[2], a4 __asm__("r4") = v[3];
+    register uint32_t a5 __asm__("r5") = v[4], a6 __asm__("r6") = v[5];
+    register uint32_t a7 __asm__("r7") = v[6], a8 __asm__("r8") = v[7];
+    __asm__ volatile("stm %0, {%1, %2, %3, %4, %5, %6, %7, %8}"
+                     : : "r"(r0), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5), "r"(a6), "r"(a7),
+                       "r"(a8)
+                     : "memory");
+  }
+}
+
 /* Called from the exception entries in start.S. */
 void exc_record(uint32_t type, uint32_t addr, uint32_t spsr) {
   reg_t mb = R(MBOX_ADDR);
@@ -107,6 +151,8 @@ static int fixed_args(uint32_t op) {
     case OP_COPY: return 3;
     case OP_DELAY_TICKS: return 1;
     case OP_WRBLK: return 2;
+    case OP_LDM: return 1;
+    case OP_STM: return 1;
     default: return -1;
   }
 }
@@ -270,6 +316,29 @@ void executor_main(void) {
         const reg_t d = R(a[0]);
         for (uint32_t i = 0; i < n; ++i) d[i] = a[2 + i];
         next = pc + 3u + n;
+        break;
+      }
+      case OP_LDM: {
+        uint32_t v[8];
+        const uint32_t addr = a[0];
+        if (sub != 2u && sub != 4u && sub != 8u) {
+          finish(mb, ST_BAD_PROGRAM, pc, nres, ops, timeouts, t0);
+          return;
+        }
+        NEED_RES(sub);
+        ldm_burst(addr, sub, v);
+        for (uint32_t i = 0; i < sub; ++i) PUT(v[i]);
+        break;
+      }
+      case OP_STM: {
+        uint32_t v[8];
+        if ((sub != 2u && sub != 4u && sub != 8u) || pc + 2u + sub > nwords) {
+          finish(mb, ST_BAD_PROGRAM, pc, nres, ops, timeouts, t0);
+          return;
+        }
+        for (uint32_t i = 0; i < sub; ++i) v[i] = a[1 + i];
+        stm_burst(a[0], sub, v);
+        next = pc + 2u + sub;
         break;
       }
       default:

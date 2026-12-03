@@ -16,7 +16,7 @@
 #ifndef HDC_EXECUTOR_H
 #define HDC_EXECUTOR_H
 
-#define EXEC_VERSION 1u
+#define EXEC_VERSION 2u
 
 #define MBOX_ADDR 0x00100000u /* mailbox, 256 bytes, in DDR */
 
@@ -82,6 +82,9 @@
 #define OP_COPY 0x0Au     /* src dst n (words) */
 #define OP_DELAY_TICKS 0x0Bu /* ticks */
 #define OP_WRBLK 0x0Cu    /* addr n, then n vals (addr += 4) */
+#define OP_LDM 0x0Du      /* addr; sub = 2, 4 or 8: one LDM of sub words -> sub vals
+                           * (a multi-beat read burst on the AXI port) */
+#define OP_STM 0x0Eu      /* addr; sub = 2, 4 or 8, then sub vals: one STM */
 
 #define SEQ_MAX 256u
 
