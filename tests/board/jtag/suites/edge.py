@@ -436,9 +436,12 @@ def edge_gic_poll(ctx: Context) -> None:
                details=seen)
 
 
+TESTS = (("pairs", edge_pairs), ("latency", edge_latency),
+         ("transfers", edge_transfers), ("recovery", edge_recovery),
+         ("gic_poll", edge_gic_poll))
+
+
 def run(ctx: Context) -> None:
     ctx.tags = {}
-    for name, fn in (("pairs", edge_pairs), ("latency", edge_latency),
-                     ("transfers", edge_transfers), ("recovery", edge_recovery),
-                     ("gic_poll", edge_gic_poll)):
+    for name, fn in TESTS:
         ctx.guarded(name, fn)

@@ -504,12 +504,15 @@ TAGS = {"b_pi_bundle_clip": "A13.pi", "c_sim_rd_eq_rs1": "A12.sim_rd_rs1",
         "f_memstr_backpressure": "A5.backpressure", "g_back_to_back": "A1.dropped"}
 
 
+TESTS = (("a_clock", diag_a_clock), ("h_baseline", diag_h_baseline),
+         ("b_pi_bundle_clip", diag_b_pi), ("c_sim_rd_eq_rs1", diag_c_sim_rd_eq_rs1),
+         ("d_search_state", diag_d_search_state),
+         ("e_memld_prefill", diag_e_memld_prefill),
+         ("f_memstr_backpressure", diag_f_memstr_backpressure),
+         ("g_back_to_back", diag_g_back_to_back))
+
+
 def run(ctx: Context) -> None:
     ctx.tags = TAGS
-    for name, fn in (("a_clock", diag_a_clock), ("h_baseline", diag_h_baseline),
-                     ("b_pi_bundle_clip", diag_b_pi), ("c_sim_rd_eq_rs1", diag_c_sim_rd_eq_rs1),
-                     ("d_search_state", diag_d_search_state),
-                     ("e_memld_prefill", diag_e_memld_prefill),
-                     ("f_memstr_backpressure", diag_f_memstr_backpressure),
-                     ("g_back_to_back", diag_g_back_to_back)):
+    for name, fn in TESTS:
         ctx.guarded(name, fn)

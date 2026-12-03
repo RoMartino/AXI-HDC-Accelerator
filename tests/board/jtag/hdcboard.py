@@ -90,13 +90,24 @@ def main() -> int:
 
     cfg = Config(args.config, parse_set(args.set))
     seeds = [int(x, 0) for x in args.seeds.split(",") if x.strip()]
+    suites = SUITES if "all" in args.suites else args.suites
+    only = set(x for x in args.only.split(",") if x)
+    if only:
+        known = set(suites)
+        for name in suites:
+            known.update(n for n, _ in getattr(importlib.import_module("suites." + name),
+                                               "TESTS", []))
+        unknown = sorted(only - known)
+        if unknown:
+            raise SystemExit("--only: unknown test(s) %s for suites %s (known: %s)"
+                             % (unknown, suites, sorted(known)))
+    partial = bool(only) or set(suites) != set(SUITES) or args.scale < 1.0
     subprocess.check_call(["make", "-s", "-C", os.path.join(HERE, "executor")])
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out = args.out or os.path.join(HERE, "results", "%s-%s" % (stamp, cfg.name))
     if os.path.exists(out):
         raise SystemExit("%s exists: every run needs a new results directory" % out)
     os.makedirs(out)
-    suites = SUITES if "all" in args.suites else args.suites
 
     git = git_state()
     if git["dirty"]:
@@ -107,6 +118,7 @@ def main() -> int:
     t0 = time.monotonic()
     board.open()
     meta = {"started_utc": stamp, "git": git, "seeds": seeds, "scale": args.scale,
+            "partial": partial,
             "suites": suites, "overrides": parse_set(args.set), "config": cfg.summary(),
             "board": board.info,
             "sha256": {"bitstream": sha256(cfg.bitstream), "ps7_init": sha256(cfg.ps7_init),
@@ -114,8 +126,8 @@ def main() -> int:
     print("board up: FCLK0 %.3f MHz, global timer %.3f MHz, bring-up %.1f s" % (
         board.fclk0_hz / 1e6, board.timer_hz / 1e6, board.info["bringup_s"]), flush=True)
     ctx = Context(board, cfg, out, seeds[0], args.scale)
-    ctx.only = set(x for x in args.only.split(",") if x)
-    meta["only"] = sorted(ctx.only)
+    ctx.only = only
+    meta["only"] = sorted(only)
     try:
         for seed in seeds:
             ctx.reseed(seed)
@@ -135,13 +147,18 @@ def main() -> int:
                  "not_as_expected": len(bad)})
     with open(os.path.join(out, "meta.json"), "w") as fh:
         json.dump(meta, fh, indent=2)
-    lines = ["%-8s %-6s %-19s %-3s %-36s %s" % (
+    if not ctx.records:
+        bad = [{"suite": "-", "test": "no records", "verdict": "none", "expected": ["records"]}]
+    lines = ["PARTIAL RUN (suites %s, only %s, scale %s): not a campaign" % (
+        ",".join(suites), ",".join(sorted(only)) or "-", args.scale)] if partial else []
+    lines += ["%-8s %-6s %-19s %-3s %-36s %s" % (
         r["suite"], r["seed"], r["verdict"], "" if r["as_expected"] else "!!", r["test"],
         r["observed"]) for r in ctx.records]
     with open(os.path.join(out, "summary.txt"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
-    print("results: %s (%d records, %d not as expected, %d recoveries, %.0f s)" % (
-        out, len(ctx.records), len(bad), board.recoveries, meta["elapsed_s"]))
+    print("results: %s (%d records, %d not as expected, %d recoveries, %.0f s)%s" % (
+        out, len(ctx.records), len(bad), board.recoveries, meta["elapsed_s"],
+        " - PARTIAL RUN" if partial else ""))
     for r in bad:
         print("  NOT AS EXPECTED: %s/%s: %s (expected %s)" % (r["suite"], r["test"], r["verdict"],
                                                            "/".join(r["expected"])))
