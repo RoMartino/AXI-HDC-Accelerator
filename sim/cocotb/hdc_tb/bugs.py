@@ -76,20 +76,29 @@ V1_EXPECTED_FAILURES: Set[str] = {
     "test_bug_N1_search_after_search",
     "test_bug_N2_search_single_row",
     "test_bug_N3_search_after_bundle",
+    "test_bug_N3_search_after_clip",
+    "test_bug_N4_bundle_64k",
+    "test_bug_N4_clip_64k",
+    "test_bug_N4_search_64k",
+    "test_bug_N5_rejected_instruction_runs_later",
+    "test_bug_N5_hvsize_zero_deferred",
 }
 """Bug tests that fail on the v1 RTL (``hdl/``). Tests not listed must pass there."""
 
 EXPECTED_FAILURES: Dict[str, Set[str]] = {
     "v1": V1_EXPECTED_FAILURES,
-    # P3 restructures without changing behaviour: start from the v1 set, then P4 removes one
+    # P3 restructures rtl/ without changing behaviour: the v1 set, unchanged. P4 removes one
     # name per fix, e.g. "v2": V1_EXPECTED_FAILURES - {"test_bug_A4_second_load_dropped"}.
+    "v2": set(V1_EXPECTED_FAILURES),
+    # The lockstep harness (sim/lockstep) has the outputs of v1.
+    "lockstep": set(V1_EXPECTED_FAILURES),
 }
 
 V1_SIMULATION_FATAL: Dict[str, str] = {
     "test_bug_A6_search_packed_classes":
         "a SEARCH with HVSIZE < 4 * SIMD bytes makes GHDL stop with 'overflow detected' about "
-        "4 cycles after the opcode write (a 32-bit size wraps below zero and is converted with "
-        "to_integer); the simulator exit would end every later test of the module",
+        "4 cycles after the opcode write (cause not isolated: it is not in exec_ctrl.vhd); the "
+        "simulator exit would end every later test of the module",
 }
 """Bug tests that cannot run on the v1 RTL because the defect stops the simulator itself.
 
@@ -97,7 +106,14 @@ They are skipped there (the reason is in docs/verification.md). ``HDC_RUN_FATAL=
 anyway, to reproduce the stop: ``make -C sim bugs TESTCASE=<name> HDC_RUN_FATAL=1``.
 """
 
-SIMULATION_FATAL: Dict[str, Dict[str, str]] = {"v1": V1_SIMULATION_FATAL}
+SIMULATION_FATAL: Dict[str, Dict[str, str]] = {
+    "v1": V1_SIMULATION_FATAL,
+    # P3: skipped on rtl/ too, because v1, the reference of the restructuring, cannot be
+    # simulated in that case (the hardware behaviour is undefined there); P4 turns it into an
+    # exception and removes the skip.
+    "v2": V1_SIMULATION_FATAL,
+    "lockstep": V1_SIMULATION_FATAL,
+}
 
 
 def rtl() -> str:

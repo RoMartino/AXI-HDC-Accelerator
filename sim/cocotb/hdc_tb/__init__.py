@@ -13,7 +13,7 @@
 """
 
 from . import regs
-from .env import CLOCK_PERIOD_NS, HdcEnv, Ports
+from .env import CLOCK_PERIOD_NS, PORTS, HdcEnv, Ports, ports_for_rtl
 from .model import Allocator, HdcConfig, Mismatch, SpmModel
 from .protocol import (
     HdcTimeout,
@@ -26,6 +26,7 @@ from .protocol import (
     make_protocol,
 )
 
-__all__ = ["CLOCK_PERIOD_NS", "Allocator", "HdcConfig", "HdcEnv", "HdcTimeout", "InstrRecord",
+__all__ = ["CLOCK_PERIOD_NS", "PORTS", "Allocator", "HdcConfig", "HdcEnv", "HdcTimeout",
+           "InstrRecord",
            "Mismatch", "Ports", "Protocol", "ProtocolError", "SpmModel", "Status",
-           "V1SafeProtocol", "V2Protocol", "make_protocol", "regs"]
+           "V1SafeProtocol", "V2Protocol", "make_protocol", "ports_for_rtl", "regs"]

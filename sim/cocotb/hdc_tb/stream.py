@@ -26,6 +26,7 @@ import random
 from typing import Iterator, List, Optional, Sequence
 
 import numpy as np
+from cocotb.result import SimTimeoutError
 from cocotb.triggers import with_timeout
 from cocotbext.axi import AxiStreamBus, AxiStreamFrame, AxiStreamSink, AxiStreamSource
 
@@ -107,7 +108,7 @@ class StreamPort:
             return True
         try:
             await with_timeout(self.source.wait(), timeout_ns, "ns")
-        except Exception:   # cocotb.result.SimTimeoutError
+        except SimTimeoutError:
             return False
         return True
 
@@ -120,7 +121,7 @@ class StreamPort:
         """Wait for one packet (up to TLAST) from the accelerator; None on timeout."""
         try:
             frame = await with_timeout(self.sink.recv(), timeout_ns, "ns")
-        except Exception:   # cocotb.result.SimTimeoutError
+        except SimTimeoutError:
             return None
         return np.array(frame.tdata, dtype=np.uint32)
 
