@@ -49,11 +49,14 @@ make -C sim lint                     # GHDL -Wall on rtl/; any warning fails
 make -C sim bsc                      # BSC algebra on the top level (section 12)
 make -C sim contract RTL=v2          # the v2 control contract on the top level (section 13)
 make -C sim regs RTL=v2              # unit tests of the register file (section 13)
+make -C sim e2e RTL=v2               # Iris end to end, RTL = hdcref bit by bit (section 13.1)
+make -C sim structure                # no v1 leftovers in rtl/ (P4.2.10)
+make -C sim generics                 # the elaboration checks of the generics (P4.2.9)
 ```
 
 Parameters: `SIMD` (16), `CB` = COUNTER_BITS (16), `AW` = ADDR_WIDTH (16), `SPM_NUM` (4),
 `SEED` (1, the cocotb random seed), `CASES` (200 random cases per operation), `RTL` (`v1` =
-`hdl/`, `v2` = `rtl/`, `lockstep` = both side by side), `TESTCASE` (run one test), `PERF`
+`hdl/`, `v2` = `rtl/`; the lockstep harnesses of P3 and P4.2 run at `d9bbd04` and `c03edc1`), `TESTCASE` (run one test), `PERF`
 (performance counters, `true`), `FUZZ_ACTIONS` (400). With `RTL=v2`, `make -C sim unit` tests
 the functional units of `rtl/fu/` instead of the v1 ones.
 
@@ -528,6 +531,20 @@ fix that added them removed the name. It is empty since P4.2.7.
 
 `python/hdcref/isa.py` (P4.2.3) is the executable form of the operand checks (codes, priority,
 operands from `hdcref.regmap`); `python/tests/test_isa.py` pins it with hand-written cases.
+
+### 13.1 End to end: Iris (`sim/top/test_e2e_iris.py`)
+
+`make -C sim e2e RTL=v2` runs the whole classifier of `hdcref` (`encoder.encode`,
+`classifier.train`, `classifier.predict`, the instruction order of the v1 driver) twice, in
+Python and on the RTL through AXI with the v2 protocol, every step an instruction: per sample,
+MEMLD of a zero counter block, BIND and BUNDLE per feature, CLIP; per class, BUNDLE of its
+encoded samples and CLIP with N = its sample count; per test sample, SEARCH over the prototypes
+and SIM against each. It requires, for every sample, the encoded HV (read back), the
+prototypes, the predicted class with SEARCH_DIST and the SIM distances equal to `hdcref`, hence
+the same accuracy. Data `datasets/iris` (120 training, 30 test samples), D = 1024, 10 levels,
+seed 1; with CB = 4 each class trains on its first 15 samples (a counter holds 15). Results:
+SIMD 4/CB 4 (45 training samples) 28/30 = 93.3 %, SIMD 16/CB 16 (120) 27/30 = 90.0 %, the RTL
+equal to `hdcref` sample by sample (v1 on the V9 board: 3.3 %, audit, because of pi).
 
 ## 14. To be completed
 

@@ -94,7 +94,7 @@ define cocotb_run
 	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
 endef
 
-.PHONY: help smoke char bugs golden bsc unit ci full report cycles clean lint generics structure hdl-unchanged \
+.PHONY: help smoke char bugs golden bsc unit ci full report cycles clean lint generics structure e2e hdl-unchanged \
         contract regs \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
@@ -123,6 +123,10 @@ bsc:
 # unit tests of the register file (sim/unit/v2/test_regs_v2.py).
 contract:
 	$(call cocotb_run,contract,$(TOP_LEVEL),test_contract,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
+
+# End to end: the Iris classifier on the RTL equals hdcref, bit by bit (v2 hardware only).
+e2e:
+	$(call cocotb_run,e2e,$(TOP_LEVEL),test_e2e_iris,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
 
 regs:
 	$(call cocotb_run,regs,hdc_axil_regs,test_regs_v2,$(SIM_DIR)/unit/v2,$(REPO)/rtl/hdc_regmap_pkg.vhd $(REPO)/rtl/axi/hdc_axil_regs.vhd,-gSIMD=$(SIMD) -gSPM_NUM=$(SPM_NUM) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gPERFORMANCE_COUNTER=$(PERF))

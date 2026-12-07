@@ -52,6 +52,7 @@ EXPECTED_TESTS = {
     # module has one test for the normal build and one for the SELF_TEST build).
     "bsc": 20,
     "contract": 22,
+    "e2e": 1,
     "regs": 11,
     "lockres_self": 2,
     "lockres_fault": 2,
