@@ -1025,3 +1025,26 @@ P4.2.10 (the reason is in the P4.2 report).
 * With this fix every check of `python/hdcref/isa.py` is in the RTL: `test_contract_random_
   exceptions` compares random operands of every opcode with it (200 cases per run).
 * **Timing.** Unchanged.
+
+### 11.8 P4.2.8: the AXI4-Lite slave, the interrupt, the soft reset
+
+* **Decode and responses.** `hdc_axil_regs` decodes the low 12 address bits (the 4 KiB segment;
+  `C_S00_AXI_ADDR_WIDTH` = 12, at least `REGMAP_DECODE_BITS`). v1 decoded 7 bits, so 0x80 was an
+  alias of 0x00. A write answers SLVERR and changes nothing when the word has no writable
+  field, when WSTRB is not `0b1111` (a partial INSTR write issues nothing) or at 0x80 and
+  above; a read at 0x80 and above answers SLVERR with data 0. v1 answered OKAY to everything and
+  merged byte strobes.
+* **ARREADY.** A read address is accepted only while no read response is waiting (RVALID = 0):
+  v1 accepted a second address while RVALID was high and RREADY low and lost one response
+  (audit A.8).
+* **Interrupt.** `done_hdc_o` (renamed `irq_o` in P4.2.9) = (STATUS.done and irq_en_done) or
+  (STATUS.error and irq_en_error), a level that W1C drops. v1 raised it on every completion,
+  whatever bit 0 of its INTERRUPT register said.
+* **Soft reset.** A write of 1 to CONTROL.soft_reset clears, in the cycle of the write, the
+  fields regmap.yaml marks "clear" (INSTR, STATUS flags, EXC_*, SEARCH_*; a set in that cycle
+  loses) and raises `soft_reset_o` for one cycle, which resets the core like `rst_ni`: the
+  running instruction stops where it is (the rows it wrote stay written), a MEMLD drops TREADY,
+  a MEMSTR drops TVALID in the middle of the packet without TLAST (the DMA must be reset too, as
+  regmap.yaml says for TLAST_MISMATCH). Operands, CONTROL, TEST and the scratchpad are kept.
+  `perf_clear_o` (CONTROL.perf_clear) is wired in P4.2.9 with the counters.
+* **Timing.** One more comparator on the read address (12 bits) and the RVALID gate on ARREADY.

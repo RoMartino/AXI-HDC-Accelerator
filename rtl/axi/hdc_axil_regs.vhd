@@ -16,7 +16,9 @@
 --   0x58 STATUS  busy (live) and the sticky flags done, error, overflow, rejected: set by the
 --                hardware, cleared by writing 1 (W1C); a flag set in the same cycle as a write
 --                that clears it stays set
---   0x5C CONTROL irq_en_done, irq_en_error (read/write); soft_reset, perf_clear (P4.2.8/9)
+--   0x5C CONTROL irq_en_done, irq_en_error (read/write); soft_reset (write 1: one-cycle
+--                soft_reset_o, which resets the core, and the fields marked "clear" for a soft
+--                reset in regmap.yaml); perf_clear (write 1: one-cycle perf_clear_o)
 --   0x60 EXC_CODE, 0x6C EXC_INFO: the first exception since STATUS.error was cleared (captured
 --                when error goes to 1, or when an exception comes in the cycle of the write
 --                that clears it), cleared with error: EXC_CODE /= 0 if and only if error = 1
@@ -24,11 +26,15 @@
 --                with done (written when it writes its result)
 --   other words (HVTYPE 0x04, HDC_REQ 0x1C, INTERRUPT 0x28, 0x70-0x78): reserved, read 0
 --
--- Writes to read-only or reserved words are ignored. The AXI4-Lite channels are the v1 ones,
--- defects included until P4.2.8: ARREADY does not wait for RVALID to be taken (audit A.8), the
--- responses are always OKAY, byte strobes are honoured, and the slave decodes 7 address bits.
--- The register file runs on the AXI clock; the core signals it reads (busy, done) come from the
--- core clock, which the Zybo design ties to the same clock (P4.2.9 removes the second clock).
+-- Bus (P4.2.8, notes of regmap.yaml): the slave decodes the low 12 address bits (4 KiB); a
+-- read of a word of the map answers OKAY (reserved words and bits read 0), a read at 0x80 or
+-- above SLVERR with data 0; a write answers SLVERR and changes nothing when its offset is 0x80
+-- or above, when the word has no writable field (reserved, read only) or when WSTRB is not
+-- 0b1111; writes to read-only bits of a writable word are ignored. A read address is accepted
+-- only when no read response is waiting (v1 accepted it while RVALID was high and lost the
+-- response, audit A.8). irq_o = (done and irq_en_done) or (error and irq_en_error).
+-- The register file runs on the AXI clock; the core signals it reads come from the core clock,
+-- which the Zybo design ties to the same clock (P4.2.9 removes the second clock).
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -44,7 +50,7 @@ entity hdc_axil_regs is
     ADDR_WIDTH          : natural;
     PERFORMANCE_COUNTER : boolean;
     C_S_AXI_DATA_WIDTH  : integer := 32;
-    C_S_AXI_ADDR_WIDTH  : integer := 7
+    C_S_AXI_ADDR_WIDTH  : integer := REGMAP_DECODE_BITS
   );
   port (
     -- AXI4-Lite slave
@@ -88,7 +94,9 @@ entity hdc_axil_regs is
     search_set_i    : in  std_logic;                        -- a SEARCH ends (pulse)
     search_dist_i   : in  std_logic_vector(31 downto 0);    -- its distance and index
     search_idx_i    : in  std_logic_vector(31 downto 0);
-    done_o          : out std_logic;                        -- STATUS.done
+    irq_o           : out std_logic;                        -- interrupt (level)
+    soft_reset_o    : out std_logic;                        -- CONTROL.soft_reset (pulse)
+    perf_clear_o    : out std_logic;                        -- CONTROL.perf_clear (pulse)
     -- performance counters from the core
     perf_bundle_i   : in  std_logic_vector(31 downto 0);
     perf_bind_i     : in  std_logic_vector(31 downto 0);
@@ -101,8 +109,9 @@ end entity;
 
 architecture rtl of hdc_axil_regs is
 
-  constant ADDR_LSB          : integer := (C_S_AXI_DATA_WIDTH/32) + 1;
-  constant OPT_MEM_ADDR_BITS : integer := 4;
+  constant ADDR_LSB    : integer := (C_S_AXI_DATA_WIDTH/32) + 1;
+  constant RESP_OKAY   : std_logic_vector(1 downto 0) := "00";
+  constant RESP_SLVERR : std_logic_vector(1 downto 0) := "10";
 
   subtype word_t is std_logic_vector(C_S_AXI_DATA_WIDTH-1 downto 0);
   type perf_t is array (REG_PERF_BUNDLE_INDEX to REG_PERF_SEARCH_INDEX) of word_t;
@@ -124,7 +133,9 @@ architecture rtl of hdc_axil_regs is
   signal reg_wren    : std_logic;
   signal reg_rden    : std_logic;
   signal reg_out     : word_t;
-  signal widx        : natural range 0 to 2**(OPT_MEM_ADDR_BITS+1) - 1;
+  signal widx        : natural;                               -- word index of the write
+  signal wr_ok       : boolean;                               -- the write has an effect
+  signal soft_reset, perf_clear : std_logic;
 
   -- storage
   signal hvsize, rs1, rs2, rd, hvclass, rsize, wsize, test : word_t;
@@ -147,6 +158,17 @@ architecture rtl of hdc_axil_regs is
             v(OPCODE_WIDTH-1 downto 0) = OPCODE_CLIP or v(OPCODE_WIDTH-1 downto 0) = OPCODE_PERM or
             v(OPCODE_WIDTH-1 downto 0) = OPCODE_SIM or v(OPCODE_WIDTH-1 downto 0) = OPCODE_SEARCH or
             v(OPCODE_WIDTH-1 downto 0) = OPCODE_MEMLD or v(OPCODE_WIDTH-1 downto 0) = OPCODE_MEMSTR);
+  end function;
+
+  -- the word holds a field software can write (rw, w1c, w1p, cmd)
+  function writable(idx : natural) return boolean is
+  begin
+    case idx is
+      when REG_HVSIZE_INDEX | REG_RS1_INDEX | REG_RS2_INDEX | REG_RD_INDEX | REG_INSTR_INDEX |
+           REG_HVCLASS_INDEX | REG_RSIZE_INDEX | REG_WSIZE_INDEX | REG_STATUS_INDEX |
+           REG_CONTROL_INDEX | REG_TEST_INDEX => return true;
+      when others => return false;
+    end case;
   end function;
 
   -- byte-strobed write of a register
@@ -211,7 +233,9 @@ begin
   end process;
 
   reg_wren <= axi_wready and s_axi_wvalid_i and axi_awready and s_axi_awvalid_i;
-  widx     <= to_integer(unsigned(axi_awaddr(ADDR_LSB + OPT_MEM_ADDR_BITS downto ADDR_LSB)));
+  widx     <= to_integer(unsigned(axi_awaddr(REGMAP_DECODE_BITS-1 downto ADDR_LSB)));
+  -- a write has an effect only on a writable word of the map, with all four byte strobes
+  wr_ok    <= widx < REGMAP_NUM_WORDS and writable(widx) and s_axi_wstrb_i = "1111";
 
   ---------------------------------------------------------------------------------------------
   -- Register writes. INSTR: accepted only while the core is idle (and no pulse is in flight).
@@ -220,7 +244,7 @@ begin
   ---------------------------------------------------------------------------------------------
   write_regs : process (s_axi_aclk_i)
     variable instr_write, clear_done, clear_rejected, set_rejected, clear_error : boolean;
-    variable clear_overflow : boolean;
+    variable clear_overflow, do_soft_reset : boolean;
     variable set_error : boolean;
     variable new_code  : std_logic_vector(EXC_CODE_WIDTH-1 downto 0);
     variable new_info  : std_logic_vector(EXC_INFO_OPERAND_MSB downto 0);
@@ -228,6 +252,8 @@ begin
   begin
     if rising_edge(s_axi_aclk_i) then
       instr_pulse <= (others => '0');
+      soft_reset  <= '0';
+      perf_clear  <= '0';
       if s_axi_aresetn_i = '0' then
         hvsize      <= REG_HVSIZE_RESET;
         rs1         <= REG_RS1_RESET;
@@ -257,7 +283,8 @@ begin
         clear_rejected := false;
         clear_error    := false;
         clear_overflow := false;
-        if reg_wren = '1' then
+        do_soft_reset  := false;
+        if reg_wren = '1' and wr_ok then
           case widx is
             when REG_HVSIZE_INDEX  => hvsize  <= merge(hvsize, s_axi_wdata_i, s_axi_wstrb_i);
             when REG_RS1_INDEX     => rs1     <= merge(rs1, s_axi_wdata_i, s_axi_wstrb_i);
@@ -268,7 +295,11 @@ begin
             when REG_WSIZE_INDEX   => wsize   <= merge(wsize, s_axi_wdata_i, s_axi_wstrb_i);
             when REG_TEST_INDEX    => test    <= merge(test, s_axi_wdata_i, s_axi_wstrb_i);
             when REG_CONTROL_INDEX =>
-              control <= merge(control, s_axi_wdata_i, s_axi_wstrb_i) and REG_CONTROL_RW_MASK;
+              control <= s_axi_wdata_i and REG_CONTROL_RW_MASK;
+              do_soft_reset := s_axi_wdata_i(CONTROL_SOFT_RESET_BIT) = '1';
+              if s_axi_wdata_i(CONTROL_PERF_CLEAR_BIT) = '1' then
+                perf_clear <= '1';
+              end if;
             when REG_INSTR_INDEX   =>
               instr_write := true;
             when REG_STATUS_INDEX  =>
@@ -329,6 +360,21 @@ begin
         elsif clear_overflow then
           st_overflow <= '0';
         end if;
+        -- soft reset: the core is reset in the next cycle (soft_reset_o); the fields marked
+        -- "clear" for a soft reset return to their reset value now (it wins over any set)
+        if do_soft_reset then
+          soft_reset  <= '1';
+          instr_pulse <= (others => '0');
+          instr_last  <= REG_INSTR_RESET;
+          st_done     <= '0';
+          st_rejected <= '0';
+          st_error    <= '0';
+          st_overflow <= '0';
+          exc_code    <= (others => '0');
+          exc_info    <= (others => '0');
+          search_dist <= REG_SEARCH_DIST_RESET;
+          search_idx  <= REG_SEARCH_IDX_RESET;
+        end if;
       end if;
     end if;
   end process;
@@ -344,7 +390,7 @@ begin
         if axi_awready = '1' and s_axi_awvalid_i = '1' and axi_wready = '1' and s_axi_wvalid_i = '1'
            and axi_bvalid = '0' then
           axi_bvalid <= '1';
-          axi_bresp  <= "00";
+          axi_bresp  <= RESP_OKAY when wr_ok else RESP_SLVERR;
         elsif s_axi_bready_i = '1' and axi_bvalid = '1' then
           axi_bvalid <= '0';
         end if;
@@ -352,7 +398,7 @@ begin
     end if;
   end process;
 
-  -- Read address (ARREADY does not look at RVALID: audit A.8, fixed in P4.2.8).
+  -- Read address: accepted only when no read response is waiting (audit A.8).
   ar_channel : process (s_axi_aclk_i)
   begin
     if rising_edge(s_axi_aclk_i) then
@@ -360,7 +406,7 @@ begin
         axi_arready <= '0';
         axi_araddr  <= (others => '1');
       else
-        if axi_arready = '0' and s_axi_arvalid_i = '1' then
+        if axi_arready = '0' and s_axi_arvalid_i = '1' and axi_rvalid = '0' then
           axi_arready <= '1';
           axi_araddr  <= s_axi_araddr_i;
         else
@@ -379,7 +425,11 @@ begin
       else
         if axi_arready = '1' and s_axi_arvalid_i = '1' and axi_rvalid = '0' then
           axi_rvalid <= '1';
-          axi_rresp  <= "00";
+          if to_integer(unsigned(axi_araddr(REGMAP_DECODE_BITS-1 downto ADDR_LSB))) < REGMAP_NUM_WORDS then
+            axi_rresp <= RESP_OKAY;
+          else
+            axi_rresp <= RESP_SLVERR;                          -- 0x80 and above
+          end if;
         elsif axi_rvalid = '1' and s_axi_rready_i = '1' then
           axi_rvalid <= '0';
         end if;
@@ -398,7 +448,7 @@ begin
     status(STATUS_ERROR_BIT)    := st_error;
     status(STATUS_OVERFLOW_BIT) := st_overflow;
     status(STATUS_REJECTED_BIT) := st_rejected;
-    idx := to_integer(unsigned(axi_araddr(ADDR_LSB + OPT_MEM_ADDR_BITS downto ADDR_LSB)));
+    idx := to_integer(unsigned(axi_araddr(REGMAP_DECODE_BITS-1 downto ADDR_LSB)));
     case idx is
       when REG_HVSIZE_INDEX  => reg_out <= hvsize;
       when REG_RS1_INDEX     => reg_out <= rs1;
@@ -425,7 +475,7 @@ begin
         reg_out <= (others => '0');
         reg_out(EXC_INFO_OPERAND_MSB downto EXC_INFO_OPCODE_LSB) <= exc_info;
       when REG_TEST_INDEX    => reg_out <= test;
-      when others            => reg_out <= (others => '0');      -- reserved, or not yet driven
+      when others            => reg_out <= (others => '0');      -- reserved, 0x80 and above
     end case;
   end process;
 
@@ -468,6 +518,13 @@ begin
   hvclass_o   <= hvclass;
   rsize_o     <= rsize;
   wsize_o     <= wsize;
-  done_o      <= st_done;
+  irq_o        <= (st_done and control(CONTROL_IRQ_EN_DONE_BIT)) or
+                  (st_error and control(CONTROL_IRQ_EN_ERROR_BIT));
+  soft_reset_o <= soft_reset;
+  perf_clear_o <= perf_clear;
+
+  assert C_S_AXI_ADDR_WIDTH >= REGMAP_DECODE_BITS
+    report "hdc_axil_regs: the AXI address must have at least REGMAP_DECODE_BITS bits"
+    severity failure;
 
 end architecture;

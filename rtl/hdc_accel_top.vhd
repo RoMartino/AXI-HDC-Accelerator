@@ -5,9 +5,10 @@
 --
 -- The ports and generics are still those of the v1 wrapper (hdl/HDC_HW_Accelerator_v1_0_wrapper.vhd),
 -- including its two clock inputs; renaming the ports and moving to one clock is P4.2.9. The
--- AXI protection inputs (awprot, arprot) are not used. done_hdc_o is STATUS.done (the interrupt
--- with its enables comes in P4.2.8); busy_hdc_o is the busy of the core from the issue cycle to
--- the last read (v1 timing), STATUS.busy also covers the last write of a PERM.
+-- AXI protection inputs (awprot, arprot) are not used. done_hdc_o is the interrupt (STATUS.done
+-- and STATUS.error with their enables in CONTROL); busy_hdc_o is the busy of the core from the issue cycle to
+-- the last read (v1 timing), STATUS.busy also covers the last write of a PERM. A soft reset
+-- (CONTROL.soft_reset) resets the core like rst_ni for one cycle.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -22,7 +23,7 @@ entity hdc_accel_top is
     COUNTER_BITS         : natural := 4;      -- bits per bundling counter
     PERFORMANCE_COUNTER  : boolean := true;
     C_S00_AXI_DATA_WIDTH : integer := 32;
-    C_S00_AXI_ADDR_WIDTH : integer := 7
+    C_S00_AXI_ADDR_WIDTH : integer := 12      -- the slave decodes 12 bits (a 4 KiB segment)
   );
   port (
     -- core clock and reset (the GPIO reset of the V9 design)
@@ -73,6 +74,7 @@ architecture rtl of hdc_accel_top is
   signal exc_code : std_logic_vector(15 downto 0);
   signal exc_info : std_logic_vector(11 downto 0);
   signal search_set, overflow_set : std_logic;
+  signal soft_reset, core_rst_n : std_logic;
   signal search_dist, search_idx : std_logic_vector(31 downto 0);
   signal perf_bundle, perf_bind, perf_sim, perf_clip, perf_perm, perf_search
     : std_logic_vector(31 downto 0);
@@ -128,13 +130,18 @@ begin
       search_set_i    => search_set,
       search_dist_i   => search_dist,
       search_idx_i    => search_idx,
-      done_o          => done_hdc_o,
+      irq_o           => done_hdc_o,
+      soft_reset_o    => soft_reset,
+      perf_clear_o    => open,                         -- P4.2.9 (performance counters)
       perf_bundle_i   => perf_bundle,
       perf_bind_i     => perf_bind,
       perf_sim_i      => perf_sim,
       perf_clip_i     => perf_clip,
       perf_perm_i     => perf_perm,
       perf_search_i   => perf_search);
+
+  -- The core is reset by rst_ni (the GPIO of the V9 design) and by a soft reset (one cycle).
+  core_rst_n <= rst_ni and not soft_reset;
 
   -- Core, in the accelerator clock domain.
   u_core : entity work.hdc_core
@@ -146,7 +153,7 @@ begin
       PERFORMANCE_COUNTER => PERFORMANCE_COUNTER)
     port map (
       clk_i             => clk_i,
-      rst_ni            => rst_ni,
+      rst_ni            => core_rst_n,
       hvsize_i          => hvsize,
       rs1_i             => rs1,
       rs2_i             => rs2,

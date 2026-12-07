@@ -57,7 +57,7 @@ class Regs:
         dut.s_axi_aresetn_i.value = 1
         await FallingEdge(dut.s_axi_aclk_i)
 
-    async def write(self, offset: int, value: int, during=None) -> int:
+    async def write(self, offset: int, value: int, during=None, strobe: int = 0xF) -> int:
         """Write one word; ``during`` maps core inputs to values held in the write cycle.
 
         The write cycle is the one whose rising edge stores the data (AWREADY and WREADY high).
@@ -66,6 +66,7 @@ class Regs:
         dut = self.dut
         dut.s_axi_awaddr_i.value = offset
         dut.s_axi_wdata_i.value = value
+        dut.s_axi_wstrb_i.value = strobe
         dut.s_axi_awvalid_i.value = 1
         dut.s_axi_wvalid_i.value = 1
         while True:
@@ -89,6 +90,10 @@ class Regs:
         return resp
 
     async def read(self, offset: int) -> int:
+        return (await self.read_resp(offset))[0]
+
+    async def read_resp(self, offset: int):
+        """Read one word; returns (RDATA, RRESP)."""
         dut = self.dut
         dut.s_axi_araddr_i.value = offset
         dut.s_axi_arvalid_i.value = 1
@@ -102,7 +107,7 @@ class Regs:
             await RisingEdge(dut.s_axi_aclk_i)
             await ReadOnly()
             if int(dut.s_axi_rvalid_o.value):
-                data = int(dut.s_axi_rdata_o.value)
+                data = int(dut.s_axi_rdata_o.value), int(dut.s_axi_rresp_o.value)
                 break
             await FallingEdge(dut.s_axi_aclk_i)
             dut.s_axi_arvalid_i.value = 0
@@ -140,7 +145,6 @@ async def test_regs_done_sticky_set_wins(dut):
     await regs.pulse("done_set_i")
     await regs.write(rm.STATUS, rm.STATUS_DONE.mask(), during={"done_set_i": 1})
     assert rm.STATUS_DONE.get(await regs.read(rm.STATUS)) == 1, "set in the W1C cycle wins"
-    assert int(dut.done_o.value) == 1
 
 
 @cocotb.test()
@@ -256,3 +260,123 @@ async def test_regs_overflow_sticky_set_wins(dut):
     assert rm.STATUS_OVERFLOW.get(await regs.read(rm.STATUS)) == 0, "W1C clears it"
     await regs.write(rm.STATUS, rm.STATUS_OVERFLOW.mask(), during={"overflow_set_i": 1})
     assert rm.STATUS_OVERFLOW.get(await regs.read(rm.STATUS)) == 1, "set in the W1C cycle wins"
+
+
+# --- P4.2.8 -----------------------------------------------------------------------------------
+
+OKAY, SLVERR = 0, 2
+
+
+@cocotb.test()
+async def test_regs_bus_responses(dut):
+    """OKAY/SLVERR as rtl/regmap.yaml says; a write that answers SLVERR changes nothing."""
+    regs = await setup(dut)
+    assert await regs.write(rm.HVSIZE, 0x40) == OKAY
+    assert await regs.write(rm.HVSIZE, 0x1234, strobe=0x3) == SLVERR, "partial WSTRB"
+    assert await regs.read(rm.HVSIZE) == 0x40, "a partial write changes nothing"
+    for offset in (rm.SIMD, rm.ID, rm.EXC_CODE, rm.PERF_BIND, 0x04, 0x28, 0x70):
+        before = await regs.read(offset)
+        assert await regs.write(offset, 0xFFFFFFFF) == SLVERR, f"write {offset:#x}"
+        assert await regs.read(offset) == before, f"{offset:#x} unchanged"
+    for offset in (0x80, 0x84, 0xFFC):
+        assert await regs.write(offset, 0x55) == SLVERR, f"write {offset:#x}"
+        assert await regs.read_resp(offset) == (0, SLVERR), f"read {offset:#x}"
+    assert await regs.read(rm.HVSIZE) == 0x40, "0x80 is not an alias of 0x00"
+    for offset in range(0, 0x80, 4):
+        assert (await regs.read_resp(offset))[1] == OKAY, f"read {offset:#x}"
+    for offset in (rm.TEST, rm.CONTROL, rm.STATUS, rm.INSTR):
+        assert await regs.write(offset, 0) == OKAY, f"write {offset:#x}"
+
+
+@cocotb.test()
+async def test_regs_arready_waits_for_rvalid(dut):
+    """With RREADY low, a second read address is not accepted while RVALID is high."""
+    regs = await setup(dut)
+    await regs.write(rm.TEST, 0xCAFE)
+    dut.s_axi_rready_i.value = 0
+    dut.s_axi_araddr_i.value = rm.SIMD
+    dut.s_axi_arvalid_i.value = 1
+    accepted_while_pending = 0
+    for _ in range(20):
+        await RisingEdge(dut.s_axi_aclk_i)
+        await ReadOnly()
+        if int(dut.s_axi_arready_o.value) and int(dut.s_axi_rvalid_o.value):
+            accepted_while_pending += 1
+        rvalid = int(dut.s_axi_rvalid_o.value)
+        await FallingEdge(dut.s_axi_aclk_i)
+        if rvalid:
+            dut.s_axi_araddr_i.value = rm.TEST                 # a second read, held
+    assert accepted_while_pending == 0
+    assert int(dut.s_axi_rdata_o.value) == SIMD, "the first response is still the first read"
+    dut.s_axi_rready_i.value = 1
+    data = None
+    for _ in range(20):
+        await RisingEdge(dut.s_axi_aclk_i)
+        await ReadOnly()
+        if int(dut.s_axi_rvalid_o.value) and int(dut.s_axi_rdata_o.value) == 0xCAFE:
+            data = 0xCAFE
+        await FallingEdge(dut.s_axi_aclk_i)
+    dut.s_axi_arvalid_i.value = 0
+    assert data == 0xCAFE, "the second read is answered after the first one is taken"
+
+
+@cocotb.test()
+async def test_regs_interrupt_enables(dut):
+    """irq_o = (done and irq_en_done) or (error and irq_en_error)."""
+    regs = await setup(dut)
+    await regs.pulse("done_set_i")
+    assert int(dut.irq_o.value) == 0, "done without its enable"
+    await regs.write(rm.CONTROL, rm.CONTROL_IRQ_EN_DONE.mask())
+    assert int(dut.irq_o.value) == 1, "done with its enable"
+    await regs.write(rm.STATUS, rm.STATUS_DONE.mask())
+    assert int(dut.irq_o.value) == 0, "done cleared"
+    dut.exc_code_i.value = rm.ExcCode.ILLEGAL_ADDRESS
+    dut.exc_info_i.value = 0x201
+    await regs.pulse("exc_set_i")
+    assert int(dut.irq_o.value) == 0, "error without its enable"
+    await regs.write(rm.CONTROL, rm.CONTROL_IRQ_EN_ERROR.mask())
+    assert int(dut.irq_o.value) == 1, "error with its enable"
+    await regs.write(rm.CONTROL, 0)
+    assert int(dut.irq_o.value) == 0, "enable cleared"
+
+
+@cocotb.test()
+async def test_regs_soft_reset(dut):
+    """CONTROL.soft_reset: one-cycle soft_reset_o; flags, INSTR, EXC_*, SEARCH_* cleared;
+    operands, CONTROL enables and TEST kept."""
+    regs = await setup(dut)
+    for offset, value in ((rm.HVSIZE, 0x40), (rm.RS1, 0x100), (rm.TEST, 0x77)):
+        await regs.write(offset, value)
+    await regs.write(rm.CONTROL, rm.CONTROL_IRQ_EN_DONE.mask())
+    await regs.write(rm.INSTR, rm.Opcode.BIND)
+    for name in ("done_set_i", "overflow_set_i"):
+        await regs.pulse(name)
+    dut.exc_code_i.value = rm.ExcCode.READ_SAME_SCRATCHPAD
+    dut.exc_info_i.value = 0x301
+    await regs.pulse("exc_set_i")
+    dut.search_dist_i.value = 123
+    dut.search_idx_i.value = 4
+    await regs.pulse("search_set_i")
+    dut.running_i.value = 1
+    await regs.write(rm.INSTR, rm.Opcode.SIM)                   # rejected
+    dut.running_i.value = 0
+    assert await regs.read(rm.STATUS) == 0x1E, "every flag set before the soft reset"
+    pulses = []
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.s_axi_aclk_i)
+            await ReadOnly()
+            pulses.append(int(dut.soft_reset_o.value))
+
+    task = cocotb.start_soon(watch())
+    await regs.write(rm.CONTROL, rm.CONTROL_SOFT_RESET.mask() | rm.CONTROL_IRQ_EN_DONE.mask())
+    for _ in range(3):
+        await RisingEdge(dut.s_axi_aclk_i)
+    task.kill()
+    assert sum(pulses) == 1, f"one soft-reset pulse: {pulses}"
+    for offset, value in ((rm.STATUS, 0), (rm.INSTR, 0), (rm.EXC_CODE, 0), (rm.EXC_INFO, 0),
+                          (rm.SEARCH_DIST, 0), (rm.SEARCH_IDX, 0), (rm.HVSIZE, 0x40),
+                          (rm.RS1, 0x100), (rm.TEST, 0x77),
+                          (rm.CONTROL, rm.CONTROL_IRQ_EN_DONE.mask())):
+        assert await regs.read(offset) == value, f"{offset:#x} after the soft reset"

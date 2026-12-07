@@ -51,8 +51,8 @@ EXPECTED_TESTS = {
     # P4.2: BSC algebra on the top level; checks of the results-only lockstep harness (the
     # module has one test for the normal build and one for the SELF_TEST build).
     "bsc": 20,
-    "contract": 17,
-    "regs": 5,
+    "contract": 20,
+    "regs": 9,
     "lockres_self": 2,
     "lockres_fault": 2,
 }

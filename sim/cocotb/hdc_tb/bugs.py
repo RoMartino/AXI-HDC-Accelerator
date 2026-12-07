@@ -141,6 +141,9 @@ EXPECTED_FAILURES: Dict[str, Set[str]] = {
         # P4.2.7: STATUS.overflow when a BUNDLE counter wraps; CLIP N >= 2**CB is ILLEGAL_OPERAND
         "test_bug_A10_bundle_overflow_not_flagged",
         "test_bug_A10_clip_threshold_truncated",
+        # P4.2.8: ARREADY waits for RVALID to be taken; interrupt with its enable bits
+        "test_bug_A8_arready_ignores_rvalid",
+        "test_bug_A8_interrupt_enable_ignored",
     },
     # The lockstep harness (sim/lockstep) has the outputs of v1.
     "lockstep": set(V1_EXPECTED_FAILURES),

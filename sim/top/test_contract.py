@@ -26,6 +26,10 @@ a packet shorter or longer than WSIZE.
 
 P4.2.7: STATUS.overflow (sticky) when a BUNDLE counter wraps; CLIP N >= 2**CB raises
 ILLEGAL_OPERAND; random operands of every opcode against hdcref.isa (all the checks).
+
+P4.2.8: bus responses (SLVERR for writes that change nothing and for accesses at 0x80 and
+above, 12-bit decode), the interrupt with its two enables, CONTROL.soft_reset aborting a running
+instruction and a waiting MEMLD.
 """
 
 from __future__ import annotations
@@ -34,7 +38,8 @@ import os
 
 import cocotb
 import numpy as np
-from cocotb.triggers import RisingEdge
+from cocotb.triggers import ReadOnly, RisingEdge
+from cocotbext.axi import AxiResp
 from hdc_tb import HdcEnv, is_v2_hardware
 from hdc_tb.bugs import pending
 from hdcref import isa, ops
@@ -704,3 +709,109 @@ async def test_contract_random_exceptions(dut):
         seen[key] = seen.get(key, 0) + 1
     dut._log.info("random operands: %s", seen)
     assert len(seen) >= 6, f"too few outcomes covered: {seen}"
+
+
+# --- P4.2.8 -----------------------------------------------------------------------------------
+
+@cocotb.test()
+async def test_contract_bus_responses(dut):
+    """Through the AXI4-Lite master: OKAY on the map, SLVERR on writes with no effect (read-only
+    or reserved word, partial WSTRB) and on any access at 0x80-0xFFC (read data 0)."""
+    env = await setup(dut)
+    await env.write_reg(rm.HVSIZE, 0x80)
+    for offset in range(0, 0x80, 4):
+        resp = await env.axil.read(offset, 4)
+        assert resp.resp == AxiResp.OKAY, f"read {offset:#x}: {resp.resp}"
+    for offset in (0x80, 0x100, 0x800, 0xFFC):
+        resp = await env.axil.read(offset, 4)
+        assert resp.resp == AxiResp.SLVERR and resp.data == bytes(4), f"read {offset:#x}"
+        resp = await env.axil.write(offset, (0x5A5A5A5A).to_bytes(4, "little"))
+        assert resp.resp == AxiResp.SLVERR, f"write {offset:#x}"
+    for offset in (rm.ID, rm.VERSION, rm.SIMD, rm.SEARCH_DIST, 0x04, 0x1C, 0x28, 0x78):
+        before = await env.read_reg(offset)
+        resp = await env.axil.write(offset, (0xFFFFFFFF).to_bytes(4, "little"))
+        assert resp.resp == AxiResp.SLVERR, f"write to {offset:#x}"
+        assert await env.read_reg(offset) == before, f"{offset:#x} unchanged"
+    resp = await env.axil.write(rm.HVSIZE, bytes((0x40, 0x01)))          # WSTRB = 0b0011
+    assert resp.resp == AxiResp.SLVERR, "partial write"
+    assert await env.read_reg(rm.HVSIZE) == 0x80, "a partial write changes nothing"
+    before = await env.read_reg(rm.INSTR)
+    resp = await env.axil.write(rm.INSTR, bytes((int(rm.Opcode.BIND),)))   # WSTRB = 0b0001
+    assert resp.resp == AxiResp.SLVERR and await env.read_reg(rm.INSTR) == before, \
+        "a partial INSTR write issues nothing"
+    assert flags(await status(env))["busy"] == 0
+
+
+@cocotb.test()
+async def test_contract_interrupt(dut):
+    """The interrupt output is (done and irq_en_done) or (error and irq_en_error)."""
+    env = await setup(dut)
+    d = env.cfg.row_bits
+    await env.load_region(addr(env, 0), env.random_words(d // 32))
+    await env.load_region(addr(env, 1), env.random_words(d // 32))
+
+    async def line() -> int:
+        await ReadOnly()
+        level = int(env.done.value)
+        await RisingEdge(env.clk)
+        return level
+
+    for enables, outcome, expected in (
+            (0, "done", 0), (rm.CONTROL_IRQ_EN_DONE.mask(), "done", 1),
+            (rm.CONTROL_IRQ_EN_ERROR.mask(), "done", 0),
+            (rm.CONTROL_IRQ_EN_ERROR.mask(), "error", 1),
+            (rm.CONTROL_IRQ_EN_DONE.mask(), "error", 0)):
+        await env.write_reg(rm.CONTROL, 0)
+        await clear_flags(env)
+        assert await line() == 0, "no flag, no interrupt"
+        await env.write_reg(rm.CONTROL, enables)
+        if outcome == "done":
+            await env.issue_raw("bind", addr(env, 2), addr(env, 0), addr(env, 1), d=d)
+        else:
+            await env.write_reg(rm.INSTR, 0x03)                            # not an opcode
+        word = await wait_not_busy(env)
+        assert flags(word)[outcome] == 1
+        assert await line() == expected, f"enables {enables:#x}, {outcome}"
+    await env.write_reg(rm.CONTROL, rm.CONTROL_IRQ_EN_DONE.mask())
+    await env.write_reg(rm.STATUS, rm.STATUS_DONE.mask() | rm.STATUS_ERROR.mask())
+    assert await line() == 0, "W1C drops the line"
+    await env.write_reg(rm.CONTROL, 0)
+
+
+@cocotb.test()
+async def test_contract_soft_reset(dut):
+    """CONTROL.soft_reset aborts a running BUNDLE and a MEMLD waiting for data: busy 0, every
+    flag and INSTR cleared, TREADY low; operands and enables kept; the next instructions run."""
+    env = await setup(dut)
+    cfg = env.cfg
+    d = long_bundle_d(env)
+    await env.load_region(addr(env, 0), env.random_words(d * cfg.cb // 32))
+    await env.load_region(addr(env, 1), env.random_words(d // 32))
+    await env.write_reg(rm.CONTROL, rm.CONTROL_IRQ_EN_DONE.mask())
+    for what in ("BUNDLE", "MEMLD"):
+        await clear_flags(env)
+        if what == "BUNDLE":
+            await env.issue_raw("bundle", addr(env, 2), addr(env, 0), addr(env, 1), d=d)
+        else:
+            await raw_load(env, addr(env, 3), 8 * cfg.row_bytes)       # no data: it waits
+        await env.write_reg(rm.INSTR, rm.Opcode.SIM)                    # rejected
+        word = await status(env)
+        assert flags(word)["busy"] == 1 and flags(word)["rejected"] == 1, f"{what}: {word:#x}"
+        await env.write_reg(rm.CONTROL, rm.CONTROL_SOFT_RESET.mask() |
+                            rm.CONTROL_IRQ_EN_DONE.mask())
+        for offset, value in ((rm.STATUS, 0), (rm.INSTR, 0), (rm.EXC_CODE, 0),
+                              (rm.CONTROL, rm.CONTROL_IRQ_EN_DONE.mask())):
+            assert await env.read_reg(offset) == value, f"{what}: {offset:#x} after the reset"
+        assert int(env.dut.s_axis_tready.value) == 0, f"{what}: TREADY after the reset"
+        for _ in range(cfg.cb * 4):
+            await RisingEdge(env.clk)
+        assert await status(env) == 0, f"{what}: the aborted instruction stays aborted"
+    assert await env.read_reg(rm.WSIZE) == 8 * cfg.row_bytes, "operands are kept"
+    # the next instructions run (the model forgets what the aborted BUNDLE wrote)
+    hv = env.random_words(2 * cfg.row_bits // 32)
+    await env.memld(addr(env, 3), hv)
+    await env.bind(addr(env, 2), addr(env, 0), addr(env, 3), 2 * cfg.row_bits)
+    await env.check(addr(env, 2), 2 * cfg.row_bytes, "BIND after the soft resets")
+    word = await status(env)
+    assert flags(word)["done"] == 1 and flags(word)["error"] == 0
+    await env.write_reg(rm.CONTROL, 0)
