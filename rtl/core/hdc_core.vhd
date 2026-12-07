@@ -83,7 +83,9 @@ architecture rtl of hdc_core is
   signal seq_next                                  : std_logic_vector(1 downto 0);
   signal seq_busy                                  : std_logic;
   signal strm_start, strm_rd, strm_wr              : std_logic;
-  signal strm_rd_addr, strm_rd_size, strm_wr_addr, strm_wr_size : std_logic_vector(ADDR_WIDTH-1 downto 0);
+  signal strm_rd_addr, strm_wr_addr               : std_logic_vector(ADDR_WIDTH-1 downto 0);
+  signal strm_rd_size, strm_wr_size               : std_logic_vector(ADDR_WIDTH downto 0);
+  signal strm_busy, strm_tlast_error              : std_logic;
   signal strm_rd_sel, strm_wr_sel                  : std_logic_vector(SPM_NUM-1 downto 0);
   -- sequencer <-> scratchpad
   signal spm_req, spm_we                           : std_logic_vector(SPM_NUM-1 downto 0);
@@ -105,7 +107,7 @@ architecture rtl of hdc_core is
   signal st_rsel, st_wsel                          : std_logic_vector(SPM_NUM-1 downto 0);
   signal st_ren, st_wen, st_rhit                   : std_logic;
   signal st_raddr, st_waddr                        : std_logic_vector(ADDR_WIDTH-1 downto 0);
-  signal st_rdata                                  : std_logic_vector(ROW-1 downto 0);
+  signal st_rdata, st_wdata                        : std_logic_vector(ROW-1 downto 0);
 
 begin
 
@@ -134,7 +136,8 @@ begin
       strm_rd_o => strm_rd, strm_rd_addr_o => strm_rd_addr, strm_rd_sel_o => strm_rd_sel,
       strm_rd_size_o => strm_rd_size,
       strm_wr_o => strm_wr, strm_wr_addr_o => strm_wr_addr, strm_wr_sel_o => strm_wr_sel,
-      strm_wr_size_o => strm_wr_size);
+      strm_wr_size_o => strm_wr_size,
+      strm_busy_i => strm_busy, strm_tlast_error_i => strm_tlast_error);
 
   u_sequencer : entity work.hdc_sequencer
     generic map (SPM_NUM => SPM_NUM, ADDR_WIDTH => ADDR_WIDTH, SIMD => SIMD,
@@ -147,7 +150,7 @@ begin
       rs1_bank_i => rs1_bank, rs2_bank_i => rs2_bank, rd_bank_i => rd_bank,
       rs1_dec_i => rs1_dec, rs2_dec_i => rs2_dec, rd_dec_i => rd_dec,
       bundle_en_i => bundle_en, bind_en_i => bind_en, sim_en_i => sim_en,
-      clip_en_i => clip_en, perm_en_i => perm_en,
+      clip_en_i => clip_en, perm_en_i => perm_en, strm_busy_i => strm_busy,
       next_state_o => seq_next, busy_o => seq_busy,
       spm_req_o => spm_req, spm_to_sc_o => spm_to_sc, spm_raddr0_o => spm_raddr0,
       spm_raddr1_o => spm_raddr1, spm_we_o => spm_we, spm_we_word_o => spm_we_word,
@@ -219,8 +222,7 @@ begin
       strm_rsel_i => st_rsel, strm_ren_i => st_ren, strm_raddr_i => st_raddr,
       strm_rhit_o => st_rhit, strm_rdata_o => st_rdata,
       strm_wsel_i => st_wsel, strm_wen_i => st_wen, strm_waddr_i => st_waddr,
-      strm_wvalid_i => s_axis_tvalid_i, strm_wdata_i => s_axis_tdata_i,
-      strm_wready_o => s_axis_tready_o);
+      strm_wdata_i => st_wdata);
 
   u_stream : entity work.hdc_stream_if
     generic map (SPM_NUM => SPM_NUM, SIMD => SIMD, ADDR_WIDTH => ADDR_WIDTH)
@@ -229,13 +231,17 @@ begin
       start_i => strm_start,
       rd_i => strm_rd, rd_addr_i => strm_rd_addr, rd_sel_i => strm_rd_sel, rd_size_i => strm_rd_size,
       wr_i => strm_wr, wr_addr_i => strm_wr_addr, wr_sel_i => strm_wr_sel, wr_size_i => strm_wr_size,
-      s_axis_tvalid_i => s_axis_tvalid_i, s_axis_tlast_i => s_axis_tlast_i,
+      s_axis_tdata_i => s_axis_tdata_i, s_axis_tvalid_i => s_axis_tvalid_i,
+      s_axis_tready_o => s_axis_tready_o, s_axis_tlast_i => s_axis_tlast_i,
       m_axis_tdata_o => m_axis_tdata_o, m_axis_tvalid_o => m_axis_tvalid_o,
       m_axis_tready_i => m_axis_tready_i, m_axis_tlast_o => m_axis_tlast_o,
       spm_rsel_o => st_rsel, spm_ren_o => st_ren, spm_raddr_o => st_raddr,
       spm_rhit_i => st_rhit, spm_rdata_i => st_rdata,
       spm_wsel_o => st_wsel, spm_wen_o => st_wen, spm_waddr_o => st_waddr,
-      busy_o => load_store_busy_o);
+      spm_wdata_o => st_wdata,
+      busy_o => strm_busy, tlast_error_o => strm_tlast_error);
+
+  load_store_busy_o <= strm_busy;
 
   ---------------------------------------------------------------------------------------------
   -- Performance counters: cycles with the enable of each functional unit high, restarted

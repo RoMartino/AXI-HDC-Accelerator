@@ -128,6 +128,14 @@ EXPECTED_FAILURES: Dict[str, Set[str]] = {
         "test_bug_N3_search_after_bundle",
         "test_bug_N3_search_after_clip",
         "test_bug_AS3_sim_gap_clears_accumulator",
+        # P4.2.5: transfers are instructions: TREADY of this transfer, beats counted on the
+        # handshakes, the output FIFO holds a beat under backpressure, TLAST_MISMATCH
+        "test_bug_A4_second_load_dropped",
+        "test_bug_A4_second_load_dropped_fifo_empty",
+        "test_bug_A4_leftover_beats_shift_later_loads",
+        "test_bug_A5_memstr_backpressure",
+        "test_bug_AS4_memld_tlast_after_wsize",
+        "test_bug_AS4_memld_tlast_before_wsize",
     },
     # The lockstep harness (sim/lockstep) has the outputs of v1.
     "lockstep": set(V1_EXPECTED_FAILURES),

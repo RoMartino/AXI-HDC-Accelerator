@@ -67,12 +67,13 @@ TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM
 PROTOCOL     ?= v1safe
 LAYOUT       ?= v1
 else ifeq ($(RTL),v2)
-# v2 = the restructured RTL in rtl/ (P3: same behaviour as v1, cycle by cycle).
+# v2 = the RTL in rtl/ (P3: same behaviour as v1; P4.2: the fixes). Driven with the STATUS
+# protocol of v2 from P4.2.5 (PROTOCOL=v1safe still works: the v1 driver sequences).
 TOP_SOURCES  := $(RTL_SOURCES)
 TOP_LEVEL    := hdc_accel_top
 TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
                 -gPERFORMANCE_COUNTER=$(PERF)
-PROTOCOL     ?= v1safe
+PROTOCOL     ?= v2
 LAYOUT       ?= v1
 else ifeq ($(RTL),lockres)
 # lockres = hdl/ (library hdc_v1) and rtl/ compared on their results only, at the end of every

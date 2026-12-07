@@ -73,6 +73,7 @@ entity hdc_sequencer is
     sim_en_i       : in  std_logic;
     clip_en_i      : in  std_logic;
     perm_en_i      : in  std_logic;
+    strm_busy_i    : in  std_logic;                                 -- a transfer runs
     -- to hdc_issue
     next_state_o   : out std_logic_vector(1 downto 0);
     busy_o         : out std_logic;
@@ -314,6 +315,13 @@ begin
           v_next := HDC_INIT;
         end if;
         write_rd;
+      end if;
+
+      -- MEMLD, MEMSTR: the transfer runs in hdc_stream_if; the instruction lasts as long as it
+      if opcode_i(HVMEMLD_bit_position) = '1' or opcode_i(HVMEMSTR_bit_position) = '1' then
+        if strm_busy_i = '1' then
+          v_next := HDC_EXEC; v_busy := '1';
+        end if;
       end if;
 
       if opcode_i(HVSEARCH_bit_position) = '1' then

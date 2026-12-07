@@ -957,3 +957,38 @@ P4.2.10 (the reason is in the P4.2 report).
 * **Timing.** SIM and SEARCH read R x C rows back to back, as before; SEARCH writes its result
   one cycle after the compare of the last class (v1 raised a two-cycle write pulse and relied
   on the byte counter to drop the second one).
+
+### 11.5 P4.2.5: transfers as instructions, handshakes, output FIFO, TLAST
+
+```
+ MEMLD   s_axis ──(TVALID & TREADY)──► [data, address, enable registers] ──► bank write port
+                  TREADY = this transfer is running (registered)
+                  ends at the first of: last declared beat, TLAST  (mismatch -> TLAST_MISMATCH)
+
+ MEMSTR  bank read port ──(1 cycle RAM)──► 3-entry FIFO ──► m_axis (TVALID, TDATA, TLAST
+                  a row is read only if the FIFO has room for it      from registers)
+                  ends when the last beat is taken
+```
+
+* **Instructions.** An accepted MEMLD/MEMSTR keeps the core in EXEC (busy) until its stream
+  engine is done, then ends with done, or with error TLAST_MISMATCH (EXC_INFO: MEMLD, WSIZE) for
+  a MEMLD whose packet did not end on its last declared beat. An INSTR write meanwhile is
+  rejected; a compute instruction and a transfer never overlap, so the core and the stream never
+  meet on a bank (v1 gave the core priority and dropped the stream beat, A.4).
+* **MEMLD.** TREADY comes from the registered state of the running transfer (v1 used the bank
+  of the previous transfer in the start cycle: the first beat went to the previous bank, A.4);
+  beats are counted on TVALID and TREADY (v1: TVALID alone); counters restart at every start
+  (v1 kept the beat counter after an early TLAST, so the next load of the same size ended at
+  once). Every accepted beat is registered and written in the next cycle, so the stream data
+  never drive the lane RAMs combinationally (timing path *c* of section 8.1). A load waits for
+  its data with busy high: a MEMLD issued before its DMA starts is no longer lost.
+* **MEMSTR.** Rows are read ahead into a three-entry FIFO, and a row is read only when the FIFO
+  has room for it, counting the read still in flight: with TREADY always high it streams one
+  beat per cycle, and under backpressure TDATA/TLAST stay stable while TVALID is high (v1 read
+  one row ahead whatever TREADY did and lost rows, A.5). TVALID, TDATA, TLAST come from the FIFO
+  registers (path *j*).
+* **Sizes** are passed on AW + 1 bits: a transfer of a whole bank is legal.
+* **Timing.** MEMLD: one beat per cycle while TVALID is high, the instruction ends one cycle
+  after the last beat (its registered write). MEMSTR: the first beat is valid in t3 (t0 is the
+  issue cycle: read in t1, RAM output in t2, FIFO register in t3), then one per cycle while
+  TREADY is high.

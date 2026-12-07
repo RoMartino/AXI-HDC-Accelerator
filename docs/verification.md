@@ -499,13 +499,20 @@ Each test enters with the fix that implements its part:
 | Fix | Tests |
 |---|---|
 | P4.2.1 | `test_contract_status_done_w1c`, `test_contract_busy_visible_after_write_response`, `test_contract_reject_while_busy`, `test_contract_operands_captured`; `test_regs_done_sticky_set_wins`, `test_regs_instr_accept_and_reject` |
+| P4.2.5 | `test_contract_transfers_are_instructions` (MEMLD waiting for data with busy, INSTR rejected meanwhile, bubbles and backpressure, whole-bank transfers), `test_contract_tlast_mismatch` (short and long packets, beats written, leftover beats taken by the next MEMLD) |
 | P4.2.2 | `test_contract_search_registers` (SEARCH_IDX/DIST = hdcref for R = 1, 2, 3; unchanged by a SEARCH that raises; SEARCH right after every other instruction); FU tests of SIM (class tags, `start_i`) and SEARCH (model with `start_i`, first minimum across two instructions) |
 | P4.2.4 | `test_contract_rows_and_alignment` (sizes and alignment per operand vs `hdcref.isa`), `test_contract_whole_bank_footprints`, `test_contract_perm_any_k` (k up to 2^32 - 1, R = 3 and R = 1) |
 | P4.2.3 | `test_contract_exceptions` (25 cases: every code and operand, predicted by `hdcref.isa`; scratchpad and stream untouched, nothing runs later), `test_contract_allowed_aliases_run`, `test_contract_first_exception_kept`, `test_contract_illegal_instruction`; `test_regs_exception_first_wins_and_clears_with_error`, `test_regs_illegal_instruction` |
 
 The bug reproductions (section 7) and the BSC suite (section 12) also run on v2 hardware with
 `V1SafeProtocol`: it recognises v2 by the ID register, then reads STATUS and the exception and
-search registers for `status()` and does not write INTERRUPT (reserved in v2).
+search registers for `status()` and does not write INTERRUPT (reserved in v2). From P4.2.5,
+when transfers became instructions, `rtl/` is driven by default with `V2Protocol` (`RTL=v2`
+sets `PROTOCOL=v2`): the driver sequence of `rtl/regmap.yaml` (W1C of the flags, operands,
+INSTR, STATUS read until busy = 0, done or error), no reset after transfers and no computed
+waits; an instruction that ends with error raises `HdcError` with EXC_CODE and EXC_INFO. The
+busy port is sampled only to measure cycles. `PROTOCOL=v1safe` still runs the v1 sequences on
+`rtl/` (the results-only harness uses them).
 `PENDING_V2` in `sim/cocotb/hdc_tb/bugs.py` lists the parts of the contract `rtl/` does not
 implement yet (BUNDLE overflow, SEARCH distance, HVCLASS counting classes): the golden-vector
 test counts those outputs as not observed, and the protocol writes HVCLASS in bytes, until the

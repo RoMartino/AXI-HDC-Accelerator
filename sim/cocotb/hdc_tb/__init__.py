@@ -16,6 +16,8 @@ from . import regs
 from .env import CLOCK_PERIOD_NS, PORTS, HdcEnv, Ports, ports_for_rtl
 from .model import Allocator, HdcConfig, Mismatch, SpmModel
 from .protocol import (
+    BusyCounter,
+    HdcError,
     HdcTimeout,
     InstrRecord,
     Protocol,
@@ -27,7 +29,8 @@ from .protocol import (
     make_protocol,
 )
 
-__all__ = ["CLOCK_PERIOD_NS", "PORTS", "Allocator", "HdcConfig", "HdcEnv", "HdcTimeout",
+__all__ = ["CLOCK_PERIOD_NS", "PORTS", "Allocator", "BusyCounter", "HdcConfig", "HdcEnv",
+           "HdcError", "HdcTimeout",
            "InstrRecord",
            "Mismatch", "Ports", "Protocol", "ProtocolError", "SpmModel", "Status",
            "V1SafeProtocol", "V2Protocol", "is_v2_hardware", "make_protocol", "ports_for_rtl",

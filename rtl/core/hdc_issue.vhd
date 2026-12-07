@@ -99,11 +99,14 @@ entity hdc_issue is
     strm_rd_o      : out std_logic;
     strm_rd_addr_o : out std_logic_vector(ADDR_WIDTH-1 downto 0);
     strm_rd_sel_o  : out std_logic_vector(SPM_NUM-1 downto 0);
-    strm_rd_size_o : out std_logic_vector(ADDR_WIDTH-1 downto 0);
+    strm_rd_size_o : out std_logic_vector(ADDR_WIDTH downto 0);     -- bytes (up to a bank)
     strm_wr_o      : out std_logic;
     strm_wr_addr_o : out std_logic_vector(ADDR_WIDTH-1 downto 0);
     strm_wr_sel_o  : out std_logic_vector(SPM_NUM-1 downto 0);
-    strm_wr_size_o : out std_logic_vector(ADDR_WIDTH-1 downto 0)
+    strm_wr_size_o : out std_logic_vector(ADDR_WIDTH downto 0);
+    -- the transfer of an accepted MEMLD/MEMSTR (hdc_stream_if)
+    strm_busy_i        : in  std_logic;
+    strm_tlast_error_i : in  std_logic                              -- MEMLD: TLAST mismatch
   );
 end entity;
 
@@ -140,6 +143,7 @@ architecture rtl of hdc_issue is
   signal status_busy : std_logic;
   signal exc_code    : std_logic_vector(15 downto 0);
   signal exc_operand : std_logic_vector(3 downto 0);
+  signal issue_exc, xfer_exc : std_logic;
 
   type regmap_operands_t is array (0 to 2) of std_logic_vector(3 downto 0);
 
@@ -415,11 +419,16 @@ begin
     exc_operand <= opnd;
   end process;
 
-  -- An exception: the checks of an opcode pulse failed. The register file records it.
-  exc_set_o  <= '1' when state = HDC_INIT and unsigned(instr_i) /= 0 and exc_code /= EXC_CODE_NONE
+  -- An exception: the checks of an opcode pulse failed, or a MEMLD ended on a TLAST mismatch
+  -- (in its last EXEC cycle, instead of done). The register file records it.
+  issue_exc  <= '1' when state = HDC_INIT and unsigned(instr_i) /= 0 and exc_code /= EXC_CODE_NONE
                 else '0';
-  exc_code_o <= exc_code;
-  exc_info_o <= exc_operand & v_instr_rep;
+  xfer_exc   <= '1' when state = HDC_EXEC and next_state = HDC_INIT and
+                         v_instr_rep(OPCODE_MEMLD_BIT) = '1' and strm_tlast_error_i = '1' else '0';
+  exc_set_o  <= issue_exc or xfer_exc;
+  exc_code_o <= EXC_CODE_TLAST_MISMATCH when xfer_exc = '1' else exc_code;
+  exc_info_o <= (EXC_OPERAND_WSIZE & v_instr_rep) when xfer_exc = '1'
+                else (exc_operand & v_instr_rep);
 
   state_reg : process (clk_i, rst_ni)
   begin
@@ -440,7 +449,7 @@ begin
   -- after busy_o has fallen). An accepted instruction ends with done in its last EXEC cycle.
   status_busy   <= '1' when busy = '1' or state = HDC_EXEC else '0';
   status_busy_o <= status_busy;
-  done_set_o    <= '1' when state = HDC_EXEC and next_state = HDC_INIT else '0';
+  done_set_o    <= '1' when state = HDC_EXEC and next_state = HDC_INIT and xfer_exc = '0' else '0';
   running_o     <= '1' when state = HDC_EXEC else '0';
   start_o       <= accept;
 
@@ -509,7 +518,7 @@ begin
     if instr_i(HVMEMSTR_bit_position) = '1' then
       strm_rd_addr_o <= rs1_i(ADDR_WIDTH-1 downto 0);
       strm_rd_sel_o  <= id_rs1;
-      strm_rd_size_o <= rsize_i(ADDR_WIDTH-1 downto 0);
+      strm_rd_size_o <= rsize_i(ADDR_WIDTH downto 0);
       strm_rd_o      <= '1';
     else
       strm_rd_addr_o <= (others => '0');
@@ -520,7 +529,7 @@ begin
     if instr_i(HVMEMLD_bit_position) = '1' then
       strm_wr_addr_o <= rs1_i(ADDR_WIDTH-1 downto 0);
       strm_wr_sel_o  <= id_rs1;
-      strm_wr_size_o <= wsize_i(ADDR_WIDTH-1 downto 0);
+      strm_wr_size_o <= wsize_i(ADDR_WIDTH downto 0);
       strm_wr_o      <= '1';
     else
       strm_wr_addr_o <= (others => '0');

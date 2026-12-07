@@ -19,6 +19,10 @@ cases), footprints of a whole bank, PERM with any 32-bit k (k mod R) and with on
 
 P4.2.2: HVCLASS counts classes; SEARCH_DIST and SEARCH_IDX hold the result of the last SEARCH
 that ended with done (not changed by one that raises); SEARCH right after any instruction.
+
+P4.2.5: MEMLD and MEMSTR are instructions (busy until the last beat, then done; an INSTR write
+meanwhile is rejected), with bubbles, backpressure and whole-bank transfers; TLAST_MISMATCH for
+a packet shorter or longer than WSIZE.
 """
 
 from __future__ import annotations
@@ -493,3 +497,93 @@ async def test_contract_search_registers(dut):
         word = await run_search(env, addr(env, 2), addr(env, 0), addr(env, 1), 4, d)
         got = (await env.read_reg(rm.SEARCH_IDX), await env.read_reg(rm.SEARCH_DIST))
         assert got == (0, 0), f"SEARCH right after {before.upper()}: {got}"
+
+
+# --- P4.2.5 -----------------------------------------------------------------------------------
+
+async def raw_load(env: HdcEnv, address: int, nbytes: int) -> None:
+    """MEMLD issued by hand (operands, opcode), no wait."""
+    await env.write_reg(rm.WSIZE, nbytes)
+    await env.write_reg(rm.RS1, address)
+    await env.write_reg(rm.INSTR, rm.Opcode.MEMLD)
+
+
+@cocotb.test()
+async def test_contract_transfers_are_instructions(dut):
+    """MEMLD waits for its data with busy = 1 (INSTR rejected meanwhile), then done; loads and
+    stores with bubbles and backpressure are exact; whole-bank transfers."""
+    env = await setup(dut)
+    cfg = env.cfg
+    rows = 8
+    data = env.random_words(rows * cfg.simd)
+    await clear_flags(env)
+    await raw_load(env, addr(env, 1, 3), rows * cfg.row_bytes)   # the FIFO is still empty
+    for _ in range(20):
+        await RisingEdge(env.clk)
+    word = await status(env)
+    assert flags(word)["busy"] == 1 and flags(word)["done"] == 0, f"waiting: {flags(word)}"
+    await env.write_reg(rm.INSTR, rm.Opcode.SIM)                  # rejected
+    env.stream.push(data)
+    word = await wait_not_busy(env)
+    assert flags(word) == {"busy": 0, "done": 1, "error": 0, "overflow": 0, "rejected": 1}, \
+        f"after the load: {flags(word)}"
+    assert np.array_equal(await env.store_region(addr(env, 1, 3), rows * cfg.row_bytes), data)
+    # bubbles on the input, backpressure on the output, back-to-back transfers
+    env.stream.set_valid_gaps(0.4)
+    env.stream.set_backpressure(0.4)
+    try:
+        for k in range(4):
+            words = env.random_words((3 + 5 * k) * cfg.simd)
+            await env.memld(addr(env, k % cfg.spm_num, 40 * k), words)
+            got = await env.memstr(addr(env, k % cfg.spm_num, 40 * k), 4 * words.size)
+            assert np.array_equal(got, words), f"transfer {k} with bubbles and backpressure"
+    finally:
+        env.stream.set_valid_gaps(0.0)
+        env.stream.set_backpressure(0.0)
+    # a whole bank in one load and one store
+    words = env.random_words(cfg.spm_bytes // 4)
+    await env.memld(cfg.base(3), words)
+    assert np.array_equal(await env.memstr(cfg.base(3), cfg.spm_bytes), words), "whole bank"
+
+
+@cocotb.test()
+async def test_contract_tlast_mismatch(dut):
+    """A packet shorter or longer than WSIZE: TLAST_MISMATCH (EXC_INFO: MEMLD, WSIZE), the beats
+    received are written, the core is idle; the extra beats of a long packet stay in the stream."""
+    env = await setup(dut)
+    cfg = env.cfg
+    canary = env.random_words(8 * cfg.simd)
+    await env.load_region(addr(env, 2), canary)
+    want_info = (rm.EXC_INFO_OPCODE.put(rm.Opcode.MEMLD)
+                 | rm.EXC_INFO_OPERAND.put(rm.ExcOperand.WSIZE))
+    # short: 3 beats with TLAST, WSIZE = 5 rows
+    short = env.random_words(3 * cfg.simd)
+    env.stream.push(short)
+    await clear_flags(env)
+    await raw_load(env, addr(env, 2), 5 * cfg.row_bytes)
+    word = await wait_not_busy(env)
+    assert flags(word)["error"] == 1 and flags(word)["done"] == 0, f"short: {flags(word)}"
+    assert (await env.read_reg(rm.EXC_CODE), await env.read_reg(rm.EXC_INFO)) == \
+        (rm.ExcCode.TLAST_MISMATCH, want_info)
+    exp = canary.copy()
+    exp[:short.size] = short
+    assert np.array_equal(await env.store_region(addr(env, 2), 8 * cfg.row_bytes), exp), \
+        "short: the 3 beats written, the rest untouched"
+    # long: 4 beats, WSIZE = 2 rows: 2 written, the other 2 stay in the stream
+    long = env.random_words(4 * cfg.simd)
+    env.stream.push(long)
+    await clear_flags(env)
+    await raw_load(env, addr(env, 2), 2 * cfg.row_bytes)
+    word = await wait_not_busy(env)
+    assert flags(word)["error"] == 1, f"long: {flags(word)}"
+    assert await env.read_reg(rm.EXC_CODE) == rm.ExcCode.TLAST_MISMATCH
+    exp[:2 * cfg.simd] = long[:2 * cfg.simd]
+    assert np.array_equal(await env.store_region(addr(env, 2), 8 * cfg.row_bytes), exp), "long"
+    assert not env.stream.input_idle(), "the beats after WSIZE stay in the stream"
+    await clear_flags(env)
+    await raw_load(env, addr(env, 2, 6), 2 * cfg.row_bytes)      # takes them, TLAST on the 2nd
+    word = await wait_not_busy(env)
+    assert flags(word)["done"] == 1 and flags(word)["error"] == 0, f"next load: {flags(word)}"
+    exp[6 * cfg.simd:] = long[2 * cfg.simd:]
+    assert np.array_equal(await env.store_region(addr(env, 2), 8 * cfg.row_bytes), exp), \
+        "the next MEMLD took the leftover beats"
