@@ -50,8 +50,12 @@ V1_BSC_FAILURES: Set[str] = {
 
 BSC_EXPECTED_FAILURES: Dict[str, Set[str]] = {
     "v1": V1_BSC_FAILURES,
-    # rtl/: the v1 set until the fix of each rule removes its names.
-    "v2": set(V1_BSC_FAILURES),
+    # rtl/: the v1 set minus the rules each fix makes hold.
+    "v2": V1_BSC_FAILURES - {
+        # P4.2.4: PERM rotates by k mod R rows, also with one row
+        "test_bsc_permute_mod_d",
+        "test_bsc_permute_single_row",
+    },
 }
 
 

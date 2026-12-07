@@ -73,6 +73,7 @@ entity hdc_issue is
     busy_lat_o     : out std_logic;                                 -- busy of the previous cycle
     status_busy_o  : out std_logic;                                 -- busy or EXEC (STATUS.busy)
     running_o      : out std_logic;                                 -- EXEC: reject INSTR writes
+    start_o        : out std_logic;                                 -- an instruction is accepted
     done_set_o     : out std_logic;                                 -- status_busy_o fell (pulse)
     opcode_o       : out std_logic_vector(7 downto 0);              -- opcode latched in INIT
     exc_set_o      : out std_logic;                                 -- the checks failed (pulse)
@@ -109,6 +110,7 @@ end entity;
 architecture rtl of hdc_issue is
 
   constant SPM_STRT_ADDR : std_logic_vector(31 downto 0) := x"00000000";
+  constant ROW_LSB       : natural := log2(4*SIMD);              -- byte-offset bits of a row
 
   signal state      : std_logic_vector(1 downto 0) := HDC_INIT;
   signal next_state : std_logic_vector(1 downto 0);
@@ -338,16 +340,18 @@ begin
       when HDC_INIT =>
         if unsigned(instr_i) /= 0 then
           busy <= '1';
-          -- ILLEGAL_VECTOR_SIZE: zero or not a multiple of 4 bytes (rows: P4.2.4)
-          if size = 0 or size(1 downto 0) /= "00" then
+          -- ILLEGAL_VECTOR_SIZE: zero, not a whole number of rows, or larger than a bank
+          if size = 0 or size(ROW_LSB-1 downto 0) /= (ROW_LSB-1 downto 0 => '0') or
+             resize(size, 40) > BANK_BYTES then
             code := EXC_CODE_ILLEGAL_VECTOR_SIZE;
             opnd := size_op;
           end if;
-          -- ILLEGAL_ADDRESS: an address operand outside the banks (row alignment: P4.2.4)
+          -- ILLEGAL_ADDRESS: an address operand outside the banks or not aligned to the row
           if code = EXC_CODE_NONE then
             for k in 0 to 2 loop
               addr := addrs(k);
-              if roles(k) /= NONE and unsigned(addr(31 downto ADDR_WIDTH)) > SPM_NUM - 1 then
+              if roles(k) /= NONE and (unsigned(addr(31 downto ADDR_WIDTH)) > SPM_NUM - 1 or
+                                       addr(ROW_LSB-1 downto 0) /= (ROW_LSB-1 downto 0 => '0')) then
                 code := EXC_CODE_ILLEGAL_ADDRESS;
                 opnd := OPERAND_OF(k);
                 exit;
@@ -431,6 +435,7 @@ begin
   status_busy_o <= status_busy;
   done_set_o    <= '1' when state = HDC_EXEC and next_state = HDC_INIT else '0';
   running_o     <= '1' when state = HDC_EXEC else '0';
+  start_o       <= accept;
 
   ---------------------------------------------------------------------------------------------
   -- Functional-unit enables: armed in INIT by the opcode pulse, cleared when the core is not

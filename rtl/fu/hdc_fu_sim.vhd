@@ -50,7 +50,6 @@ entity hdc_fu_sim is
     v1_rd_done_i   : in  std_logic;                               -- v1 HVSIZE_READ_lat = 0
     v1_class_end_i : in  std_logic;                               -- v1 AMSIZE_READ_lat = 0
     v1_search_i    : in  std_logic;                               -- latched opcode is SEARCH
-    v1_hvsize_i    : in  std_logic_vector(31 downto 0);           -- live HVSIZE register
     -- tags of the distance in result_o (stage S3), for hdc_fu_search
     dist_valid_o   : out std_logic;                               -- a row reached the distance
     dist_end_o     : out std_logic;                               -- it closed a SEARCH class
@@ -63,7 +62,6 @@ end entity;
 architecture rtl of hdc_fu_sim is
 
   constant ROW      : natural := 32*SIMD;
-  constant ROW_BYTE : natural := 4*SIMD;
 
   signal op0, op1         : std_logic_vector(ROW-1 downto 0);       -- gated operands
   -- S1: input register (v1 "Marco P"; like v1 these registers have no initial value)
@@ -97,23 +95,10 @@ architecture rtl of hdc_fu_sim is
 
 begin
 
-  -- Operand gating; SEARCH with classes shorter than a row masks the unused tail of the row
-  -- (v1 mappings.vhd:197-200).
-  operands : process (all)
-  begin
-    op0 <= (others => '0');
-    op1 <= (others => '0');
-    if sel_i = '1' then
-      op0 <= a_i;
-      if v1_search_i = '1' and to_integer(unsigned(v1_hvsize_i)) < ROW_BYTE then
-        op1(to_integer(unsigned(v1_hvsize_i))*8 - 1 downto 0) <=
-          b_i(to_integer(unsigned(v1_hvsize_i))*8 - 1 downto 0);
-        op1(ROW-1 downto to_integer(unsigned(v1_hvsize_i))*8) <= (others => '0');
-      else
-        op1 <= b_i;
-      end if;
-    end if;
-  end process;
+  -- Operand gating. (v1 masked the tail of the row for SEARCH classes shorter than a row,
+  -- mappings.vhd:197-200; since P4.2.4 every vector is a whole number of rows.)
+  op0 <= a_i when sel_i = '1' else (others => '0');
+  op1 <= b_i when sel_i = '1' else (others => '0');
 
   -- S1 input register and the tag pipeline. Reset values: no row, and "class end" (v1 resets
   -- its delayed AMSIZE copies to 0, which reads as the end of a class).

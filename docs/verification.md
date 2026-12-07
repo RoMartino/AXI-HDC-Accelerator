@@ -499,6 +499,7 @@ Each test enters with the fix that implements its part:
 | Fix | Tests |
 |---|---|
 | P4.2.1 | `test_contract_status_done_w1c`, `test_contract_busy_visible_after_write_response`, `test_contract_reject_while_busy`, `test_contract_operands_captured`; `test_regs_done_sticky_set_wins`, `test_regs_instr_accept_and_reject` |
+| P4.2.4 | `test_contract_rows_and_alignment` (sizes and alignment per operand vs `hdcref.isa`), `test_contract_whole_bank_footprints`, `test_contract_perm_any_k` (k up to 2^32 - 1, R = 3 and R = 1) |
 | P4.2.3 | `test_contract_exceptions` (25 cases: every code and operand, predicted by `hdcref.isa`; scratchpad and stream untouched, nothing runs later), `test_contract_allowed_aliases_run`, `test_contract_first_exception_kept`, `test_contract_illegal_instruction`; `test_regs_exception_first_wins_and_clears_with_error`, `test_regs_illegal_instruction` |
 
 The bug reproductions (section 7) and the BSC suite (section 12) also run on v2 hardware with

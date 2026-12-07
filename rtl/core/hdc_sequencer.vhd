@@ -109,8 +109,7 @@ entity hdc_sequencer is
     sim_wr_i       : in  std_logic;
     clip_wr_i      : in  std_logic;
     search_wr_i    : in  std_logic;
-    search_step_i  : in  std_logic;                                 -- v1 as_stage_3_en_reg
-    bundle_phase_i : in  std_logic_vector(7 downto 0)               -- v1 bundle_processed_bytes
+    search_step_i  : in  std_logic                                  -- v1 as_stage_3_en_reg
   );
 end entity;
 
@@ -132,6 +131,19 @@ architecture rtl of hdc_sequencer is
   signal recover_state                    : std_logic := '0';
   signal saved_wdata                      : std_logic_vector(SIMD*DATA_WIDTH-1 downto 0) := (others => '0');
   signal rs1_sc, rs2_sc, rd_sc            : std_logic_vector(SPM_NUM-1 downto 0) := (others => '0');
+
+  -- PERM: rows R, k mod R (restoring division when k >= R), destination row of the next write
+  constant ROW_LSB    : natural := log2(SIMD_RD_BYTES);
+  constant ROWS_W     : natural := ADDR_WIDTH - ROW_LSB + 1;        -- R <= 2^AW / row bytes
+  signal v_rows       : unsigned(ROWS_W-1 downto 0);
+  signal perm_rows    : unsigned(ROWS_W-1 downto 0) := (others => '0');
+  signal perm_k       : unsigned(31 downto 0) := (others => '0');
+  signal perm_rem     : unsigned(ROWS_W downto 0) := (others => '0');
+  signal perm_steps   : natural range 0 to 32 := 0;
+  signal perm_ready   : std_logic := '0';
+  signal perm_dst     : unsigned(ROWS_W-1 downto 0) := (others => '0');
+  -- BUNDLE: counter rows read for the current hypervector row (0 .. CB-1)
+  signal bundle_sub   : natural range 0 to COUNTER_BITS-1 := 0;
 
   -- read strobes and latches (v1 pipeline_ctrl)
   signal gnt                             : std_logic := '0';
@@ -169,7 +181,6 @@ begin
     variable v_ra1   : std_logic_vector(ADDR_WIDTH-1 downto 0);
     variable v_wa    : std_logic_vector(ADDR_WIDTH-1 downto 0);
     variable v_word  : std_logic_vector(SIMD-1 downto 0);
-    constant ZERO_AW : std_logic_vector(ADDR_WIDTH-1 downto 0) := (others => '0');
 
     procedure read_both is
     begin
@@ -231,16 +242,16 @@ begin
         v_wb := '1';                                                -- PERM: opcode of hdc_issue
       end if;
       if opcode_i(HVSEARCH_bit_position) = '1' and
-         ((search_wr_i = '1' and HVSIZE_WRITE(ADDR_WIDTH-1 downto 0) > ZERO_AW) or recover_state = '1') then
+         ((search_wr_i = '1' and unsigned(HVSIZE_WRITE) > 0) or recover_state = '1') then
         v_wb := '1';
       end if;
 
       -- 2. per opcode, in the v1 order (the last assignment wins): reads, end, write request
       if opcode_i(HVBUNDLE_bit_position) = '1' then
-        if HVSIZE_READ(ADDR_WIDTH-1 downto 0) > ZERO_AW then
+        if unsigned(HVSIZE_READ) > 0 then
           read_both;
           v_next := HDC_EXEC; v_busy := '1';
-        elsif HVSIZE_WRITE(ADDR_WIDTH-1 downto 0) = ZERO_AW then
+        elsif unsigned(HVSIZE_WRITE) = 0 then
           v_next := HDC_INIT;
         else
           v_next := HDC_EXEC; v_busy := '1';
@@ -249,20 +260,20 @@ begin
       end if;
 
       if opcode_i(HVCLIP_bit_position) = '1' then
-        if HVSIZE_READ(ADDR_WIDTH-1 downto 0) > ZERO_AW then
+        if unsigned(HVSIZE_READ) > 0 then
           read_rs1;
         end if;
-        if HVSIZE_WRITE(ADDR_WIDTH-1 downto 0) > ZERO_AW then
+        if unsigned(HVSIZE_WRITE) > 0 then
           v_next := HDC_EXEC; v_busy := '1';
         end if;
         write_rd;
       end if;
 
       if opcode_i(HVBIND_bit_position) = '1' then
-        if unsigned(HVSIZE_READ(ADDR_WIDTH-1 downto 0)) > 0 then
+        if unsigned(HVSIZE_READ) > 0 then
           read_both;
           v_next := HDC_EXEC; v_busy := '1';
-        elsif HVSIZE_WRITE(ADDR_WIDTH-1 downto 0) = ZERO_AW then
+        elsif unsigned(HVSIZE_WRITE) = 0 then
           v_next := HDC_INIT;
         else
           v_next := HDC_EXEC; v_busy := '1';
@@ -271,10 +282,10 @@ begin
       end if;
 
       if opcode_i(HVSIM_bit_position) = '1' then
-        if HVSIZE_READ(ADDR_WIDTH-1 downto 0) > ZERO_AW then
+        if unsigned(HVSIZE_READ) > 0 then
           read_both;
           v_next := HDC_EXEC; v_busy := '1';
-        elsif HVSIZE_WRITE(ADDR_WIDTH-1 downto 0) = ZERO_AW then
+        elsif unsigned(HVSIZE_WRITE) = 0 then
           v_next := HDC_INIT;
         else
           v_next := HDC_EXEC; v_busy := '1';
@@ -283,10 +294,10 @@ begin
       end if;
 
       if instr_rep_i(HVPERM_bit_position) = '1' then
-        if HVSIZE_READ_lat(ADDR_WIDTH-1 downto 0) > ZERO_AW then
+        if unsigned(HVSIZE_READ) > 0 and perm_ready = '1' then
           read_rs1;
         end if;
-        if HVSIZE_WRITE(ADDR_WIDTH-1 downto 0) > ZERO_AW then
+        if unsigned(HVSIZE_WRITE) > 0 then
           v_next := HDC_EXEC; v_busy := '1';
         else
           v_next := HDC_INIT;
@@ -295,12 +306,12 @@ begin
       end if;
 
       if opcode_i(HVSEARCH_bit_position) = '1' then
-        if HVSIZE_READ(ADDR_WIDTH-1 downto 0) > ZERO_AW then
+        if unsigned(HVSIZE_READ) > 0 then
           read_both;
         end if;
-        if HVSIZE_WRITE(ADDR_WIDTH-1 downto 0) > ZERO_AW then
+        if unsigned(HVSIZE_WRITE) > 0 then
           v_next := HDC_EXEC; v_busy := '1';
-        elsif HVSIZE_WRITE(ADDR_WIDTH-1 downto 0) = ZERO_AW then
+        elsif unsigned(HVSIZE_WRITE) = 0 then
           v_next := HDC_INIT;
         end if;
         write_rd;
@@ -348,6 +359,7 @@ begin
   end process;
 
   gnt         <= or sci_req;
+  v_rows      <= resize(unsigned(hvsize_i(31 downto ROW_LSB)), ROWS_W);   -- whole rows (checked)
   spm_req_o   <= sci_req;
   spm_we_o    <= sci_we;
   spm_waddr_o <= waddr;
@@ -373,18 +385,33 @@ begin
       head_ptr        <= (others => '0');
       class_index     <= 0;
       saved_wdata     <= (others => '0');
+      perm_rows       <= (others => '0');
+      perm_k          <= (others => '0');
+      perm_rem        <= (others => '0');
+      perm_steps      <= 0;
+      perm_ready      <= '0';
+      perm_dst        <= (others => '0');
+      bundle_sub      <= 0;
     elsif rising_edge(clk_i) then
       HVSIZE_READ_lat <= HVSIZE_READ;
 
       case state_i is
         when HDC_INIT =>
-          -- RD; for PERM shifted by k rows (k = RS2 of the previous cycle)
-          if instr_rep_i(HVPERM_bit_position) = '1' then
+          -- RD; for PERM shifted by k' = k mod R rows when k < R (otherwise once k mod R is known)
+          perm_rows  <= v_rows;
+          perm_k     <= unsigned(rs2_i);
+          perm_rem   <= (others => '0');
+          perm_steps <= 0;
+          perm_dst   <= resize(unsigned(rs2_i), perm_dst'length);
+          if instr_rep_i(HVPERM_bit_position) = '1' and unsigned(rs2_i) < v_rows then
+            perm_ready <= '1';
             AXI_RD_lat <= std_logic_vector(unsigned(rd_i(ADDR_WIDTH-1 downto 0))
-                          + resize((SIMD_RD_BYTES) * (unsigned(AXI_RS2_lat)), AXI_RD_lat'length));
+                          + shift_left(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), ROW_LSB));
           else
+            perm_ready <= not instr_rep_i(HVPERM_bit_position);
             AXI_RD_lat <= rd_i(ADDR_WIDTH-1 downto 0);
           end if;
+          bundle_sub <= 0;
 
           rs1_sc <= rs1_dec_i;                                      -- banks of the issue cycle
           rs2_sc <= rs2_dec_i;
@@ -399,8 +426,6 @@ begin
             HVSIZE_WRITE    <= std_logic_vector(to_unsigned(4, HVSIZE_WRITE'length));
             AMSIZE_READ     <= std_logic_vector(resize(unsigned(hvsize_i), AMSIZE_READ'length));
             AMSIZE_READ_lat <= std_logic_vector(resize(unsigned(hvsize_i), AMSIZE_READ_lat'length));
-          elsif instr_rep_i(HVPERM_bit_position) = '1' then
-            HVSIZE_WRITE <= std_logic_vector(resize(unsigned(hvsize_i) - SIMD_RD_BYTES, HVSIZE_WRITE'length));
           else
             HVSIZE_WRITE <= hvsize_i;
           end if;
@@ -429,14 +454,35 @@ begin
           end if;
 
           if halt = '0' then
+            -- PERM with k >= R: k mod R by restoring division, one bit of k per cycle; then the
+            -- write pointer starts at row k mod R of RD
+            if instr_rep_i(HVPERM_bit_position) = '1' and perm_ready = '0' then
+              if perm_steps < 32 then
+                if (perm_rem(perm_rem'high-1 downto 0) & perm_k(31)) >= ('0' & perm_rows) then
+                  perm_rem <= (perm_rem(perm_rem'high-1 downto 0) & perm_k(31)) - ('0' & perm_rows);
+                else
+                  perm_rem <= perm_rem(perm_rem'high-1 downto 0) & perm_k(31);
+                end if;
+                perm_k     <= perm_k(30 downto 0) & '0';
+                perm_steps <= perm_steps + 1;
+              else
+                perm_ready <= '1';
+                perm_dst   <= resize(perm_rem, perm_dst'length);
+                AXI_RD_lat <= std_logic_vector(unsigned(rd_i(ADDR_WIDTH-1 downto 0))
+                              + shift_left(resize(perm_rem, ADDR_WIDTH), ROW_LSB));
+              end if;
+            end if;
+
             -- write side
             if wb_ready = '1' then
               if instr_rep_i(HVPERM_bit_position) = '1' then
-                -- PERM: back to RD after the row that ends at the wrap point (RS2 = k)
-                if HVSIZE_READ_lat = std_logic_vector(resize((SIMD_RD_BYTES) * (unsigned(rs2_i)), HVSIZE_READ_lat'length)) then
+                -- PERM: destination row (r + k') mod R; back to RD after the last row of RD
+                if perm_dst = perm_rows - 1 then
                   AXI_RD_lat <= rd_i(ADDR_WIDTH-1 downto 0);
+                  perm_dst   <= (others => '0');
                 else
                   AXI_RD_lat <= std_logic_vector(unsigned(AXI_RD_lat) + SIMD_RD_BYTES);
+                  perm_dst   <= perm_dst + 1;
                 end if;
               else
                 AXI_RD_lat <= std_logic_vector(unsigned(AXI_RD_lat) + SIMD_RD_BYTES);
@@ -477,26 +523,17 @@ begin
               end if;
 
               if instr_rep_i(HVBUNDLE_bit_position) = '1' then
-                -- BUNDLE: the hypervector row serves CB counter rows
-                -- (the FU step counter lags the reads by SPM_READ_LATENCY + 1 cycles)
-                if to_integer(unsigned(bundle_phase_i)) = COUNTER_BITS - 1 - SPM_READ_LATENCY then
+                -- BUNDLE: the hypervector row serves CB counter rows (counted on the reads)
+                if bundle_sub = COUNTER_BITS - 1 then
+                  bundle_sub  <= 0;
                   AXI_RS2_lat <= std_logic_vector(unsigned(AXI_RS2_lat) + SIMD_RD_BYTES);
+                else
+                  bundle_sub  <= bundle_sub + 1;
                 end if;
-              elsif instr_rep_i(HVSEARCH_bit_position) = '1' and
-                    to_integer(unsigned(hvsize_i)) < SIMD_RD_BYTES then
-                AXI_RS2_lat <= std_logic_vector(unsigned(AXI_RS2_lat) + unsigned(hvsize_i));
               else
                 AXI_RS2_lat <= std_logic_vector(unsigned(AXI_RS2_lat) + SIMD_RD_BYTES);
               end if;
 
-            else
-              if instr_rep_i(HVSEARCH_bit_position) = '1' and
-                 to_integer(unsigned(hvsize_i)) < SIMD_RD_BYTES then
-                if to_integer(unsigned(AMSIZE_READ)) = 0 and search_step_i = '0' then
-                  class_index <= class_index + 1;
-                end if;
-                AXI_RS2_lat <= std_logic_vector(unsigned(AXI_RS2_lat) + unsigned(hvsize_i));
-              end if;
             end if;
 
             AMSIZE_READ_lat <= AMSIZE_READ;
@@ -519,9 +556,6 @@ begin
                 else
                   HVSIZE_READ <= (others => '0');
                 end if;
-              end if;
-              if SIMD_RD_BYTES > to_integer(unsigned(hvsize_i)) then
-                HVSIZE_READ <= std_logic_vector(unsigned(HVSIZE_READ) - unsigned(hvsize_i));
               end if;
             end if;
           end if;
@@ -567,7 +601,7 @@ begin
   clip_valid_o   <= clip_s1;
   stall_o        <= halt_lat;
   replay_o       <= recover_wires;
-  rd_done_o      <= '1' when unsigned(HVSIZE_READ_lat(ADDR_WIDTH-1 downto 0)) = 0 else '0';
+  rd_done_o      <= '1' when unsigned(HVSIZE_READ_lat) = 0 else '0';
   class_end_o    <= '1' when unsigned(AMSIZE_READ_lat) = 0 else '0';
   class_index_o  <= std_logic_vector(to_unsigned(class_index, 32));
 

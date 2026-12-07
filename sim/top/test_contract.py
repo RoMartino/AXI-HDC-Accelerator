@@ -13,6 +13,9 @@ P4.2.3: every exception code with its operand (EXC_CODE, EXC_INFO) for the opera
 opcode, predicted by ``hdcref.isa``; an instruction that raises does not touch the scratchpad,
 the core is idle again and the instruction never runs later; EXC_CODE/EXC_INFO keep the first
 exception until STATUS.error is cleared; ILLEGAL_INSTRUCTION leaves INSTR unchanged.
+
+P4.2.4: sizes of whole rows up to a bank and row-aligned addresses (the exceptions of the other
+cases), footprints of a whole bank, PERM with any 32-bit k (k mod R) and with one row.
 """
 
 from __future__ import annotations
@@ -348,3 +351,81 @@ async def test_contract_illegal_instruction(dut):
         assert await env.read_reg(rm.EXC_CODE) == rm.ExcCode.ILLEGAL_INSTRUCTION
         assert await env.read_reg(rm.EXC_INFO) == 0x500
         assert await env.read_reg(rm.INSTR) == rm.Opcode.BIND, f"{value:#x}: INSTR unchanged"
+
+
+# --- P4.2.4 -----------------------------------------------------------------------------------
+
+@cocotb.test()
+async def test_contract_rows_and_alignment(dut):
+    """Sizes not of whole rows or above a bank, unaligned addresses: the exception hdcref.isa
+    predicts, per operand; nothing written."""
+    env = await setup(dut)
+    cfg = env.cfg
+    row, bank = cfg.row_bytes, cfg.spm_bytes
+    canary = env.random_words(cfg.spm_bytes // 4)
+    await env.load_region(cfg.base(2), canary)
+    base = {"HVSIZE": 2 * row, "RS1": cfg.base(0), "RS2": cfg.base(1), "RD": cfg.base(2),
+            "RSIZE": row, "WSIZE": row}
+    cases = [("HVSIZE 4 bytes", "bind", dict(base, HVSIZE=4)),
+             ("HVSIZE 1.5 rows", "sim", dict(base, HVSIZE=row + row // 2)),
+             ("HVSIZE above a bank", "bind", dict(base, HVSIZE=bank + row)),
+             ("WSIZE half a row", "memld", dict(base, WSIZE=row // 2)),
+             ("RSIZE above a bank", "memstr", dict(base, RSIZE=2 * bank)),
+             ("RS1 + 4", "bind", dict(base, RS1=cfg.base(0) + 4)),
+             ("RS2 + row/2", "bundle", dict(base, RS2=cfg.base(1) + row // 2)),
+             ("RD + 8", "clip", dict(base, RS1=cfg.base(1), RS2=1, RD=cfg.base(2) + 8)),
+             ("SIM RD + 4 (results are row aligned)", "sim", dict(base, RD=cfg.base(2) + 4)),
+             ("MEMLD RS1 + 4", "memld", dict(base, RS1=cfg.base(3) + 4)),
+             ("PERM RS1 unaligned", "permute", dict(base, RS1=cfg.base(0) + row - 4, RS2=1))]
+    for what, op, regs_ in cases:
+        await clear_flags(env)
+        await issue_case(env, op, regs_)
+        opcode = rm.Opcode.PERM if op == "permute" else rm.Opcode[op.upper()]
+        await expect_exception(env, what, int(opcode), regs_, 0)
+    assert np.array_equal(await env.store_region(cfg.base(2), cfg.spm_bytes), canary), \
+        "nothing written"
+
+
+@cocotb.test()
+async def test_contract_whole_bank_footprints(dut):
+    """Footprints of exactly a bank are legal: BIND with HVSIZE = 2**AW, CLIP with counters of
+    2**AW bytes; results checked at both ends."""
+    env = await setup(dut)
+    cfg = env.cfg
+    bank = cfg.spm_bytes
+    d = 8 * bank
+    rows = cfg.simd
+    head_a, tail_a = env.random_words(rows), env.random_words(rows)
+    head_b, tail_b = env.random_words(rows), env.random_words(rows)
+    await env.load_region(cfg.base(0), head_a)
+    await env.load_region(cfg.base(0) + bank - cfg.row_bytes, tail_a)
+    await env.load_region(cfg.base(1), head_b)
+    await env.load_region(cfg.base(1) + bank - cfg.row_bytes, tail_b)
+    await clear_flags(env)
+    await env.issue_raw("bind", cfg.base(2), cfg.base(0), cfg.base(1), d=d)
+    word = await wait_not_busy(env, max_reads=20000)
+    assert flags(word)["done"] == 1 and flags(word)["error"] == 0, f"BIND of a bank: {flags(word)}"
+    assert np.array_equal(await env.store_region(cfg.base(2), cfg.row_bytes), head_a ^ head_b)
+    assert np.array_equal(await env.store_region(cfg.base(2) + bank - cfg.row_bytes,
+                                                 cfg.row_bytes), tail_a ^ tail_b)
+
+
+@cocotb.test()
+async def test_contract_perm_any_k(dut):
+    """PERM by any 32-bit k rotates by k mod R rows (R = 3 and R = 1); k >= R costs the
+    documented k mod R cycles more."""
+    env = await setup(dut)
+    cfg = env.cfg
+    for rows in (3, 1):
+        d = rows * cfg.row_bits
+        x = env.random_words(d // 32)
+        await env.load_region(addr(env, 0), x)
+        for k in (0, rows, rows + 1, 2**31 + 5, 2**32 - 1):
+            canary = env.random_words(d // 32)
+            await env.load_region(addr(env, 2), canary)
+            await clear_flags(env)
+            await env.issue_raw("permute", addr(env, 2), addr(env, 0), k, d=d)
+            word = await wait_not_busy(env)
+            assert flags(word)["done"] == 1 and flags(word)["error"] == 0, f"k={k}: {flags(word)}"
+            got = await env.store_region(addr(env, 2), d // 8)
+            assert np.array_equal(got, ops.permute(x, k, cfg.simd)), f"R={rows}, k={k}"

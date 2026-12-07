@@ -106,6 +106,18 @@ EXPECTED_FAILURES: Dict[str, Set[str]] = {
         "test_bug_A3_missed_overflow_search_classes",
         "test_bug_N5_rejected_instruction_runs_later",
         "test_bug_N5_hvsize_zero_deferred",
+        # P4.2.4: whole rows, row-aligned addresses, footprints up to a whole bank, PERM k mod R
+        # and R = 1, the BUNDLE step counter restarted by every instruction
+        "test_bug_A6_unaligned_address",
+        "test_bug_A6_hvsize_not_whole_rows",
+        "test_bug_A6_clip_partial_rows_hangs",
+        "test_bug_A6_bundle_phase_left_mid_cycle",
+        "test_bug_A6_search_packed_classes",
+        "test_bug_A7_perm_k_ge_r",
+        "test_bug_AS1_perm_single_row",
+        "test_bug_N4_bundle_64k",
+        "test_bug_N4_clip_64k",
+        "test_bug_N4_search_64k",
     },
     # The lockstep harness (sim/lockstep) has the outputs of v1.
     "lockstep": set(V1_EXPECTED_FAILURES),
@@ -125,10 +137,8 @@ anyway, to reproduce the stop: ``make -C sim bugs TESTCASE=<name> HDC_RUN_FATAL=
 
 SIMULATION_FATAL: Dict[str, Dict[str, str]] = {
     "v1": V1_SIMULATION_FATAL,
-    # P3: skipped on rtl/ too, because v1, the reference of the restructuring, cannot be
-    # simulated in that case (the hardware behaviour is undefined there); P4 turns it into an
-    # exception and removes the skip.
-    "v2": V1_SIMULATION_FATAL,
+    # P4.2.4 turned a SEARCH with classes shorter than a row into an exception: the test runs.
+    "v2": {},
     "lockstep": V1_SIMULATION_FATAL,
 }
 

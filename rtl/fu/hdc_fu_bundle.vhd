@@ -6,8 +6,8 @@
 --
 -- One hypervector row feeds CB consecutive counter rows: in step p (0 .. CB-1) counter k of
 -- lane i takes bit p*CN*SIMD + i*CN + k of the hypervector row, CN = 32/CB counters per word.
--- The step counter is cleared only by the reset (v1 audit A.6) and is exported on
--- v1_phase_o because the v1 sequencer advances its RS2 pointer when it equals CB-3.
+-- The step counter restarts at 0 with every instruction (start_i, P4.2.4; v1 cleared it only
+-- with the reset, audit A.6); the sequencer counts the counter rows itself to step RS2.
 --
 -- v1 layout: before the addition the CB groups of CN bits of every hypervector word are taken
 -- in reverse order (the permutation pi, audit A.13). P4.2.6 removes it, here, in one place.
@@ -30,7 +30,7 @@ entity hdc_fu_bundle is
   port (
     clk_i       : in  std_logic;
     rst_ni      : in  std_logic;
-    start_i     : in  std_logic;                               -- unused in P3 (see v1_phase_o)
+    start_i     : in  std_logic;                               -- issue pulse: step counter to 0
     en_i        : in  std_logic;
     sel_i       : in  std_logic;
     valid_i     : in  std_logic;
@@ -42,8 +42,7 @@ entity hdc_fu_bundle is
     valid_o     : out std_logic;
     done_o      : out std_logic;
     v1_stall_i  : in  std_logic;
-    v1_replay_i : in  std_logic;
-    v1_phase_o  : out std_logic_vector(7 downto 0)             -- step counter (P3 only)
+    v1_replay_i : in  std_logic
   );
 end entity;
 
@@ -118,7 +117,7 @@ begin
     end if;
   end process;
 
-  -- Step counter and bit offsets, cleared only by the reset.
+  -- Step counter and bit offsets, restarted by every instruction.
   phases : process (clk_i, rst_ni)
   begin
     if rst_ni = '0' then
@@ -127,7 +126,12 @@ begin
         offset(i) <= CN*i;
       end loop;
     elsif rising_edge(clk_i) then
-      if step then
+      if start_i = '1' then
+        phase <= 0;
+        for i in 0 to SIMD-1 loop
+          offset(i) <= CN*i;
+        end loop;
+      elsif step then
         for i in 0 to SIMD-1 loop
           offset(i) <= offset(i) + CN*SIMD;
         end loop;
@@ -153,6 +157,5 @@ begin
 
   valid_o    <= valid_r;
   done_o     <= '0';
-  v1_phase_o <= std_logic_vector(to_unsigned(phase, 8));
 
 end architecture;

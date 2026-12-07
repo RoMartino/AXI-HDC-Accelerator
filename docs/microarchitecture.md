@@ -886,3 +886,35 @@ P4.2.10 (the reason is in the P4.2 report).
   The checks are one combinational cycle on the registers (path *h* of section 8.2, now larger:
   40-bit footprints, overlap compares); the synthesis at the end of P4.2 says whether it needs
   the issue register PI of section 8.3.
+
+### 11.3 P4.2.4: whole rows, row-aligned addresses, whole-bank footprints, PERM k mod R
+
+* **Checks.** ILLEGAL_VECTOR_SIZE also for a size that is not a whole number of rows or is
+  larger than a bank; ILLEGAL_ADDRESS also for an offset not aligned to the row (every address
+  operand, also the 4-byte result of SIM and SEARCH). From here every vector is a whole number of
+  rows, so the partial-row logic of v1 is gone: the lane mask of SEARCH in `hdc_fu_sim`
+  (`v1_hvsize_i`) and the partial-row pointer and counter arithmetic of SEARCH in the
+  sequencer. A SEARCH with classes shorter than a row, which stopped GHDL in v1, is now an
+  exception.
+* **Whole-bank footprints (N4).** The sequencer compared only the low ADDR_WIDTH bits of its
+  byte counters with zero, so a block of exactly 2^AW bytes (counters of a BUNDLE/CLIP, the
+  classes of a SEARCH, or HVSIZE = 2^AW) looked empty: nothing was written, and CLIP/SEARCH then
+  waited for ever. The counters are compared on their full width (they hold at most 2^AW).
+* **BUNDLE step.** The FU step counter (which slice of the hypervector row a counter row adds)
+  restarts at 0 with every instruction (`start_i` = the accept pulse; v1 cleared it only with
+  the reset, A.6). The sequencer counts the counter rows it reads to advance RS2 after CB rows,
+  instead of watching the FU step counter three cycles late (the "CB - 3" rule of section 3.6,
+  and the `v1_phase_o` port, are gone).
+* **PERM.**
+  ```
+   source row r (read in order 0 .. R-1)  ──►  destination row (r + k') mod R,  k' = k mod R
+   write pointer: RD + k'·row, then +row; after the last row of RD back to RD (row counter)
+  ```
+  k' = k when k < R (decided in the issue cycle). Otherwise k mod R is computed first by a
+  restoring division, one bit of k per cycle: 32 cycles plus one, in EXEC with busy high and
+  no read. Then the rows are read and written as for k < R. The write count is now R (v1 counted
+  R - 1 and wrote the last row after busy had fallen, which with R = 1 meant writing nothing,
+  AS1); the instruction ends after the R-th write.
+* **Timing.** PERM: the last write is now inside busy, and k >= R adds the 33 cycles of the
+  division. The other instructions: unchanged. (The measured cycles of every instruction after
+  P4.2 are in section 12.)

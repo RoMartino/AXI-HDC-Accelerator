@@ -29,7 +29,7 @@ CN = 32 // CB
 COMMON = dict(start_i=0, en_i=0, sel_i=0, valid_i=0, last_i=0, scalar_i=0, a_i=0, b_i=0,
               v1_stall_i=0, v1_replay_i=0)
 EXTRA = {
-    "sim": dict(v1_rd_done_i=0, v1_class_end_i=0, v1_search_i=0, v1_hvsize_i=4 * SIMD),
+    "sim": dict(v1_rd_done_i=0, v1_class_end_i=0, v1_search_i=0),
     "search": dict(v1_rd_done_i=0, v1_last_s2_i=0),
 }
 INPUTS = dict(COMMON, **EXTRA.get(FU, {}))
@@ -101,19 +101,28 @@ async def test_bundle_vs_hdcref(dut):
             await bench.next()
         expected, _ = ops.bundle(acc, hv, CB, "v1")
         assert np.array_equal(np.array(got, dtype=np.uint32), expected), f"trial {trial}"
-        assert bench.get("v1_phase_o") == 0, "step counter back to 0 after whole rows"
 
 
 @only("bundle")
-async def test_bundle_phase_kept_across_instructions(dut):
-    """v1 (A.6): the step counter is cleared only by the reset, not by start_i."""
+async def test_bundle_phase_restarts_with_start(dut):
+    """P4.2.4 (A.6): start_i restarts the step counter, whatever rows came before it."""
+    rng = np.random.default_rng(cocotb.RANDOM_SEED)
     bench = UnitBench(dut, INPUTS)
     await bench.start()
-    for _ in range(3):
-        await bench.step(en_i=1, sel_i=1, valid_i=1)
+    for _ in range(3):                                  # leave the step counter at 3
+        await bench.step(en_i=1, sel_i=1, valid_i=1, a_i=0, b_i=0)
         await bench.next()
     await bench.step(start_i=1, en_i=0, valid_i=0)
-    assert bench.get("v1_phase_o") == 3 % CB
+    await bench.next()
+    d = 32 * SIMD
+    acc, hv = rand_words(rng, d * CB // 32), rand_words(rng, d // 32)
+    got = []
+    for c in range(CB):
+        await bench.step(start_i=0, en_i=1, sel_i=1, valid_i=1, a_i=row(acc, c), b_i=row(hv, 0))
+        got += int_to_words(bench.get("result_o"), SIMD)
+        await bench.next()
+    expected, _ = ops.bundle(acc, hv, CB, "v1")
+    assert np.array_equal(np.array(got, dtype=np.uint32), expected), "rows from step 0"
 
 
 # --- CLIP --------------------------------------------------------------------------------------

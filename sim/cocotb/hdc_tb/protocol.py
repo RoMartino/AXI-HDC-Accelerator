@@ -53,6 +53,10 @@ if TYPE_CHECKING:   # pragma: no cover
     from .env import HdcEnv
 
 
+PERM_MOD_CYCLES = 33
+"""Cycles v2 spends on k mod R before a PERM with k >= R starts (docs/microarchitecture.md)."""
+
+
 class HdcTimeout(AssertionError):
     """The accelerator did not finish within the protocol's wait (stuck or too slow).
 
@@ -213,7 +217,10 @@ class V1SafeProtocol(Protocol):
             work = rows * max(1, classes)
         else:
             work = rows
-        return 2 * work + self.wait_margin
+        extra = 0
+        if op == "permute" and self.v2_hw:
+            extra = PERM_MOD_CYCLES       # v2 computes k mod R first when k >= R
+        return 2 * work + self.wait_margin + extra
 
     async def settle(self, env: HdcEnv, op: str, d: int, classes: int = 0) -> None:
         await env.clocks(self.wait_cycles(env.cfg, op, d, classes))
