@@ -8,6 +8,10 @@ after every simulation. A test declared with ``expect_fail=True`` that fails is 
 XML as a pass ("failed as expected"); one that passes is written as a failure, so a bug test
 that unexpectedly passes turns the run red.
 
+Every result file is also checked against :data:`EXPECTED_TESTS`, the number of tests each
+suite has: a test that disappears (renamed, a module that fails to import) turns the run red.
+The count is not checked when TESTCASE is set (a run of a single test).
+
 Usage::
 
     check_results.py results.xml                 # exit 1 if a test failed, errored or is missing
@@ -17,10 +21,30 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import List, Tuple
+
+EXPECTED_TESTS = {
+    "smoke": 4,
+    "char": 12,
+    "golden": 1,
+    "bugs": 45,
+    "unit_binding": 2,
+    "unit_bundling": 2,
+    "unit_clipping": 2,
+    "unit_similarity": 3,
+    "unit_search": 2,
+}
+"""Tests per suite. Update it in the commit that adds or removes a test."""
+
+
+def suite_of(path: Path) -> str:
+    """Suite of a result file ``<suite>_<rtl>_s<SIMD>_cb<CB>_aw<AW>.xml``."""
+    parts = path.stem.split("_")
+    return "_".join(parts[:-4]) if len(parts) > 4 else path.stem
 
 
 def count(path: Path) -> Tuple[int, int, int, float, List[str]]:
@@ -56,13 +80,17 @@ def main(argv: List[str]) -> int:
         total[0] += tests
         total[1] += failed
         total[2] += skipped
-        if tests == 0:
+        # A run of one test (make ... TESTCASE=<name>) is not checked against the full count.
+        want = None if os.environ.get("TESTCASE") else EXPECTED_TESTS.get(suite_of(path))
+        wrong_count = want is not None and tests != want
+        bad = failed or tests == 0 or wrong_count
+        if bad:
             status = 1
-        if failed:
-            status = 1
-        verdict = "FAIL" if failed or tests == 0 else "PASS"
+        verdict = "FAIL" if bad else "PASS"
         print(f"{verdict} {path.stem}: {tests} tests, {failed} failed, {skipped} skipped, "
               f"{sim_ns / 1e6:.3f} ms simulated")
+        if wrong_count:
+            print(f"     expected {want} tests in suite {suite_of(path)!r}, found {tests}")
         for name in failures:
             print(f"     failed: {name}")
     if args.summary:

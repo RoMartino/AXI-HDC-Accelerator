@@ -76,6 +76,12 @@ V1_EXPECTED_FAILURES: Set[str] = {
     "test_bug_N1_search_after_search",
     "test_bug_N2_search_single_row",
     "test_bug_N3_search_after_bundle",
+    "test_bug_N3_search_after_clip",
+    "test_bug_N4_bundle_64k",
+    "test_bug_N4_clip_64k",
+    "test_bug_N4_search_64k",
+    "test_bug_N5_rejected_instruction_runs_later",
+    "test_bug_N5_hvsize_zero_deferred",
 }
 """Bug tests that fail on the v1 RTL (``hdl/``). Tests not listed must pass there."""
 
@@ -91,8 +97,8 @@ EXPECTED_FAILURES: Dict[str, Set[str]] = {
 V1_SIMULATION_FATAL: Dict[str, str] = {
     "test_bug_A6_search_packed_classes":
         "a SEARCH with HVSIZE < 4 * SIMD bytes makes GHDL stop with 'overflow detected' about "
-        "4 cycles after the opcode write (a 32-bit size wraps below zero and is converted with "
-        "to_integer); the simulator exit would end every later test of the module",
+        "4 cycles after the opcode write (cause not isolated: it is not in exec_ctrl.vhd); the "
+        "simulator exit would end every later test of the module",
 }
 """Bug tests that cannot run on the v1 RTL because the defect stops the simulator itself.
 

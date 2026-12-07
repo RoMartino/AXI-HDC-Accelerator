@@ -37,7 +37,7 @@ drives.
 
 ```sh
 make -C sim help                     # this list
-make -C sim smoke                    # identity registers (0x2C = SIMD, 0x30 = SPM_NUM), TEST register
+make -C sim smoke                    # identity registers, register readback, performance counters
 make -C sim char                     # characterisation (section 5)
 make -C sim golden                   # golden vectors (section 6)
 make -C sim bugs                     # audit bug reproductions (section 7)
@@ -95,6 +95,8 @@ because breaking it hits a defect listed in section 7:
 | A MEMSTR of the query (and so a reset) right before every SEARCH | A.2, N1, N3 (the driver's `accl_encoding` does it) |
 | D a whole number of rows (HVSIZE a multiple of 4 x SIMD bytes) | A.6 |
 | Row-aligned addresses, every footprint inside its bank as v1 checks it (`addr + HVSIZE - 1`) | A.3, A.6 |
+| SIM and SEARCH write 4 bytes, but their RD still needs HVSIZE bytes before the end of the bank | A.3 (v1 checks `RD + HVSIZE - 1` for every opcode) |
+| No footprint of exactly one whole bank (2^AW bytes) | N4 |
 | The two sources of BIND, BUNDLE, SIM, SEARCH in different banks | READ_SAME_SCRATCHPAD |
 | RD disjoint from the sources, or exactly equal where the ISA allows it (BIND, BUNDLE rd = rs1, SIM, SEARCH) | design spec section 4, aliasing |
 | CLIP: N < 2^CB, N + HVSIZE <= 2^AW, counters not in bank 0 | A.10, A.3 (v1 checks N as if it were an address in bank 0) |
@@ -112,15 +114,19 @@ also works at D = 8192 and 16384.
 | `test_char_memld_valid_gaps` | loads with random bubbles on TVALID (probability 0.3) |
 | `test_char_bind`, `_bundle`, `_clip`, `_permute`, `_sim`, `_search` | `CASES` random cases of one operation (section 5.3) |
 | `test_char_mixed_sequence` | `CASES` instructions of all six kinds in random order, no reset between them |
+| `test_char_chain_bind_bundle_clip` | the encoder chain: BIND of base and level vectors, BUNDLE in place, CLIP; the result must also equal `hdcref.encoder.encode` (seen through pi on v1) |
 | `test_char_large_d` | every operation at D = 8192 and 16384 (bank capacity permitting) |
 | `test_char_permute_direction` | tags every source row and decodes the destination for every k < R: confirms `rd.row[(r + k) mod R] = rs1.row[r]` |
 
 ### 5.3 How the random cases are built and checked
 
-Cases are grouped in batches. Each batch allocates its operands and results in the banks with a
-guard row between allocations, loads random data over the whole allocated span (operands patched
-in, results and guards random), runs its instructions one after the other, then reads the whole
-span back and compares it with the scoreboard. A difference anywhere (a wrong result, a write
+Cases are grouped in batches. Each batch picks, in every bank, a random window of rows; one
+time in three the window is the end of the bank and is filled from the top, so the first
+operand ends on the last row of the bank. With AW = 20 the windows fall anywhere in the bank,
+so the high address bits are used too. The batch allocates its operands and results in these
+windows with a guard row between allocations, loads random data over the whole allocated span
+(operands patched in, results and guards random), runs its instructions one after the other,
+then reads the whole span back and compares it with the scoreboard. A difference anywhere (a wrong result, a write
 outside RD, a modified source) fails the test with the address, bank, row and lane of the first
 differing words and the instruction that wrote there.
 
@@ -128,7 +134,8 @@ The random generators favour small vectors (half the cases have D <= 1024) but c
 whole-row D up to 4096, and include edge values: equal, complementary, nearly equal and zero
 vectors (BIND, SIM); counters at 0, near 2^CB - 1 (wrap) and uniform (BUNDLE); thresholds with
 ties (CLIP, even N with counter = N/2); duplicated classes so the first minimum must win
-(SEARCH); aliased RD (BIND, BUNDLE, SIM, SEARCH).
+(SEARCH); aliased RD (BIND, BUNDLE, SIM, SEARCH). At every SIMD, SEARCH classes have from 2
+up to at least 4 rows, so no width is tested with 2-row classes only.
 
 ### 5.4 Cycles per instruction (information only)
 
@@ -152,9 +159,10 @@ observed because v1 has no status register: the BUNDLE overflow flag and the SEA
 ## 7. Bug reproductions (`sim/top/test_bugs.py`)
 
 One test per defect of the RTL audit (section A of the 25/11 audit), plus the defects found
-while building this environment (N1-N3). The name is `test_bug_<id>_<short description>`.
-Suspected items of audit section A are `AS1`-`AS4`; `BS2` is the RTL-related suspicion of
-audit section B.
+while building this environment (N1-N3) and those found on the V9 silicon by the board tests
+(N3 after CLIP, N4, N5; `docs/piani/axi-v2/P8-jtag-report.md` in the project notes). The name
+is `test_bug_<id>_<short description>`. Suspected items of audit section A are `AS1`-`AS4`;
+`BS2` is the RTL-related suspicion of audit section B.
 
 Each test asserts the behaviour v2 specifies. On an RTL that still has the bug, the test is a
 **strict expected failure** (cocotb `expect_fail=True`): the run stays green only if the test
@@ -164,14 +172,23 @@ fixes the bug.
 
 A test may only fail in the expected way. `verdict()` passes if the specified behaviour is
 seen, raises the expected failure only if the observed behaviour matches the documented
-signature of that defect (for example "bank B untouched, row 2 of bank A = first row of Y,
-beats left in the FIFO"), and raises a test-bench error (never expected, always red) for
+signature of that defect, and raises a test-bench error (never expected, always red) for
 anything else. Every set-up step is checked the same way (`control()`). A bug test is therefore
-green on v1 only when it reproduces *that* bug.
+green on v1 only when it reproduces *that* bug. Two rules keep this true while P4 fixes the
+bugs one at a time:
+
+* a signature describes the defect itself (data, busy port), never the absence of the STATUS
+  register: when P4 adds STATUS, the tests of the bugs not fixed yet still reproduce them;
+* a signature is an exact, deterministic outcome where the RTL allows it ("returns 1", "row 0
+  all zeros", "the result equals a BUNDLE whose phase starts at CB / 2", "rows R+1 .. 2R after
+  RD hold the source"), not "any wrong result".
+
+Tests that write a register while an instruction runs (A.1, A.7) first check on the busy port
+that the instruction is really still running when the write arrives.
 
 One test cannot run on v1: `test_bug_A6_search_packed_classes` makes GHDL stop the whole
-simulation with "overflow detected" (a 32-bit size wraps below zero and is converted with
-`to_integer`). It is skipped on v1 (`SIMULATION_FATAL` in `bugs.py`) and runs on v2;
+simulation with "overflow detected" about 4 cycles after the opcode write (cause not isolated;
+it is not in `exec_ctrl.vhd`). It is skipped on v1 (`SIMULATION_FATAL` in `bugs.py`) and runs on v2;
 `make -C sim bugs TESTCASE=test_bug_A6_search_packed_classes HDC_RUN_FATAL=1` reproduces the
 stop.
 
@@ -195,6 +212,10 @@ The similarity unit also carries `test_bug_AS3_sim_gap_clears_accumulator` (sect
 `HDC_TB_MUTATE=1` corrupts one bit of every expected value (scoreboard, golden outputs) and of
 every output a unit test reads. With it, every characterisation, golden and unit test must
 fail; if one passed, it would not be checking anything.
+
+`sim/scripts/check_results.py` also checks the number of tests of every suite
+(`EXPECTED_TESTS`): a test that disappears, for example after a rename or an import error,
+turns the run red. A run of a single test (`TESTCASE=...`) is not counted.
 
 ## 10. The restructured RTL: lockstep harness and register fuzzer (P3)
 
@@ -223,54 +244,74 @@ harness by the bug reproductions. The fuzzer reports how many cycles the v1 core
 `make -C sim lockstep-selftest` builds the harness with `SELF_TEST=true` (bit 0 of every AXI
 write flipped on the `rtl/` side only) and requires the checker to report the difference.
 
-## 11. Status on v1 (3 December 2026, seed 1)
+## 11. Status on v1 (seed 1)
 
-`make -C sim -j4 full` on `hdl/`: **927 tests in 120 result files, 0 failed, 15 skipped** (the
-simulator-stopping test of section 7, once per configuration). Wall time 20 min 26 s with 4
-parallel jobs on a shared 8-core PC (4650 s of CPU).
+Full matrix after review round 1 (`make -C sim -j4 full` on `hdl/`, 3 December 2026): **1032
+tests in 120 result files, 0 failed, 15 skipped** (the simulator-stopping test of section 7,
+once per configuration); 50 min 21 s with 4 parallel jobs on a shared 8-core PC under heavy load
+(7972 s of CPU). Review round 2 (7 December) changed only the smoke suite (two tests added) and
+one bug test (B.S2); both were run again on all 15 configurations: 735 tests (60 smoke, 675 bugs), 0
+failed, 15 skipped. With the other suites of the full run, the result files now hold **1062 tests,
+0 failed, 15 skipped**.
 
 | Suite | Per configuration | Result |
 |---|---|---|
-| smoke | 2 tests | 30 / 30 pass |
-| char | 11 tests: 200 random cases for each of the 6 operations, 200 mixed instructions, 41 round trips, 7 loads with bubbles, 36-44 cases at D = 8192 / 16384, PERM direction on 9-22 (R, k) pairs | 165 / 165 pass |
+| smoke | 4 tests: identity registers, TEST register, readback of every writable register, performance counters against busy | 60 / 60 pass |
+| char | 12 tests: 200 random cases for each of the 6 operations, 200 mixed instructions, 41 round trips, 7 loads with bubbles, the encoder chain, 36-44 cases at D = 8192 / 16384, PERM direction on 9-22 (R, k) pairs | 180 / 180 pass |
 | golden | 265-596 vector cases (more files apply at small SIMD) | 15 / 15 pass |
-| bugs | 39 tests | 585 pass (strict expected failures included), 15 skipped |
+| bugs | 45 tests | 660 pass (strict expected failures included), 15 skipped |
 | unit | 11 tests over 5 units | 132 / 132 pass |
 
 `make -C sim ci` (smoke, unit, golden and bugs on the Zybo configuration, char with 40 cases per
-operation on SIMD 16/CB 16, SIMD 4/CB 4 and SIMD 32/CB 8): all green in 237 s on one core.
+operation on SIMD 16/CB 16, SIMD 4/CB 4 and SIMD 32/CB 8): all green in 243 s on one core of a
+quiet machine (7 December).
 
-Self-check (section 9, SIMD 8, CB 8): with `HDC_TB_MUTATE=1` all 23 characterisation, golden
-and unit tests fail, each on a data mismatch.
+Self-check (section 9, SIMD 8, CB 8, `HDC_TB_MUTATE=1`, 7 December): all 24 characterisation,
+golden and unit tests fail, each on a data mismatch (AS3 on a test-bench error, because the
+altered output matches neither the specified behaviour nor the bug signature).
 
-What the bug tests show on v1 (every row holds in all 15 configurations):
+**Registers.** `test_smoke_register_readback`: the 23 plain registers (0x00-0x28 except INSTR,
+the spare registers 0x4C-0x78, TEST) read 0 after the AXI reset and read back four patterns and a
+distinct value each (no aliasing); writes to the 8 read-only registers (SIMD, SPM_NUM, the six
+performance counters) change nothing. INSTR is not written by this test: it starts an
+instruction and reads 0 one cycle later.
+
+**Performance counters.** With `PERFORMANCE_COUNTER = true` (the `hdl/` wrapper default, `PERF=true`)
+each counter equals the number of cycles `busy_hdc_o` is high for its instruction: in the
+cycle file of the full matrix, 2076 of 2076 (configuration, operation, D) entries agree, and
+`test_smoke_perf_counters_match_busy` checks one instruction of each kind in every run. With
+`PERFORMANCE_COUNTER = false` (the V9 IP) the counters read 0, as on the board.
+
+What the bug tests show on v1. Every row holds in all 15 configurations, and the signature named
+is exact (section 7).
 
 | Test | Audit item | Observed on v1 |
 |---|---|---|
 | `test_bug_A1_no_status_register` | A.1 | no register tells software busy, done, error or exception code |
-| `test_bug_A1_live_operands` | A.1 | RD/RS1/RS2 rewritten during a BUNDLE: 30-126 of 32-128 counter rows wrong, and the next instruction's RD overwritten |
-| `test_bug_A1_back_to_back_dropped` | A.1 | a BIND written while a BUNDLE runs is not executed and nothing is flagged |
+| `test_bug_A1_live_operands` | A.1 | RD/RS1/RS2 rewritten while a BUNDLE runs: RD gets a correct prefix of rows and keeps its old contents after it; the rest goes to the bank of the new RD |
+| `test_bug_A1_back_to_back_dropped` | A.1 | a BIND written while a BUNDLE runs is not executed, nothing is flagged, and its RD is overwritten by the rest of the BUNDLE |
 | `test_bug_A2_search_state_kept` | A.2 | second SEARCH without reset returns 4 (the first search's index) instead of 1 |
 | `test_bug_A2_search_index_not_restarted` | A.2 | second SEARCH returns 6 = 2 + 4: the class counter continues |
-| `test_bug_A2_search_d_over_8192` | A.2 | D = 16384, distances 15784 and 15384: returns 0 instead of 1 |
-| `test_bug_A3_exception_not_reported` | A.3 | illegal address: nothing reported, busy stays high |
-| `test_bug_A3_hvsize_zero_hangs` | A.3 | HVSIZE = 0: busy stays high |
-| `test_bug_A3_false_exception_clip_scalar` | A.3 | CLIP with counters in bank 0 and N = 5: false exception, busy high, RD untouched |
-| `test_bug_A3_missed_overflow_bundle` | A.3 | counter block crossing the bank end: no exception, the BUNDLE runs |
-| `test_bug_A3_memld_checks_leftover_rs2` | A.3 | MEMLD into the bank of a leftover RS2: busy stuck high after the load |
-| `test_bug_A3_false_overflow_sim_result` | A.3 | SIM with RD in the last row of a bank (4 bytes fit): false overflow, busy high, RD untouched |
-| `test_bug_A3_missed_overflow_search_classes` | A.3 | classes crossing the bank end: no exception, an index is written |
+| `test_bug_A2_search_d_over_8192` | A.2 | D = 16384, every distance above 8192: returns 0 instead of 1 |
+| `test_bug_A3_exception_not_reported` | A.3 | illegal address: nothing reported, busy stays high (the instruction waits, see N5) |
+| `test_bug_A3_hvsize_zero_hangs` | A.3 | HVSIZE = 0: busy stays high (see N5) |
+| `test_bug_A3_false_exception_clip_scalar` | A.3 | CLIP with counters in bank 0 and N = 5: nothing written, busy high |
+| `test_bug_A3_missed_overflow_bundle` | A.3 | no exception; counter rows past the end of the bank are read from the start of the same bank |
+| `test_bug_A3_memld_checks_leftover_rs2` | A.3 | MEMLD into the bank of a leftover RS2: busy high after the load (false READ_SAME_SCRATCHPAD); the data and the next BIND are right |
+| `test_bug_A3_false_overflow_sim_result` | A.3 | SIM with RD in the last row of a bank: nothing written, busy high |
+| `test_bug_A3_missed_overflow_search_classes` | A.3 | no exception; classes past the end of the bank are read from its start (answers 3, the class equal to the query) |
 | `test_bug_A4_second_load_dropped` | A.4 | second MEMLD without reset: bank B untouched, its first row lands in bank A row 2, the rest stays in the FIFO |
 | `test_bug_A4_second_load_dropped_fifo_empty` | A.4 | same with the data arriving after the opcode: nothing written, data left in the FIFO |
 | `test_bug_A4_leftover_beats_shift_later_loads` | A.4 | after a reset the next load gets the leftover beat in its row 0 and its own packet stays in the FIFO |
 | `test_bug_A5_memstr_backpressure` | A.5 | TREADY low 30 % of the time: 14 of 64 rows wrong, each holding the next row |
 | `test_bug_A6_unaligned_address` | A.6 | RS1 = row + 4 bytes: silently aligned down |
-| `test_bug_A6_hvsize_not_whole_rows` | A.6 | HVSIZE = 1.5 rows: SIM counts the whole second row (503 instead of 384 at SIMD 16) |
+| `test_bug_A6_hvsize_not_whole_rows` | A.6 | HVSIZE = 1.5 rows: SIM counts both whole rows |
 | `test_bug_A6_clip_partial_rows_hangs` | A.6 | CLIP with 1.5 rows: busy stays high |
-| `test_bug_A6_bundle_phase_left_mid_cycle` | A.6 | after a 1.5-row BUNDLE the next correct BUNDLE is wrong |
+| `test_bug_A6_bundle_phase_left_mid_cycle` | A.6 | the next BUNDLE equals a BUNDLE whose phase starts at CB / 2 |
 | `test_bug_A6_search_packed_classes` | A.6 | skipped: GHDL stops with "overflow detected" (section 7) |
-| `test_bug_A7_perm_k_ge_r` | A.7 | k = R + 1: R rows written after RD, RD wrong |
-| `test_bug_A7_perm_reads_live_rs2` | A.7 | RS2 rewritten to 0 during PERM: 1 row wrong |
+| `test_bug_A7_perm_k_ge_r` | A.7 | k = R + 1: source row r lands k + r rows after RD, RD untouched |
+| `test_bug_A7_perm_reads_live_rs2` | A.7 | RS2 rewritten to 0 during PERM by 1: the last source row lands after RD instead of on RD row 0 |
+| `test_bug_BS2_perm_uses_previous_rs2` | B.S2 | refuted: every PERM read back right after it ran, when it followed at once a BIND with a large RS2 or a PERM with another k, rotates by its own k |
 | `test_bug_A8_arready_ignores_rvalid` | A.8 | with RREADY low a second read address is accepted while RVALID is high, and its response never comes |
 | `test_bug_A8_interrupt_enable_ignored` | A.8 | interrupt line high with the enable bit clear |
 | `test_bug_A9_unsynchronised_clocks` | A.9 | AXI clock 3x faster than the core: 3 of 8 BINDs executed |
@@ -279,14 +320,16 @@ What the bug tests show on v1 (every row holds in all 15 configurations):
 | `test_bug_A12_sim_rd_aliases_rs1` | A.12 | passes: SIM with RD = RS1 is exact and overwrites word 0 of the query (the defect is in the v1 driver) |
 | `test_bug_A13_pi_counter_layout` | A.13 | CLIP(BUNDLE(0, x), 1) = pi(x) |
 | `test_bug_AS1_perm_single_row` | suspected | confirmed: PERM with one row writes nothing |
-| `test_bug_AS2_first_instr_after_axi_reset` | suspected | confirmed: row 0 of the first BIND after an AXI reset uses one operand only (the other read as zeros) |
+| `test_bug_AS2_first_instr_after_axi_reset` | suspected | confirmed: row 0 of the first BIND after an AXI reset is all zeros, the other rows are right |
 | `test_bug_AS3_sim_gap_clears_accumulator` | suspected | confirmed at unit level: a one-cycle gap drops the rows already summed (latent at top level, where the read stream never stalls) |
 | `test_bug_AS4_memld_tlast_after_wsize` | suspected | confirmed: the extra beat stays in the FIFO, nothing flagged |
 | `test_bug_AS4_memld_tlast_before_wsize` | suspected | confirmed: the load stops at TLAST after 2 of 3 rows and the next packet is left in the FIFO |
-| `test_bug_BS2_perm_uses_previous_rs2` | suspected (B) | refuted: PERM uses its own k right after a BIND or another PERM |
 | `test_bug_N1_search_after_search` | new | SEARCH, reset, SEARCH with 2 rows per class: returns 1 instead of 0 |
-| `test_bug_N2_search_single_row` | new | SEARCH with 1 row per class: returns 0 instead of 2 |
-| `test_bug_N3_search_after_bundle` | new | SEARCH right after BUNDLE with 2 rows per class: returns 1 instead of 0 |
+| `test_bug_N2_search_single_row` | new | SEARCH with 1 row per class: always 0 |
+| `test_bug_N3_search_after_bundle`, `_after_clip` | new | SEARCH right after BUNDLE or CLIP with 2 rows per class: returns 1 instead of 0 |
+| `test_bug_N4_bundle_64k`, `_clip_64k`, `_search_64k` | new (silicon) | footprint of a whole bank: RD never written; the core is free after BUNDLE, busy for good after CLIP and SEARCH (also at AW 20, 1 MiB) |
+| `test_bug_N5_rejected_instruction_runs_later` | new (silicon) | the rejected BIND runs with the next SIM's operands; in simulation that SIM is then lost (A.1), on the silicon it also ran |
+| `test_bug_N5_hvsize_zero_deferred` | new (silicon) | writing only HVSIZE after a BIND rejected for HVSIZE = 0 makes it run |
 
 A.11 (dead logic) is not a behaviour and has no test; P3 removes the dead code only where the
 regression shows it is unreachable.

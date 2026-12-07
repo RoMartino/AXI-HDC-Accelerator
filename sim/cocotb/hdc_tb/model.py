@@ -187,34 +187,76 @@ class SpmModel:
 
 
 class Allocator:
-    """Row-aligned bump allocator over the banks, with guard rows between allocations."""
+    """Row-aligned allocator over the banks, with guard rows between allocations.
+
+    Each bank has a window of rows ``[lo, hi)``. A bank filled bottom-up allocates from ``lo``
+    upwards with a guard row after every allocation; a bank filled top-down allocates from
+    ``hi`` downwards with a guard row before every allocation, so its first allocation ends on
+    row ``hi - 1`` (the last row of the bank when ``hi`` is the bank size).
+    """
 
     def __init__(self, cfg: HdcConfig, guard_rows: int = 1, start_row: int = 0,
-                 end_row: Optional[int] = None) -> None:
+                 end_row: Optional[int] = None, windows: Optional[List[Tuple[int, int]]] = None,
+                 top_down: Optional[List[bool]] = None) -> None:
         self.cfg = cfg
         self.guard = guard_rows
-        self.start = start_row
-        self.end = cfg.spm_rows if end_row is None else end_row
-        self.cursor = [start_row] * cfg.spm_num
+        end = cfg.spm_rows if end_row is None else end_row
+        self.windows = list(windows) if windows else [(start_row, end)] * cfg.spm_num
+        self.top_down = list(top_down) if top_down else [False] * cfg.spm_num
+        self.cursor = [hi if down else lo
+                       for (lo, hi), down in zip(self.windows, self.top_down)]
+
+    @classmethod
+    def random(cls, cfg: HdcConfig, rng, window_rows: int, guard_rows: int = 1,
+               p_top: float = 1 / 3) -> Allocator:
+        """Build an allocator with a random window of ``window_rows`` rows in every bank.
+
+        With probability ``p_top`` a bank's window is the end of the bank, filled top-down, so
+        its first allocation ends on the last row of the bank.
+        """
+        window_rows = min(window_rows, cfg.spm_rows)
+        windows, top = [], []
+        for _ in range(cfg.spm_num):
+            if rng.random() < p_top:
+                windows.append((cfg.spm_rows - window_rows, cfg.spm_rows))
+                top.append(True)
+            else:
+                lo = rng.randrange(cfg.spm_rows - window_rows + 1)
+                windows.append((lo, lo + window_rows))
+                top.append(False)
+        return cls(cfg, guard_rows=guard_rows, windows=windows, top_down=top)
+
+    def _rows(self, nbytes: int) -> int:
+        return -(-nbytes // self.cfg.row_bytes)
 
     def fits(self, bank: int, nbytes: int) -> bool:
-        rows = -(-nbytes // self.cfg.row_bytes)
-        return self.cursor[bank] + rows + self.guard <= self.end
+        rows = self._rows(nbytes)
+        lo, hi = self.windows[bank]
+        if self.top_down[bank]:
+            return self.cursor[bank] - rows >= lo
+        return self.cursor[bank] + rows + self.guard <= hi
 
     def alloc(self, bank: int, nbytes: int) -> int:
         """Return the byte address of ``nbytes`` (rounded up to rows) in ``bank``."""
-        rows = -(-nbytes // self.cfg.row_bytes)
+        rows = self._rows(nbytes)
         if not self.fits(bank, nbytes):
             raise MemoryError(f"bank {bank} full")
-        addr = self.cfg.base(bank) + self.cursor[bank] * self.cfg.row_bytes
-        self.cursor[bank] += rows + self.guard
-        return addr
+        if self.top_down[bank]:
+            self.cursor[bank] -= rows
+            first = self.cursor[bank]
+            self.cursor[bank] = max(self.windows[bank][0], first - self.guard)
+        else:
+            first = self.cursor[bank]
+            self.cursor[bank] += rows + self.guard
+        return self.cfg.base(bank) + first * self.cfg.row_bytes
 
     def used(self) -> List[Tuple[int, int]]:
         """(byte address, byte length) of the span used in every bank, guards included."""
         spans = []
         for bank, cur in enumerate(self.cursor):
-            if cur > self.start:
-                spans.append((self.cfg.base(bank) + self.start * self.cfg.row_bytes,
-                              (cur - self.start) * self.cfg.row_bytes))
+            lo, hi = self.windows[bank]
+            first, last = (cur, hi) if self.top_down[bank] else (lo, cur)
+            if last > first:
+                spans.append((self.cfg.base(bank) + first * self.cfg.row_bytes,
+                              (last - first) * self.cfg.row_bytes))
         return spans

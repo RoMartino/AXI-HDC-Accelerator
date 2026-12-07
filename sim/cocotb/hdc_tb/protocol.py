@@ -134,6 +134,12 @@ class V1SafeProtocol(Protocol):
         self.reset_cycles = reset_cycles
         self.record_perf = record_perf
 
+    async def init(self, env: HdcEnv) -> None:
+        """Refuse a top level without a busy port: the computed waits are checked against it."""
+        if env.busy is None:
+            raise ProtocolError("V1SafeProtocol needs the busy port of the top level: without it "
+                                "a wait that is too short, or a stuck core, would go unnoticed")
+
     # --- computed waits ------------------------------------------------------------------------
     def wait_cycles(self, cfg, op: str, d: int, classes: int = 0) -> int:
         """Cycles the test bench waits after a compute instruction before touching the core.

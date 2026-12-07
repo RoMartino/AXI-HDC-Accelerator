@@ -11,8 +11,8 @@ HDC_AW and HDC_SPM_NUM, which ``sim/Makefile`` sets from the same values it pass
 Every instruction method updates the scoreboard with ``hdcref`` and returns; results are
 checked by reading scratchpad regions back with :meth:`HdcEnv.check`.
 
-Port names default to the v1 wrapper ``HDC_HW_Accelerator_v1_0_wrapper``; a different top
-level (P3) passes its own :class:`Ports`.
+Port names come from :data:`PORTS`, chosen by HDC_RTL (the v1 wrapper
+``HDC_HW_Accelerator_v1_0_wrapper`` for ``v1``); a test may also pass its own :class:`Ports`.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import random
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cocotb
 import numpy as np
@@ -53,6 +53,25 @@ class Ports:
     ls_busy: Optional[str] = "load_store_busy_o"
 
 
+PORTS: Dict[str, Ports] = {
+    "v1": Ports(),
+    # P3 keeps the port names of the v1 wrapper until P4 renames them (single clock); P4
+    # replaces this entry. The lockstep harness of P3 exposes the same names.
+    "v2": Ports(),
+    "lockstep": Ports(),
+}
+"""Port names of each RTL under test, selected by HDC_RTL (sim/Makefile ``RTL=``)."""
+
+
+def ports_for_rtl(rtl: Optional[str] = None) -> Ports:
+    """Port names for ``rtl`` (default: the HDC_RTL environment variable, else ``v1``)."""
+    name = rtl or os.environ.get("HDC_RTL") or "v1"
+    try:
+        return PORTS[name]
+    except KeyError:
+        raise ValueError(f"no port names for RTL {name!r}; known: {sorted(PORTS)}") from None
+
+
 def _handle(dut, name: Optional[str]):
     if name is None:
         return None
@@ -73,7 +92,7 @@ class HdcEnv:
                  layout: Optional[str] = None) -> None:
         self.dut = dut
         self.cfg = cfg or HdcConfig.from_env()
-        self.ports = ports = ports or Ports()
+        self.ports = ports = ports or ports_for_rtl()
         self.seed = cocotb.RANDOM_SEED if seed is None else seed
         self.rng = random.Random(self.seed)
         self.np_rng = np.random.default_rng(self.seed)

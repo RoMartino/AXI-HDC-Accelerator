@@ -107,7 +107,7 @@ async def run_case(env: HdcEnv, alloc: Allocator, op: str, params: Dict[str, int
     cfg = env.cfg
     if op in ("bind", "sim"):
         rs1, rs2 = alloc.alloc(0, d // 8), alloc.alloc(1, d // 8)
-        rd = alloc.alloc(2, cfg.row_bytes if op == "sim" else d // 8)
+        rd = alloc.alloc(2, d // 8)    # SIM writes 4 bytes; v1 checks RD + HVSIZE - 1
         await env.load_region(rs1, inp["a"])
         await env.load_region(rs2, inp["b"])
         await env.execute(op, rd, rs1, rs2, d)
@@ -132,7 +132,7 @@ async def run_case(env: HdcEnv, alloc: Allocator, op: str, params: Dict[str, int
     if op == "search":
         n = params["classes"]
         rs1, rs2 = alloc.alloc(0, d // 8), alloc.alloc(1, n * d // 8)
-        rd = alloc.alloc(2, cfg.row_bytes)
+        rd = alloc.alloc(2, max(cfg.row_bytes, d // 8))   # v1 checks RD + HVSIZE - 1
         await env.load_region(rs1, inp["query"])
         await env.load_region(rs2, inp["classes"])
         await env.execute("search", rd, rs1, rs2, d, classes=n)
@@ -177,7 +177,7 @@ async def test_golden_vectors(dut):
     unobserved: Dict[str, int] = {}
     for path in files:
         vf = vectors.read(path)
-        alloc = Allocator(env.cfg, guard_rows=0)
+        alloc = Allocator.random(env.cfg, env.rng, env.cfg.spm_rows, guard_rows=0)
         for case_id, op, params, inputs, expected, d in items(env, vf, skipped):
             reason = v1_unsafe(env, op, params, expected, d)
             if reason:
@@ -187,7 +187,7 @@ async def test_golden_vectors(dut):
             try:
                 checks = await run_case(env, alloc, op, params, inputs, d)
             except MemoryError:             # banks full: start again from row 0
-                alloc = Allocator(env.cfg, guard_rows=0)
+                alloc = Allocator.random(env.cfg, env.rng, env.cfg.spm_rows, guard_rows=0)
                 checks = await run_case(env, alloc, op, params, inputs, d)
             await check_status_outputs(env, where, op, expected, unobserved)
             for name, address, nwords in checks:
