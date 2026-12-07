@@ -113,15 +113,20 @@ also works at D = 8192 and 16384.
 
 ### 5.3 How the random cases are built and checked
 
-Cases are grouped in batches. Each batch picks, in every bank, a random window of rows; one
-time in three the window is the end of the bank and is filled from the top, so the first
-operand ends on the last row of the bank. With AW = 20 the windows fall anywhere in the bank,
-so the high address bits are used too. The batch allocates its operands and results in these
-windows with a guard row between allocations, loads random data over the whole allocated span
-(operands patched in, results and guards random), runs its instructions one after the other,
-then reads the whole span back and compares it with the scoreboard. A difference anywhere (a wrong result, a write
-outside RD, a modified source) fails the test with the address, bank, row and lane of the first
-differing words and the instruction that wrote there.
+Cases are grouped in batches. Each batch picks, in every bank, a random window of a quarter of
+the bank (at most 4096 rows); one time in three the window is the end of the bank and is filled
+from the top, so the first operand ends on the last row of the bank. Otherwise the window can
+start on any row, so the first, middle and last rows of a bank and, with AW = 20, the high
+address bits all hold operands. (Measured with `Allocator.random` at AW 16 and 20 for SIMD 4, 16
+and 32: 292-534 distinct start rows in 800 windows.) A case that does not fit in a quarter of a
+bank (a large D) gets a batch with the whole bank. The golden-vector test uses the same windows.
+
+The batch allocates its operands and results in these windows with a guard row between
+allocations, loads random data over the whole allocated span (operands patched in, results and
+guards random), runs its instructions one after the other, then reads the whole span back and
+compares it with the scoreboard. A difference anywhere (a wrong result, a write outside RD, a
+modified source) fails the test with the address, bank, row and lane of the first differing
+words and the instruction that wrote there.
 
 The random generators favour small vectors (half the cases have D <= 1024) but cover every
 whole-row D up to 4096, and include edge values: equal, complementary, nearly equal and zero
@@ -176,6 +181,10 @@ bugs one at a time:
   all zeros", "the result equals a BUNDLE whose phase starts at CB / 2", "rows R+1 .. 2R after
   RD hold the source"), not "any wrong result".
 
+A name in `EXPECTED_FAILURES` or `SIMULATION_FATAL` that has no test makes the import of
+`test_bugs.py` fail, so the run turns red: a stale entry cannot silently stop expecting a
+failure.
+
 Tests that write a register while an instruction runs (A.1, A.7) first check on the busy port
 that the instruction is really still running when the write arrives.
 
@@ -210,7 +219,7 @@ fail; if one passed, it would not be checking anything.
 (`EXPECTED_TESTS`): a test that disappears, for example after a rename or an import error,
 turns the run red. A run of a single test (`TESTCASE=...`) is not counted.
 
-## 10. Status on v1 (seed 1)
+## 10. Status on v1
 
 Full matrix after review round 1 (`make -C sim -j4 full` on `hdl/`, 3 December 2026): **1032
 tests in 120 result files, 0 failed, 15 skipped** (the simulator-stopping test of section 7,
@@ -219,6 +228,15 @@ once per configuration); 50 min 21 s with 4 parallel jobs on a shared 8-core PC 
 one bug test (B.S2); both were run again on all 15 configurations: 735 tests (60 smoke, 675 bugs), 0
 failed, 15 skipped. With the other suites of the full run, the result files now hold **1062 tests,
 0 failed, 15 skipped**.
+
+Review round 3 (7 December: quarter-bank windows, latency-proof signatures, stale-name check)
+changed char, golden and bugs; they were run again on all 15 configurations, one job at a time:
+**870 tests (15 x 12 char, 15 golden, 15 x 45 bugs), 0 failed, 15 skipped**. A power cut stopped
+that run after 10 configurations; their result files were complete, the other 5 ran again
+(18 min 14 s). The result files now hold **1062 tests, 0 failed, 15 skipped**.
+
+Second seed (`SEED=2`, Zybo configuration SIMD 16, CB 16, AW 16; smoke, char, golden, bugs):
+**62 tests, 0 failed, 1 skipped** in 3 min 10 s.
 
 | Suite | Per configuration | Result |
 |---|---|---|
@@ -244,7 +262,8 @@ instruction and reads 0 one cycle later.
 
 **Performance counters.** With `PERFORMANCE_COUNTER = true` (the `hdl/` wrapper default, `PERF=true`)
 each counter equals the number of cycles `busy_hdc_o` is high for its instruction: in the
-cycle file of the full matrix, 2076 of 2076 (configuration, operation, D) entries agree, and
+cycle file, 2046 of 2046 (configuration, operation, D) entries agree after round 3 (2076 of 2076
+after round 1), and
 `test_smoke_perf_counters_match_busy` checks one instruction of each kind in every run. With
 `PERFORMANCE_COUNTER = false` (the V9 IP) the counters read 0, as on the board.
 
@@ -254,8 +273,8 @@ is exact (section 7).
 | Test | Audit item | Observed on v1 |
 |---|---|---|
 | `test_bug_A1_no_status_register` | A.1 | no register tells software busy, done, error or exception code |
-| `test_bug_A1_live_operands` | A.1 | RD/RS1/RS2 rewritten while a BUNDLE runs: RD gets a correct prefix of rows and keeps its old contents after it; the rest goes to the bank of the new RD |
-| `test_bug_A1_back_to_back_dropped` | A.1 | a BIND written while a BUNDLE runs is not executed, nothing is flagged, and its RD is overwritten by the rest of the BUNDLE |
+| `test_bug_A1_live_operands` | A.1 | RD/RS1/RS2 rewritten while a BUNDLE runs: RD gets a correct prefix of rows (2 in every configuration; the signature accepts any length, which depends on when the write lands) and keeps its old contents after it; the rest goes to the bank of the new RD |
+| `test_bug_A1_back_to_back_dropped` | A.1 | a BIND written while a BUNDLE runs is not executed and nothing is flagged (its RD is also overwritten by the rest of the BUNDLE in every configuration; not required, it depends on when the write lands) |
 | `test_bug_A2_search_state_kept` | A.2 | second SEARCH without reset returns 4 (the first search's index) instead of 1 |
 | `test_bug_A2_search_index_not_restarted` | A.2 | second SEARCH returns 6 = 2 + 4: the class counter continues |
 | `test_bug_A2_search_d_over_8192` | A.2 | D = 16384, every distance above 8192: returns 0 instead of 1 |
