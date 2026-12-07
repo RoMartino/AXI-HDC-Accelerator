@@ -1379,7 +1379,16 @@ def _cpp_hex(value: int, digits: int = 2) -> str:
 def emit_cpp(regmap: Regmap) -> str:
     """Return the C++17 header sw/include/hdc/regmap.hpp."""
     names = _Names("C++")
-    for fixed in ("Field", "EnumEntry", "RegisterInfo", "Generics", "name_of", "kRegisters", "reg"):
+    for fixed in (
+        "Field",
+        "EnumEntry",
+        "RegisterInfo",
+        "Generics",
+        "name_of",
+        "kRegisters",
+        "info",
+        "reg",
+    ):
         names.add(fixed)
     out: List[str] = [
         "// " + SPDX,
@@ -1639,6 +1648,14 @@ def emit_cpp(regmap: Regmap) -> str:
         out.append("    {" + " ".join(cells) + "},")
     out.append("}};")
     out.append("// clang-format on")
+    out.append("")
+    out.append(
+        "/// Description of the word at a byte offset (a multiple of 4 below kMapBytes), e.g."
+    )
+    out.append("/// info(reg::status::kOffset).w1c_mask.")
+    out.append("constexpr const RegisterInfo& info(std::uint32_t offset) noexcept {")
+    out.append("  return kRegisters[offset / 4u];")
+    out.append("}")
     out.append("")
     out.append("}  // namespace hdc::regmap")
     out.append("")

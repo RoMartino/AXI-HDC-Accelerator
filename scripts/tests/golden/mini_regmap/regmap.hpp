@@ -259,6 +259,12 @@ inline constexpr std::array<RegisterInfo, 8> kRegisters{{
 }};
 // clang-format on
 
+/// Description of the word at a byte offset (a multiple of 4 below kMapBytes), e.g.
+/// info(reg::status::kOffset).w1c_mask.
+constexpr const RegisterInfo& info(std::uint32_t offset) noexcept {
+  return kRegisters[offset / 4u];
+}
+
 }  // namespace hdc::regmap
 
 #endif  // HDC_REGMAP_HPP
