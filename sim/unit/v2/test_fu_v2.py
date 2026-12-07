@@ -5,10 +5,9 @@
 The units are driven through their uniform interface (docs/microarchitecture.md section 5).
 
 All five FUs have the same ports, so one module drives any of them; ``HDC_FU`` (set by
-``sim/Makefile``) says which one is the top level and selects its tests. The v1 behaviours not
-fixed yet are checked as such (the CLIP threshold truncated to CB bits);
-``test_bug_AS3_sim_gap_clears_accumulator`` (the SIM sums cleared by a
-pause between rows, fixed in P4.2.2) is a strict expected failure where the RTL still has it.
+``sim/Makefile``) says which one is the top level and selects its tests.
+``test_bug_AS3_sim_gap_clears_accumulator`` (the SIM sums cleared by a pause between rows,
+fixed in P4.2.2) is a strict expected failure where the RTL still has it.
 """
 
 from __future__ import annotations
@@ -125,11 +124,36 @@ async def test_bundle_phase_restarts_with_start(dut):
     assert np.array_equal(np.array(got, dtype=np.uint32), expected), "rows from step 0"
 
 
+@only("bundle")
+async def test_bundle_overflow_flag(dut):
+    """P4.2.7: overflow_o is high with the result of a row in which some counter wrapped."""
+    rng = np.random.default_rng(cocotb.RANDOM_SEED)
+    bench = UnitBench(dut, INPUTS)
+    await bench.start()
+    top = (1 << CB) - 1
+    d = 32 * SIMD
+    for wrap in (False, True, False):
+        values = rng.integers(0, top, size=d)                  # below the top: no wrap
+        if wrap:
+            values[int(rng.integers(0, d))] = top
+        acc = ops.counters_from_list(values.astype(np.int64), CB)
+        hv = np.full(d // 32, 0xFFFFFFFF, dtype=np.uint32)     # every counter adds 1
+        flags_ = []
+        await bench.step(start_i=1, en_i=0, valid_i=0)        # a new instruction
+        await bench.next()
+        for c in range(CB):
+            await bench.step(start_i=0, en_i=1, sel_i=1, valid_i=1, a_i=row(acc, c),
+                             b_i=row(hv, 0))
+            flags_.append(bench.get("overflow_o"))
+            await bench.next()
+        assert any(flags_) == wrap, f"wrap {wrap}: overflow_o {flags_}"
+
+
 # --- CLIP --------------------------------------------------------------------------------------
 
 @only("clip")
 async def test_clip_vs_hdcref(dut):
-    """R*CB counter rows give R hypervector rows equal to hdcref clip (v1 threshold rule)."""
+    """R*CB counter rows give R hypervector rows equal to hdcref clip (count > floor(N/2))."""
     rng = np.random.default_rng(cocotb.RANDOM_SEED)
     bench = UnitBench(dut, INPUTS)
     await bench.start()
@@ -147,7 +171,8 @@ async def test_clip_vs_hdcref(dut):
             if bench.get("valid_o"):
                 got += int_to_words(bench.get("result_o"), SIMD)
             await bench.next()
-        expected = ops.clip(acc, n, CB, "v1")
+        # count > floor(N/2) with the whole N (P4.2.7; the core never runs N >= 2**CB)
+        expected = ops.bits_to_hv((ops.counters_to_list(acc, d, CB) > n // 2).astype(np.uint8))
         assert np.array_equal(np.array(got, dtype=np.uint32), expected), f"trial {trial}, N={n}"
 
 

@@ -23,9 +23,14 @@ that ended with done (not changed by one that raises); SEARCH right after any in
 P4.2.5: MEMLD and MEMSTR are instructions (busy until the last beat, then done; an INSTR write
 meanwhile is rejected), with bubbles, backpressure and whole-bank transfers; TLAST_MISMATCH for
 a packet shorter or longer than WSIZE.
+
+P4.2.7: STATUS.overflow (sticky) when a BUNDLE counter wraps; CLIP N >= 2**CB raises
+ILLEGAL_OPERAND; random operands of every opcode against hdcref.isa (all the checks).
 """
 
 from __future__ import annotations
+
+import os
 
 import cocotb
 import numpy as np
@@ -141,8 +146,8 @@ async def test_contract_reject_while_busy(dut):
     assert rm.STATUS_BUSY.get(word) and rm.STATUS_REJECTED.get(word), f"{flags(word)}"
     assert await env.read_reg(rm.INSTR) == rm.Opcode.BUNDLE, "INSTR still reads BUNDLE"
     word = await wait_not_busy(env)
-    assert flags(word) == {"busy": 0, "done": 1, "error": 0, "overflow": 0, "rejected": 1}, \
-        f"after the BUNDLE: {flags(word)}"
+    got = {k: v for k, v in flags(word).items() if k != "overflow"}  # random counters may wrap
+    assert got == {"busy": 0, "done": 1, "error": 0, "rejected": 1}, f"after the BUNDLE: {got}"
     await env.write_reg(rm.STATUS, rm.STATUS_REJECTED.mask())
     assert flags(await status(env))["rejected"] == 0, "W1C clears rejected"
     got = await env.store_region(addr(env, 3, 64), d * cfg.cb // 8)
@@ -587,3 +592,115 @@ async def test_contract_tlast_mismatch(dut):
     exp[6 * cfg.simd:] = long[2 * cfg.simd:]
     assert np.array_equal(await env.store_region(addr(env, 2), 8 * cfg.row_bytes), exp), \
         "the next MEMLD took the leftover beats"
+
+
+# --- P4.2.7 -----------------------------------------------------------------------------------
+
+@cocotb.test()
+async def test_contract_overflow_flag(dut):
+    """STATUS.overflow: 0 after a BUNDLE without a wrap, 1 after one with a wrap (counters wrap
+    modulo 2**CB), still 1 after a later BUNDLE without a wrap, cleared by W1C."""
+    env = await setup(dut)
+    cfg = env.cfg
+    d = 2 * cfg.row_bits
+    top = (1 << cfg.cb) - 1
+    low = ops.counters_from_list(np.ones(d, dtype=np.int64), cfg.cb)
+    full = ops.counters_from_list(np.full(d, top, dtype=np.int64), cfg.cb)
+    hv = env.random_words(d // 32)
+    await env.load_region(addr(env, 0), low)
+    await env.load_region(addr(env, 1), hv)
+    await env.load_region(addr(env, 2), full)
+    await clear_flags(env)
+    for what, rs1, wraps in (("no wrap", addr(env, 0), False), ("wrap", addr(env, 2), True),
+                             ("no wrap after a wrap", addr(env, 0), False)):
+        await env.issue_raw("bundle", addr(env, 3), rs1, addr(env, 1), d=d)   # no W1C between
+        word = await wait_not_busy(env)
+        _, overflow = env.model.bundle(addr(env, 3), rs1, addr(env, 1), d, env.layout)
+        assert overflow == wraps, f"{what}: hdcref says {overflow}"
+        assert flags(word)["overflow"] == int(what != "no wrap"), f"{what}: {flags(word)}"
+    await env.check(addr(env, 3), d * cfg.cb // 8, "counters of the last BUNDLE")
+    await env.write_reg(rm.STATUS, rm.STATUS_OVERFLOW.mask())
+    assert flags(await status(env))["overflow"] == 0, "W1C clears overflow"
+
+
+@cocotb.test()
+async def test_contract_clip_n_range(dut):
+    """CLIP: N = 2**CB - 1 runs (exact), N = 2**CB and N = 2**32 - 1 raise ILLEGAL_OPERAND."""
+    env = await setup(dut)
+    cfg = env.cfg
+    d = 2 * cfg.row_bits
+    top = (1 << cfg.cb) - 1
+    values = env.np_rng.integers(top // 2 - 2, top // 2 + 3, size=d).astype(np.int64)
+    acc = ops.counters_from_list(np.clip(values, 0, top), cfg.cb)
+    await env.load_region(addr(env, 1), acc)
+    await env.load_region(addr(env, 2), env.random_words(d // 32))
+    await env.clip(addr(env, 2), addr(env, 1), top, d)
+    await env.check(addr(env, 2), d // 8, f"CLIP N = {top}")
+    regs_ = {"HVSIZE": d // 8, "RS1": addr(env, 1), "RD": addr(env, 2), "RSIZE": 0, "WSIZE": 0}
+    for n in (top + 1, 0xFFFFFFFF):
+        regs_["RS2"] = n
+        await clear_flags(env)
+        await issue_case(env, "clip", regs_)
+        await expect_exception(env, f"CLIP N = {n:#x}", int(rm.Opcode.CLIP), regs_, 0)
+
+
+@cocotb.test()
+async def test_contract_random_exceptions(dut):
+    """Random operands of every opcode (legal and not): the outcome is the one hdcref.isa
+    predicts: done, or the exception with its code and EXC_INFO."""
+    env = await setup(dut)
+    cfg = env.cfg
+    rng = env.rng
+    row, bank = cfg.row_bytes, cfg.spm_bytes
+    cfg_isa = isa_config(env)
+    ops_ = ["bind", "bundle", "clip", "permute", "sim", "search", "memld", "memstr"]
+    seen = {}
+
+    def size() -> int:
+        r = rng.random()
+        if r < 0.75:
+            return row * rng.choice((1, 2, 3))
+        return rng.choice((0, 4, row // 2, row + 4, bank + row, 2 * bank))
+
+    def address() -> int:
+        r = rng.random()
+        b = rng.randrange(cfg.spm_num)
+        if r < 0.7:
+            return cfg.base(b) + row * rng.randrange(cfg.spm_rows // 64)
+        if r < 0.8:
+            return cfg.base(b) + bank - row * rng.choice((1, 2, 3))      # near the end
+        if r < 0.9:
+            return cfg.base(b) + row * rng.randrange(16) + rng.choice((4, 8))
+        return rng.choice((cfg.spm_num << cfg.aw, 0xFFFFFFF0, (cfg.spm_num + 5) << cfg.aw))
+
+    for case in range(int(os.environ.get("HDC_CASES", "200"))):
+        op = rng.choice(ops_)
+        opcode = rm.Opcode.PERM if op == "permute" else rm.Opcode[op.upper()]
+        hvsize = size()
+        regs_ = {"HVSIZE": hvsize, "RS1": address(), "RS2": address(), "RD": address(),
+                 "RSIZE": size(), "WSIZE": size()}
+        classes = rng.choice((0, 1, 2, 3, 9))
+        if op in ("clip", "permute"):
+            regs_["RS2"] = rng.choice((0, 1, 3, (1 << cfg.cb) - 1, 1 << cfg.cb, 0xFFFFFFFF))
+        if rng.random() < 0.15:                       # exact aliases and overlaps
+            regs_["RD"] = rng.choice((regs_["RS1"], regs_["RS2"], regs_["RS1"] + row))
+        want = isa.check(int(opcode), dict(regs_, HVCLASS=classes), cfg_isa)
+        if op == "memld" and want is None:
+            env.stream.push(env.random_words(regs_["WSIZE"] // 4))
+        await clear_flags(env)
+        await issue_case(env, op, regs_, classes)
+        word = await wait_not_busy(env, max_reads=20000)
+        if want is None:
+            assert flags(word)["done"] == 1 and flags(word)["error"] == 0, \
+                f"case {case}: {op} {regs_} HVCLASS={classes}: legal, STATUS {flags(word)}"
+        else:
+            got = (await env.read_reg(rm.EXC_CODE), await env.read_reg(rm.EXC_INFO))
+            want_info = isa.exc_info(int(opcode), want)
+            assert flags(word)["error"] == 1 and got == (want.code, want_info), \
+                f"case {case}: {op} {regs_} HVCLASS={classes}: {got}, expected {want}"
+        if op == "memstr":
+            env.stream.pending_output()
+        key = "done" if want is None else want.code.name
+        seen[key] = seen.get(key, 0) + 1
+    dut._log.info("random operands: %s", seen)
+    assert len(seen) >= 6, f"too few outcomes covered: {seen}"

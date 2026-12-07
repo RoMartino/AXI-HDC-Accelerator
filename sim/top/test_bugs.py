@@ -1012,9 +1012,9 @@ async def test_bug_A10_bundle_overflow_not_flagged(dut):
     await env.load_region(addr(env, 0), full)
     await env.load_region(addr(env, 1), ones)
     _, overflow = await env.bundle(addr(env, 2), addr(env, 0), addr(env, 1), d)
+    st = await env.status()        # before the store: the v2 driver clears the flags first
     await env.check(addr(env, 2), d * cfg.cb // 8, "the counters wrap to 0")
     control(overflow, "hdcref reports an overflow")
-    st = await env.status()
     verdict(dut._log, "A.10 overflow flag", st is not None and st.overflow,
             signature=not (st is not None and st.overflow),
             observed=f"every counter wrapped to 0: {status_text(st)}")

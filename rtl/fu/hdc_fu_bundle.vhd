@@ -13,6 +13,10 @@
 -- reads the counters. v1 took the CB groups of CN bits of every hypervector word in reverse
 -- order before adding them (the permutation pi, audit A.13), so CLIP(BUNDLE(0, x), 1) = pi(x).
 --
+-- A counter at 2**CB - 1 that adds a 1 wraps to 0 (the defined result, modulo 2**CB); overflow_o
+-- is high with the result of a row in which some counter wrapped (P4.2.7: STATUS.overflow; v1
+-- wrapped silently, audit A.10).
+--
 -- Uniform FU interface (docs/microarchitecture.md section 5). Latency 1.
 -- Port of v1: hdl/FUs/bundling_unit.vhd, the BUNDLE operands of
 -- Controllers/mappings.vhd:177-185 and the BUNDLE stage 2 of Controllers/pipeline_ctrl.vhd:170.
@@ -42,6 +46,7 @@ entity hdc_fu_bundle is
     result_o    : out std_logic_vector(32*SIMD-1 downto 0);    -- updated counter row
     valid_o     : out std_logic;
     done_o      : out std_logic;
+    overflow_o  : out std_logic;                               -- a counter of the row wrapped
     v1_stall_i  : in  std_logic;
     v1_replay_i : in  std_logic
   );
@@ -59,6 +64,8 @@ architecture rtl of hdc_fu_bundle is
   signal phase         : integer := 0;
   signal step          : boolean;
   signal valid_r       : std_logic := '0';
+  signal wrap          : std_logic;                            -- a counter wraps in this step
+  signal overflow_r    : std_logic := '0';
 
 begin
 
@@ -68,23 +75,30 @@ begin
 
   step <= en_i = '1' and v1_stall_i = '0' and (valid_i = '1' or v1_replay_i = '1');
 
-  -- New counter values: the operand counter, plus one where the hypervector bit is set.
+  -- New counter values: the operand counter, plus one where the hypervector bit is set; a
+  -- counter at all ones that adds a 1 wraps.
   adders : process (all)
+    variable c : std_logic_vector(COUNTER_BITS-1 downto 0);
+    variable w : std_logic;
   begin
     counters_next <= counters_reg;
+    w := '0';
     if step then
       for i in 0 to SIMD-1 loop
         for k in 0 to CN-1 loop
-          counters_next((i*CN + k + 1)*COUNTER_BITS - 1 downto (i*CN + k)*COUNTER_BITS) <=
-            counters(32*i + COUNTER_BITS*(k+1) - 1 downto 32*i + COUNTER_BITS*k);
+          c := counters(32*i + COUNTER_BITS*(k+1) - 1 downto 32*i + COUNTER_BITS*k);
+          counters_next((i*CN + k + 1)*COUNTER_BITS - 1 downto (i*CN + k)*COUNTER_BITS) <= c;
           if hv(offset(i) + k) = '1' then
             counters_next((i*CN + k + 1)*COUNTER_BITS - 1 downto (i*CN + k)*COUNTER_BITS) <=
-              std_logic_vector(unsigned(counters(32*i + COUNTER_BITS*(k+1) - 1
-                                                 downto 32*i + COUNTER_BITS*k)) + 1);
+              std_logic_vector(unsigned(c) + 1);
+            if c = (c'range => '1') then
+              w := '1';
+            end if;
           end if;
         end loop;
       end loop;
     end if;
+    wrap <= w;
   end process;
 
   -- The counters are cleared by rst_ni; result_o is not (as in v1): it keeps its value while
@@ -138,13 +152,16 @@ begin
   stage2 : process (clk_i, rst_ni)
   begin
     if rst_ni = '0' then
-      valid_r <= '0';
+      valid_r    <= '0';
+      overflow_r <= '0';
     elsif rising_edge(clk_i) then
-      valid_r <= valid_i;
+      valid_r    <= valid_i;
+      overflow_r <= wrap;
     end if;
   end process;
 
   valid_o    <= valid_r;
+  overflow_o <= overflow_r;
   done_o     <= '0';
 
 end architecture;

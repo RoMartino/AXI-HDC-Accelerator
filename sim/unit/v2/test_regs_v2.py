@@ -26,6 +26,7 @@ class Regs:
     """Clock, reset, core-side inputs and a cycle-exact AXI4-Lite driver."""
 
     CORE_INPUTS = ("busy_i", "running_i", "done_set_i", "exc_set_i", "exc_code_i", "exc_info_i",
+                   "overflow_set_i", "search_set_i", "search_dist_i", "search_idx_i",
                    "perf_bundle_i", "perf_bind_i", "perf_sim_i", "perf_clip_i", "perf_perm_i",
                    "perf_search_i")
 
@@ -239,3 +240,19 @@ async def test_regs_illegal_instruction(dut):
         await regs.write(rm.STATUS, rm.STATUS_ERROR.mask())
     task.kill()
     assert pulses == [rm.Opcode.SIM], f"only the legal opcode was passed to the core: {pulses}"
+
+
+# --- P4.2.7 -----------------------------------------------------------------------------------
+
+@cocotb.test()
+async def test_regs_overflow_sticky_set_wins(dut):
+    """STATUS.overflow: set by a pulse, kept, cleared by W1C; a set in the W1C cycle wins."""
+    regs = await setup(dut)
+    await regs.pulse("overflow_set_i")
+    assert rm.STATUS_OVERFLOW.get(await regs.read(rm.STATUS)) == 1
+    await regs.write(rm.STATUS, rm.STATUS_DONE.mask())
+    assert rm.STATUS_OVERFLOW.get(await regs.read(rm.STATUS)) == 1, "W1C of another flag"
+    await regs.write(rm.STATUS, rm.STATUS_OVERFLOW.mask())
+    assert rm.STATUS_OVERFLOW.get(await regs.read(rm.STATUS)) == 0, "W1C clears it"
+    await regs.write(rm.STATUS, rm.STATUS_OVERFLOW.mask(), during={"overflow_set_i": 1})
+    assert rm.STATUS_OVERFLOW.get(await regs.read(rm.STATUS)) == 1, "set in the W1C cycle wins"

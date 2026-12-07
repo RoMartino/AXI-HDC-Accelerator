@@ -379,7 +379,13 @@ begin
               end if;
             end loop;
           end if;
-          -- ILLEGAL_OPERAND: SEARCH over no class (CLIP N: P4.2.7)
+          -- ILLEGAL_OPERAND: CLIP with N >= 2**CB (N does not fit a counter), SEARCH over no
+          -- class
+          if code = EXC_CODE_NONE and v_instr_rep(OPCODE_CLIP_BIT) = '1' and
+             unsigned(v_rs2(31 downto COUNTER_BITS)) /= 0 then
+            code := EXC_CODE_ILLEGAL_OPERAND;
+            opnd := EXC_OPERAND_RS2;
+          end if;
           if code = EXC_CODE_NONE and roles(1) = CLASSES and unsigned(v_hvclass) = 0 then
             code := EXC_CODE_ILLEGAL_OPERAND;
             opnd := EXC_OPERAND_HVCLASS;

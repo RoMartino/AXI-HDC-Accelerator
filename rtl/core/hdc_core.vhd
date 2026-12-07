@@ -50,6 +50,7 @@ entity hdc_core is
     exc_set_o         : out std_logic;                  -- an exception (pulse)
     exc_code_o        : out std_logic_vector(15 downto 0);
     exc_info_o        : out std_logic_vector(11 downto 0);
+    overflow_set_o    : out std_logic;                  -- a BUNDLE counter wrapped (pulse)
     search_set_o      : out std_logic;                  -- a SEARCH writes its result (pulse)
     search_dist_o     : out std_logic_vector(31 downto 0);
     search_idx_o      : out std_logic_vector(31 downto 0);
@@ -180,7 +181,7 @@ begin
       clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => bundle_en, sel_i => bundle_sel,
       valid_i => bundle_valid, last_i => '0', scalar_i => (others => '0'),
       a_i => rdata0, b_i => rdata1, result_o => bundle_res, valid_o => bundle_wr, done_o => open,
-      v1_stall_i => stall, v1_replay_i => replay);
+      overflow_o => overflow_set_o, v1_stall_i => stall, v1_replay_i => replay);
 
   u_fu_clip : entity work.hdc_fu_clip
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)

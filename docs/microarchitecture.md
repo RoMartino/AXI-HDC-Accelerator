@@ -1010,3 +1010,18 @@ P4.2.10 (the reason is in the P4.2 report).
   results-only harness has no reference left (v1 keeps the pi layout) and is retired (its
   targets run at commit `c03edc1`).
 * **Timing.** Unchanged (the reversal was wiring).
+
+### 11.7 P4.2.7: STATUS.overflow, the CLIP threshold
+
+* **Overflow.** `hdc_fu_bundle` marks the rows in which a counter at all ones adds a 1 (it wraps
+  to 0, the defined result modulo 2^CB) and raises `overflow_o` with that row's result; the
+  register file sets the sticky STATUS.overflow (W1C, set wins over clear). v1 wrapped silently
+  (A.10), so a class with too many samples became a wrong prototype without a trace.
+* **CLIP threshold.** N >= 2^CB raises ILLEGAL_OPERAND (operand RS2) at issue: N does not fit a
+  counter, so the majority of N vectors is not defined on CB-bit counters. `hdc_fu_clip` now
+  compares each counter with floor(N/2) on all its bits (v1 truncated floor(N/2) to CB bits, so
+  N = 2^(CB+1) + 4 clipped with threshold 2); with the check it only ever sees N < 2^CB, but the
+  unit is exact on its own.
+* With this fix every check of `python/hdcref/isa.py` is in the RTL: `test_contract_random_
+  exceptions` compares random operands of every opcode with it (200 cases per run).
+* **Timing.** Unchanged.

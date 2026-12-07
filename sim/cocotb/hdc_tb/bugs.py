@@ -138,6 +138,9 @@ EXPECTED_FAILURES: Dict[str, Set[str]] = {
         "test_bug_AS4_memld_tlast_before_wsize",
         # P4.2.6: natural counter layout, the same bit order in BUNDLE and CLIP (pi removed)
         "test_bug_A13_pi_counter_layout",
+        # P4.2.7: STATUS.overflow when a BUNDLE counter wraps; CLIP N >= 2**CB is ILLEGAL_OPERAND
+        "test_bug_A10_bundle_overflow_not_flagged",
+        "test_bug_A10_clip_threshold_truncated",
     },
     # The lockstep harness (sim/lockstep) has the outputs of v1.
     "lockstep": set(V1_EXPECTED_FAILURES),
@@ -166,11 +169,10 @@ SIMULATION_FATAL: Dict[str, Dict[str, str]] = {
 PENDING_V2: Dict[str, Set[str]] = {
     # Parts of the v2 contract that rtl/ does not implement yet: the fix that adds one removes
     # its name, and from then on the test bench uses or compares it.
-    "v2": {
-        "bundle overflow",      # STATUS.overflow after BUNDLE (P4.2.7; test_golden.py)
-    },
+    # P4.2.7 implemented the last one (STATUS.overflow after BUNDLE).
+    "v2": set(),
 }
-"""Parts of the v2 contract not implemented yet, per RTL."""
+"""Parts of the v2 contract not implemented yet, per RTL (used by test_golden.py)."""
 
 
 def rtl() -> str:

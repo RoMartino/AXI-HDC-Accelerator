@@ -500,6 +500,7 @@ Each test enters with the fix that implements its part:
 | Fix | Tests |
 |---|---|
 | P4.2.1 | `test_contract_status_done_w1c`, `test_contract_busy_visible_after_write_response`, `test_contract_reject_while_busy`, `test_contract_operands_captured`; `test_regs_done_sticky_set_wins`, `test_regs_instr_accept_and_reject` |
+| P4.2.7 | `test_contract_overflow_flag` (sticky across a later BUNDLE without wrap, W1C), `test_contract_clip_n_range` (2^CB - 1 runs, 2^CB and 2^32 - 1 raise), `test_contract_random_exceptions` (`CASES` random operand sets of every opcode vs `hdcref.isa`, every outcome covered); `test_regs_overflow_sticky_set_wins`; FU test `test_bundle_overflow_flag` |
 | P4.2.5 | `test_contract_transfers_are_instructions` (MEMLD waiting for data with busy, INSTR rejected meanwhile, bubbles and backpressure, whole-bank transfers), `test_contract_tlast_mismatch` (short and long packets, beats written, leftover beats taken by the next MEMLD) |
 | P4.2.2 | `test_contract_search_registers` (SEARCH_IDX/DIST = hdcref for R = 1, 2, 3; unchanged by a SEARCH that raises; SEARCH right after every other instruction); FU tests of SIM (class tags, `start_i`) and SEARCH (model with `start_i`, first minimum across two instructions) |
 | P4.2.4 | `test_contract_rows_and_alignment` (sizes and alignment per operand vs `hdcref.isa`), `test_contract_whole_bank_footprints`, `test_contract_perm_any_k` (k up to 2^32 - 1, R = 3 and R = 1) |

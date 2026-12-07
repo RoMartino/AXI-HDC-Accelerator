@@ -84,6 +84,7 @@ entity hdc_axil_regs is
     exc_set_i       : in  std_logic;                        -- an instruction raised (pulse)
     exc_code_i      : in  std_logic_vector(15 downto 0);    -- its EXC_CODE
     exc_info_i      : in  std_logic_vector(11 downto 0);    -- its EXC_INFO (operand & opcode)
+    overflow_set_i  : in  std_logic;                        -- a BUNDLE counter wrapped (pulse)
     search_set_i    : in  std_logic;                        -- a SEARCH ends (pulse)
     search_dist_i   : in  std_logic_vector(31 downto 0);    -- its distance and index
     search_idx_i    : in  std_logic_vector(31 downto 0);
@@ -130,7 +131,7 @@ architecture rtl of hdc_axil_regs is
   signal control     : word_t;                                -- only the rw bits are stored
   signal instr_pulse : word_t;                                -- accepted opcode, one cycle
   signal instr_last  : word_t;                                -- last accepted opcode
-  signal st_done, st_rejected, st_error : std_logic;
+  signal st_done, st_rejected, st_error, st_overflow : std_logic;
   signal exc_code : std_logic_vector(EXC_CODE_WIDTH-1 downto 0);
   signal exc_info : std_logic_vector(EXC_INFO_OPERAND_MSB downto 0);
   signal search_dist, search_idx : word_t;
@@ -219,6 +220,7 @@ begin
   ---------------------------------------------------------------------------------------------
   write_regs : process (s_axi_aclk_i)
     variable instr_write, clear_done, clear_rejected, set_rejected, clear_error : boolean;
+    variable clear_overflow : boolean;
     variable set_error : boolean;
     variable new_code  : std_logic_vector(EXC_CODE_WIDTH-1 downto 0);
     variable new_info  : std_logic_vector(EXC_INFO_OPERAND_MSB downto 0);
@@ -240,6 +242,7 @@ begin
         st_done     <= '0';
         st_rejected <= '0';
         st_error    <= '0';
+        st_overflow <= '0';
         exc_code    <= (others => '0');
         exc_info    <= (others => '0');
         search_dist <= REG_SEARCH_DIST_RESET;
@@ -253,6 +256,7 @@ begin
         clear_done     := false;
         clear_rejected := false;
         clear_error    := false;
+        clear_overflow := false;
         if reg_wren = '1' then
           case widx is
             when REG_HVSIZE_INDEX  => hvsize  <= merge(hvsize, s_axi_wdata_i, s_axi_wstrb_i);
@@ -272,6 +276,7 @@ begin
               clear_done     := value(STATUS_DONE_BIT) = '1';
               clear_rejected := value(STATUS_REJECTED_BIT) = '1';
               clear_error    := value(STATUS_ERROR_BIT) = '1';
+              clear_overflow := value(STATUS_OVERFLOW_BIT) = '1';
             when others =>
               null;                                         -- read-only or reserved
           end case;
@@ -318,6 +323,11 @@ begin
           st_rejected <= '1';
         elsif clear_rejected then
           st_rejected <= '0';
+        end if;
+        if overflow_set_i = '1' then
+          st_overflow <= '1';
+        elsif clear_overflow then
+          st_overflow <= '0';
         end if;
       end if;
     end if;
@@ -386,6 +396,7 @@ begin
     status(STATUS_BUSY_BIT)     := busy_i;
     status(STATUS_DONE_BIT)     := st_done;
     status(STATUS_ERROR_BIT)    := st_error;
+    status(STATUS_OVERFLOW_BIT) := st_overflow;
     status(STATUS_REJECTED_BIT) := st_rejected;
     idx := to_integer(unsigned(axi_araddr(ADDR_LSB + OPT_MEM_ADDR_BITS downto ADDR_LSB)));
     case idx is
