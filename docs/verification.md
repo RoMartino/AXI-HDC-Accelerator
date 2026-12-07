@@ -499,13 +499,18 @@ Each test enters with the fix that implements its part:
 | Fix | Tests |
 |---|---|
 | P4.2.1 | `test_contract_status_done_w1c`, `test_contract_busy_visible_after_write_response`, `test_contract_reject_while_busy`, `test_contract_operands_captured`; `test_regs_done_sticky_set_wins`, `test_regs_instr_accept_and_reject` |
+| P4.2.3 | `test_contract_exceptions` (25 cases: every code and operand, predicted by `hdcref.isa`; scratchpad and stream untouched, nothing runs later), `test_contract_allowed_aliases_run`, `test_contract_first_exception_kept`, `test_contract_illegal_instruction`; `test_regs_exception_first_wins_and_clears_with_error`, `test_regs_illegal_instruction` |
 
 The bug reproductions (section 7) and the BSC suite (section 12) also run on v2 hardware with
 `V1SafeProtocol`: it recognises v2 by the ID register, then reads STATUS and the exception and
 search registers for `status()` and does not write INTERRUPT (reserved in v2).
-`PENDING_V2_OUTPUTS` in `sim/cocotb/hdc_tb/bugs.py` lists the status outputs `rtl/` does not
-drive yet (BUNDLE overflow, SEARCH distance): the golden-vector test counts them as not
-observed until the fix that adds them removes the name.
+`PENDING_V2` in `sim/cocotb/hdc_tb/bugs.py` lists the parts of the contract `rtl/` does not
+implement yet (BUNDLE overflow, SEARCH distance, HVCLASS counting classes): the golden-vector
+test counts those outputs as not observed, and the protocol writes HVCLASS in bytes, until the
+fix that adds them removes the name.
+
+`python/hdcref/isa.py` (P4.2.3) is the executable form of the operand checks (codes, priority,
+operands from `hdcref.regmap`); `python/tests/test_isa.py` pins it with hand-written cases.
 
 ## 14. To be completed
 

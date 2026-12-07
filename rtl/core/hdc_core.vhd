@@ -47,6 +47,9 @@ entity hdc_core is
     busy_o            : out std_logic;                  -- v1 busy (issue cycle to last read)
     status_busy_o     : out std_logic;                  -- STATUS.busy
     running_o         : out std_logic;                  -- an accepted instruction runs
+    exc_set_o         : out std_logic;                  -- an exception (pulse)
+    exc_code_o        : out std_logic_vector(15 downto 0);
+    exc_info_o        : out std_logic_vector(11 downto 0);
     done_set_o        : out std_logic;                  -- an instruction ended (pulse)
     load_store_busy_o : out std_logic;
     -- AXI4-Stream
@@ -69,7 +72,6 @@ architecture rtl of hdc_core is
   signal state                                     : std_logic_vector(1 downto 0);
   signal exec, busy, busy_lat                      : std_logic;
   signal opcode                                    : std_logic_vector(7 downto 0);
-  signal exc_code                                  : std_logic_vector(31 downto 0);  -- not stored (v1); P4.2.3
   signal rs1_bank, rs2_bank, rd_bank               : std_logic_vector(SPM_NUM-1 downto 0);
   signal rs1_dec, rs2_dec, rd_dec                  : std_logic_vector(SPM_NUM-1 downto 0);
   signal c_hvsize, c_rs1, c_rs2, c_rd, c_hvclass   : std_logic_vector(31 downto 0);
@@ -107,7 +109,8 @@ begin
   busy_o <= busy;
 
   u_issue : entity work.hdc_issue
-    generic map (SPM_NUM => SPM_NUM, ADDR_WIDTH => ADDR_WIDTH, SIMD => SIMD)
+    generic map (SPM_NUM => SPM_NUM, ADDR_WIDTH => ADDR_WIDTH, SIMD => SIMD,
+                 COUNTER_BITS => COUNTER_BITS)
     port map (
       clk_i => clk_i, rst_ni => rst_ni,
       hvsize_i => hvsize_i, rs1_i => rs1_i, rs2_i => rs2_i, rd_i => rd_i, hvclass_i => hvclass_i,
@@ -117,7 +120,8 @@ begin
       seq_next_i => seq_next, seq_busy_i => seq_busy,
       state_o => state, exec_o => exec, busy_o => busy, busy_lat_o => busy_lat,
       status_busy_o => status_busy_o, running_o => running_o, done_set_o => done_set_o,
-      opcode_o => opcode, exc_code_o => exc_code,
+      opcode_o => opcode, exc_set_o => exc_set_o, exc_code_o => exc_code_o,
+      exc_info_o => exc_info_o,
       rs1_bank_o => rs1_bank, rs2_bank_o => rs2_bank, rd_bank_o => rd_bank,
       rs1_dec_o => rs1_dec, rs2_dec_o => rs2_dec, rd_dec_o => rd_dec,
       bundle_en_o => bundle_en, bind_en_o => bind_en, sim_en_o => sim_en,

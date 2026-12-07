@@ -335,7 +335,8 @@ class HdcEnv:
         if d is not None:
             await self.set_hvsize(d)
         if classes is not None:
-            await self.write_reg(regs.HVCLASS, classes * (d or 8 * (self._hvsize or 0)) // 8)
+            await self.write_reg(regs.HVCLASS,
+                                 self.protocol.hvclass(classes, d or 8 * (self._hvsize or 0)))
         await self.write_reg(regs.RD, rd)
         await self.write_reg(regs.RS1, rs1)
         await self.write_reg(regs.RS2, rs2)

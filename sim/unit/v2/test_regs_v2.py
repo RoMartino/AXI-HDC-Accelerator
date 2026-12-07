@@ -25,8 +25,9 @@ AW = int(os.environ.get("HDC_AW") or 16)
 class Regs:
     """Clock, reset, core-side inputs and a cycle-exact AXI4-Lite driver."""
 
-    CORE_INPUTS = ("busy_i", "running_i", "done_set_i", "perf_bundle_i", "perf_bind_i",
-                   "perf_sim_i", "perf_clip_i", "perf_perm_i", "perf_search_i")
+    CORE_INPUTS = ("busy_i", "running_i", "done_set_i", "exc_set_i", "exc_code_i", "exc_info_i",
+                   "perf_bundle_i", "perf_bind_i", "perf_sim_i", "perf_clip_i", "perf_perm_i",
+                   "perf_search_i")
 
     def __init__(self, dut) -> None:
         self.dut = dut
@@ -176,3 +177,65 @@ async def test_regs_instr_accept_and_reject(dut):
     dut.running_i.value = 0
     await regs.write(rm.STATUS, rm.STATUS_REJECTED.mask())
     assert await regs.read(rm.STATUS) == 0, "W1C clears rejected"
+
+
+# --- P4.2.3 -----------------------------------------------------------------------------------
+
+async def exception(regs: Regs, code: int, info: int) -> None:
+    """One exception reported by the core (one-cycle pulse with its code and info)."""
+    regs.dut.exc_code_i.value = code
+    regs.dut.exc_info_i.value = info
+    await regs.pulse("exc_set_i")
+
+
+async def error_state(regs: Regs):
+    word = await regs.read(rm.STATUS)
+    return (rm.STATUS_ERROR.get(word), await regs.read(rm.EXC_CODE),
+            await regs.read(rm.EXC_INFO))
+
+
+@cocotb.test()
+async def test_regs_exception_first_wins_and_clears_with_error(dut):
+    """EXC_CODE/EXC_INFO keep the first exception; W1C of error clears them; set wins."""
+    regs = await setup(dut)
+    assert await error_state(regs) == (0, 0, 0)
+    await exception(regs, rm.ExcCode.ILLEGAL_ADDRESS, 0x201)
+    assert await error_state(regs) == (1, rm.ExcCode.ILLEGAL_ADDRESS, 0x201)
+    await exception(regs, rm.ExcCode.READ_SAME_SCRATCHPAD, 0x310)
+    assert await error_state(regs) == (1, rm.ExcCode.ILLEGAL_ADDRESS, 0x201), "first one kept"
+    await regs.write(rm.STATUS, rm.STATUS_DONE.mask() | rm.STATUS_REJECTED.mask())
+    assert await error_state(regs) == (1, rm.ExcCode.ILLEGAL_ADDRESS, 0x201), "W1C of other flags"
+    await regs.write(rm.STATUS, rm.STATUS_ERROR.mask())
+    assert await error_state(regs) == (0, 0, 0), "cleared together with error"
+    await exception(regs, rm.ExcCode.SCRATCHPAD_OVERFLOW, 0x402)
+    dut.exc_code_i.value = rm.ExcCode.WRITE_SAME_SCRATCHPAD
+    dut.exc_info_i.value = 0x404
+    await regs.write(rm.STATUS, rm.STATUS_ERROR.mask(), during={"exc_set_i": 1})
+    assert await error_state(regs) == (1, rm.ExcCode.WRITE_SAME_SCRATCHPAD, 0x404), \
+        "an exception in the cycle of the clearing write is recorded"
+
+
+@cocotb.test()
+async def test_regs_illegal_instruction(dut):
+    """Any INSTR value but the eight opcodes: ILLEGAL_INSTRUCTION, no pulse, INSTR unchanged."""
+    regs = await setup(dut)
+    pulses = []
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.s_axi_aclk_i)
+            await ReadOnly()
+            if int(dut.instr_o.value):
+                pulses.append(int(dut.instr_o.value))
+
+    task = cocotb.start_soon(watch())
+    await regs.write(rm.INSTR, rm.Opcode.SIM)
+    for value in (0, 0x03, 0x81, 0x100, 0x101, 0xFFFFFFFF):
+        await regs.write(rm.INSTR, value)
+        assert await regs.read(rm.INSTR) == rm.Opcode.SIM, f"{value:#x}: INSTR unchanged"
+        assert await error_state(regs) == (1, rm.ExcCode.ILLEGAL_INSTRUCTION,
+                                           rm.EXC_INFO_OPERAND.put(rm.ExcOperand.INSTR)), \
+            f"{value:#x}: ILLEGAL_INSTRUCTION, EXC_INFO.opcode 0"
+        await regs.write(rm.STATUS, rm.STATUS_ERROR.mask())
+    task.kill()
+    assert pulses == [rm.Opcode.SIM], f"only the legal opcode was passed to the core: {pulses}"

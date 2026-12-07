@@ -6,17 +6,21 @@
 --
 --   0x00 HVSIZE  0x08 RS1  0x0C RS2  0x10 RD  0x18 HVCLASS  0x20 RSIZE  0x24 WSIZE  0x7C TEST
 --                read/write operand registers
---   0x14 INSTR   writing it issues an instruction: if the core is not running one the value is
---                passed to the core as a one-cycle pulse (instr_o) and becomes the value INSTR
---                reads (the last accepted opcode); if it is, the write is rejected: nothing
---                changes except STATUS.rejected
+--   0x14 INSTR   writing it issues an instruction: if the core is running one, the write is
+--                rejected (nothing changes except STATUS.rejected); otherwise, if the value is
+--                one of the eight opcodes it is passed to the core as a one-cycle pulse
+--                (instr_o) and becomes the value INSTR reads (the last accepted opcode), and
+--                any other value raises ILLEGAL_INSTRUCTION here (INSTR keeps its value)
 --   0x2C SIMD, 0x30 SPM_NUM, 0x4C ID, 0x50 VERSION, 0x54 CONFIG: read-only identity
 --   0x34-0x48 PERF_*: performance counters (read only)
 --   0x58 STATUS  busy (live) and the sticky flags done, error, overflow, rejected: set by the
 --                hardware, cleared by writing 1 (W1C); a flag set in the same cycle as a write
 --                that clears it stays set
 --   0x5C CONTROL irq_en_done, irq_en_error (read/write); soft_reset, perf_clear (P4.2.8/9)
---   0x60 EXC_CODE, 0x64 SEARCH_DIST, 0x68 SEARCH_IDX, 0x6C EXC_INFO: read only (P4.2.3, P4.2.2)
+--   0x60 EXC_CODE, 0x6C EXC_INFO: the first exception since STATUS.error was cleared (captured
+--                when error goes to 1, or when an exception comes in the cycle of the write
+--                that clears it), cleared with error: EXC_CODE /= 0 if and only if error = 1
+--   0x64 SEARCH_DIST, 0x68 SEARCH_IDX: read only (P4.2.2)
 --   other words (HVTYPE 0x04, HDC_REQ 0x1C, INTERRUPT 0x28, 0x70-0x78): reserved, read 0
 --
 -- Writes to read-only or reserved words are ignored. The AXI4-Lite channels are the v1 ones,
@@ -76,6 +80,9 @@ entity hdc_axil_regs is
     busy_i          : in  std_logic;                        -- STATUS.busy
     running_i       : in  std_logic;                        -- an accepted instruction runs
     done_set_i      : in  std_logic;                        -- an instruction ended (pulse)
+    exc_set_i       : in  std_logic;                        -- an instruction raised (pulse)
+    exc_code_i      : in  std_logic_vector(15 downto 0);    -- its EXC_CODE
+    exc_info_i      : in  std_logic_vector(11 downto 0);    -- its EXC_INFO (operand & opcode)
     done_o          : out std_logic;                        -- STATUS.done
     -- performance counters from the core
     perf_bundle_i   : in  std_logic_vector(31 downto 0);
@@ -119,10 +126,22 @@ architecture rtl of hdc_axil_regs is
   signal control     : word_t;                                -- only the rw bits are stored
   signal instr_pulse : word_t;                                -- accepted opcode, one cycle
   signal instr_last  : word_t;                                -- last accepted opcode
-  signal st_done, st_rejected : std_logic;
+  signal st_done, st_rejected, st_error : std_logic;
+  signal exc_code : std_logic_vector(EXC_CODE_WIDTH-1 downto 0);
+  signal exc_info : std_logic_vector(EXC_INFO_OPERAND_MSB downto 0);
   signal perf        : perf_t;
 
   constant ZERO_WORD : word_t := (others => '0');
+
+  -- the value written to INSTR is one of the eight one-hot opcodes
+  function legal_opcode(v : std_logic_vector) return boolean is
+  begin
+    return unsigned(v(v'high downto OPCODE_WIDTH)) = 0 and
+           (v(OPCODE_WIDTH-1 downto 0) = OPCODE_BIND or v(OPCODE_WIDTH-1 downto 0) = OPCODE_BUNDLE or
+            v(OPCODE_WIDTH-1 downto 0) = OPCODE_CLIP or v(OPCODE_WIDTH-1 downto 0) = OPCODE_PERM or
+            v(OPCODE_WIDTH-1 downto 0) = OPCODE_SIM or v(OPCODE_WIDTH-1 downto 0) = OPCODE_SEARCH or
+            v(OPCODE_WIDTH-1 downto 0) = OPCODE_MEMLD or v(OPCODE_WIDTH-1 downto 0) = OPCODE_MEMSTR);
+  end function;
 
   -- byte-strobed write of a register
   function merge(old, data, strb : std_logic_vector) return std_logic_vector is
@@ -194,7 +213,10 @@ begin
   -- wins.
   ---------------------------------------------------------------------------------------------
   write_regs : process (s_axi_aclk_i)
-    variable instr_write, clear_done, clear_rejected, set_rejected : boolean;
+    variable instr_write, clear_done, clear_rejected, set_rejected, clear_error : boolean;
+    variable set_error : boolean;
+    variable new_code  : std_logic_vector(EXC_CODE_WIDTH-1 downto 0);
+    variable new_info  : std_logic_vector(EXC_INFO_OPERAND_MSB downto 0);
     variable value : word_t;
   begin
     if rising_edge(s_axi_aclk_i) then
@@ -212,10 +234,14 @@ begin
         instr_last  <= REG_INSTR_RESET;
         st_done     <= '0';
         st_rejected <= '0';
+        st_error    <= '0';
+        exc_code    <= (others => '0');
+        exc_info    <= (others => '0');
       else
         instr_write    := false;
         clear_done     := false;
         clear_rejected := false;
+        clear_error    := false;
         if reg_wren = '1' then
           case widx is
             when REG_HVSIZE_INDEX  => hvsize  <= merge(hvsize, s_axi_wdata_i, s_axi_wstrb_i);
@@ -234,20 +260,42 @@ begin
               value := merge(ZERO_WORD, s_axi_wdata_i, s_axi_wstrb_i);
               clear_done     := value(STATUS_DONE_BIT) = '1';
               clear_rejected := value(STATUS_REJECTED_BIT) = '1';
+              clear_error    := value(STATUS_ERROR_BIT) = '1';
             when others =>
               null;                                         -- read-only or reserved
           end case;
         end if;
-        -- INSTR: accept or reject (an opcode pulse still in flight counts as running)
+        -- INSTR: reject (an opcode pulse still in flight counts as running), raise
+        -- ILLEGAL_INSTRUCTION, or accept. The core reports the exceptions of its checks.
         set_rejected := false;
+        set_error    := exc_set_i = '1';
+        new_code     := exc_code_i;
+        new_info     := exc_info_i;
         if instr_write then
+          value := merge(ZERO_WORD, s_axi_wdata_i, s_axi_wstrb_i);
           if running_i = '1' or unsigned(instr_pulse) /= 0 then
             set_rejected := true;
+          elsif not legal_opcode(value) then
+            set_error := true;
+            new_code  := EXC_CODE_ILLEGAL_INSTRUCTION;
+            new_info  := EXC_OPERAND_INSTR & x"00";              -- no opcode is shown
           else
-            value       := merge(ZERO_WORD, s_axi_wdata_i, s_axi_wstrb_i);
             instr_pulse <= value;
             instr_last  <= value;
           end if;
+        end if;
+        -- error, EXC_CODE, EXC_INFO: the first exception is kept until error is cleared; one that
+        -- comes in the cycle of the clearing write wins and is recorded
+        if set_error then
+          st_error <= '1';
+          if st_error = '0' or clear_error then
+            exc_code <= new_code;
+            exc_info <= new_info;
+          end if;
+        elsif clear_error then
+          st_error <= '0';
+          exc_code <= (others => '0');
+          exc_info <= (others => '0');
         end if;
         -- sticky flags: set wins over clear
         if done_set_i = '1' then
@@ -324,9 +372,9 @@ begin
     variable status : word_t;
   begin
     status := (others => '0');
-    -- a flag set in this cycle reads 1 already: busy falls together with the rise of done
     status(STATUS_BUSY_BIT)     := busy_i;
-    status(STATUS_DONE_BIT)     := st_done or done_set_i;
+    status(STATUS_DONE_BIT)     := st_done;
+    status(STATUS_ERROR_BIT)    := st_error;
     status(STATUS_REJECTED_BIT) := st_rejected;
     idx := to_integer(unsigned(axi_araddr(ADDR_LSB + OPT_MEM_ADDR_BITS downto ADDR_LSB)));
     case idx is
@@ -346,6 +394,12 @@ begin
       when REG_CONFIG_INDEX  => reg_out <= CONFIG_WORD;
       when REG_STATUS_INDEX  => reg_out <= status;
       when REG_CONTROL_INDEX => reg_out <= control;
+      when REG_EXC_CODE_INDEX =>
+        reg_out <= (others => '0');
+        reg_out(EXC_CODE_CODE_MSB downto EXC_CODE_CODE_LSB) <= exc_code;
+      when REG_EXC_INFO_INDEX =>
+        reg_out <= (others => '0');
+        reg_out(EXC_INFO_OPERAND_MSB downto EXC_INFO_OPCODE_LSB) <= exc_info;
       when REG_TEST_INDEX    => reg_out <= test;
       when others            => reg_out <= (others => '0');      -- reserved, or not yet driven
     end case;

@@ -8,6 +8,11 @@ the bug reproductions (``test_bugs.py``), which check the audit defects one by o
 
 P4.2.1: STATUS (busy, sticky done and rejected, W1C), INSTR reads the last accepted opcode, an
 instruction written while busy is rejected and changes nothing, operands captured at issue.
+
+P4.2.3: every exception code with its operand (EXC_CODE, EXC_INFO) for the operands of each
+opcode, predicted by ``hdcref.isa``; an instruction that raises does not touch the scratchpad,
+the core is idle again and the instruction never runs later; EXC_CODE/EXC_INFO keep the first
+exception until STATUS.error is cleared; ILLEGAL_INSTRUCTION leaves INSTR unchanged.
 """
 
 from __future__ import annotations
@@ -16,7 +21,8 @@ import cocotb
 import numpy as np
 from cocotb.triggers import RisingEdge
 from hdc_tb import HdcEnv, is_v2_hardware
-from hdcref import ops
+from hdc_tb.bugs import pending
+from hdcref import isa, ops
 from hdcref import regmap as rm
 
 # --- helpers ------------------------------------------------------------------------------------
@@ -163,3 +169,182 @@ async def test_contract_operands_captured(dut):
     assert np.array_equal(got, ops.bundle(acc, hv, cfg.cb, env.layout)[0]), "BUNDLE result"
     assert np.array_equal(await env.store_region(addr(env, 2), d * cfg.cb // 8), canary), \
         "the RD written during the BUNDLE untouched"
+
+
+# --- P4.2.3 -----------------------------------------------------------------------------------
+
+def isa_config(env: HdcEnv) -> isa.Config:
+    return isa.Config(simd=env.cfg.simd, spm_num=env.cfg.spm_num, cb=env.cfg.cb, aw=env.cfg.aw)
+
+
+def hvclass_value(env: HdcEnv, classes: int, d: int) -> int:
+    """HVCLASS as the RTL under test reads it (bytes until P4.2.2, then classes)."""
+    return classes * d // 8 if pending("hvclass count") else classes
+
+
+async def issue_case(env: HdcEnv, op: str, regs_: dict, classes: int = 0) -> None:
+    """Write every operand register and the opcode (no wait)."""
+    d = 8 * regs_["HVSIZE"]
+    values = dict(regs_)
+    values["HVCLASS"] = hvclass_value(env, classes, d)
+    for name in ("HVSIZE", "RS1", "RS2", "RD", "HVCLASS", "RSIZE", "WSIZE"):
+        await env.write_reg(getattr(rm, name), values[name])
+    await env.write_reg(rm.INSTR, rm.Opcode.PERM if op == "permute" else rm.Opcode[op.upper()])
+
+
+async def expect_exception(env: HdcEnv, what: str, instr: int, regs_: dict, classes: int) -> None:
+    """The instruction just issued must have raised the exception hdcref.isa predicts."""
+    spec = dict(regs_, HVCLASS=classes)
+    want = isa.check(instr, spec, isa_config(env))
+    assert want is not None, f"{what}: the case is legal for hdcref.isa"
+    word = await wait_not_busy(env)
+    code, info = await env.read_reg(rm.EXC_CODE), await env.read_reg(rm.EXC_INFO)
+    assert flags(word) == {"busy": 0, "done": 0, "error": 1, "overflow": 0, "rejected": 0}, \
+        f"{what}: STATUS {flags(word)}"
+    assert (code, info) == (want.code, isa.exc_info(instr, want)), \
+        f"{what}: EXC_CODE {code:#x} EXC_INFO {info:#x}, expected {want.code!r} " \
+        f"{isa.exc_info(instr, want):#x}"
+    await env.write_reg(rm.STATUS, rm.STATUS_ERROR.mask())
+    assert (await env.read_reg(rm.EXC_CODE), await env.read_reg(rm.EXC_INFO)) == (0, 0), \
+        f"{what}: cleared with STATUS.error"
+
+
+def exception_cases(env: HdcEnv):
+    """(name, op, operand overrides, classes) of one case per exception code and operand.
+
+    Only operands that the v2 rules and this RTL treat alike: row-aligned addresses, sizes of
+    whole rows inside a bank, CLIP N < 2**CB (the other rules come with P4.2.4 and P4.2.7).
+    """
+    cfg = env.cfg
+    row, bank = cfg.row_bytes, cfg.spm_bytes
+    hv = 2 * row
+    base = {"HVSIZE": hv, "RS1": cfg.base(0), "RS2": cfg.base(1), "RD": cfg.base(2) + 8 * row,
+            "RSIZE": hv, "WSIZE": hv}
+    counters = hv * cfg.cb
+    return [
+        ("BIND HVSIZE 0", "bind", dict(base, HVSIZE=0), 0),
+        ("MEMLD WSIZE 0", "memld", dict(base, WSIZE=0), 0),
+        ("MEMSTR RSIZE 0", "memstr", dict(base, RSIZE=0), 0),
+        ("BIND RS1 no bank", "bind", dict(base, RS1=cfg.spm_num << cfg.aw), 0),
+        ("BIND RS2 no bank", "bind", dict(base, RS2=(cfg.spm_num + 3) << cfg.aw), 0),
+        ("SIM RD no bank", "sim", dict(base, RD=0xFFFF_FFFF - row + 1), 0),
+        ("MEMLD RS1 no bank", "memld", dict(base, RS1=cfg.spm_num << cfg.aw), 0),
+        ("BIND RS1 overflow", "bind", dict(base, RS1=cfg.base(0) + bank - row), 0),
+        ("BUNDLE counters overflow", "bundle",
+         dict(base, RS1=cfg.base(0) + bank - counters + row), 0),
+        ("BUNDLE RD overflow", "bundle", dict(base, RD=cfg.base(2) + bank - counters + row), 0),
+        ("SEARCH classes overflow", "search", dict(base, RS2=cfg.base(1) + bank - 2 * hv), 3),
+        ("MEMSTR overflow", "memstr", dict(base, RS1=cfg.base(3) + bank - row), 0),
+        ("SEARCH no class", "search", dict(base), 0),
+        ("BIND same bank", "bind", dict(base, RS2=cfg.base(0) + 16 * row), 0),
+        ("BUNDLE same bank", "bundle", dict(base, RS2=cfg.base(0) + 64 * row), 0),
+        ("SIM same bank", "sim", dict(base, RS2=cfg.base(0) + 8 * row), 0),
+        ("SEARCH same bank", "search", dict(base, RS2=cfg.base(0) + 8 * row), 2),
+        ("BIND RD overlaps RS1", "bind", dict(base, RD=cfg.base(0) + row), 0),
+        ("BUNDLE RD on the HV", "bundle", dict(base, RD=cfg.base(1)), 0),
+        ("PERM in place", "permute", dict(base, RS2=1, RD=cfg.base(0)), 0),
+        ("CLIP RD in the counters", "clip", dict(base, RS2=1, RD=cfg.base(0) + 2 * row), 0),
+        ("SIM RD inside RS2", "sim", dict(base, RD=cfg.base(1) + row), 0),
+        ("SEARCH RD inside the classes", "search", dict(base, RD=cfg.base(1) + 3 * row), 3),
+        ("priority: size before address", "bind",
+         dict(base, HVSIZE=0, RS1=cfg.spm_num << cfg.aw), 0),
+        ("priority: overflow before same bank", "bind",
+         dict(base, RS1=cfg.base(0) + bank - row, RS2=cfg.base(0)), 0),
+    ]
+
+
+@cocotb.test()
+async def test_contract_exceptions(dut):
+    """One case per exception code and operand: STATUS, EXC_CODE, EXC_INFO as hdcref.isa says;
+    the scratchpad is not touched and nothing runs later."""
+    env = await setup(dut)
+    cfg = env.cfg
+    canaries = {}
+    for b in range(cfg.spm_num):
+        canaries[b] = env.random_words(cfg.spm_bytes // 4)
+        await env.load_region(cfg.base(b), canaries[b])
+    in_fifo = env.random_words(4 * cfg.simd)
+    env.stream.push(in_fifo)                     # a failed MEMLD must not take it
+    for what, op, regs_, classes in exception_cases(env):
+        await clear_flags(env)
+        await issue_case(env, op, regs_, classes)
+        opcode = rm.Opcode.PERM if op == "permute" else rm.Opcode[op.upper()]
+        await expect_exception(env, what, int(opcode), regs_, classes)
+        assert await env.read_reg(rm.INSTR) == opcode, f"{what}: INSTR reads the opcode that raised"
+    for _ in range(64):
+        await RisingEdge(env.clk)
+    assert flags(await status(env)) == {"busy": 0, "done": 0, "error": 0, "overflow": 0,
+                                        "rejected": 0}, "nothing ran later"
+    assert not env.stream.input_idle(), "the failed MEMLDs took no beat from the stream"
+    env.stream.flush_input()
+    for b in range(cfg.spm_num):
+        got = await env.store_region(cfg.base(b), cfg.spm_bytes)
+        assert np.array_equal(got, canaries[b]), f"bank {b} changed"
+
+
+@cocotb.test()
+async def test_contract_allowed_aliases_run(dut):
+    """The exact aliases of the ISA run: BIND RD = RS1, BUNDLE RD = RS1, SIM RD = RS2, SEARCH
+    RD = RS1, and RD in the bank of a source without overlap."""
+    env = await setup(dut)
+    cfg = env.cfg
+    d = 2 * cfg.row_bits
+    a, b = env.random_words(d // 32), env.random_words(d // 32)
+    acc = ops.counters_from_list(env.np_rng.integers(0, 4, size=d).astype(np.int64), cfg.cb)
+    for rd_is, op in (("rs1", "bind"), ("rs1", "bundle"), ("rs2", "sim"), ("rs1", "search"),
+                      ("same bank", "bind")):
+        await env.load_region(addr(env, 0), acc if op == "bundle" else a)
+        await env.load_region(addr(env, 1), b)
+        rd = {"rs1": addr(env, 0), "rs2": addr(env, 1), "same bank": addr(env, 1, 64)}[rd_is]
+        await clear_flags(env)
+        await env.write_operands(rd, addr(env, 0), addr(env, 1), d=d,
+                                 classes=1 if op == "search" else None)
+        await env.issue(op)
+        word = await wait_not_busy(env)
+        assert flags(word)["done"] == 1 and flags(word)["error"] == 0, \
+            f"{op} with RD = {rd_is}: {flags(word)}"
+
+
+@cocotb.test()
+async def test_contract_first_exception_kept(dut):
+    """Two exceptions in a row: EXC_CODE/EXC_INFO describe the first until error is cleared;
+    a legal instruction in between still runs (done)."""
+    env = await setup(dut)
+    cfg = env.cfg
+    d = 2 * cfg.row_bits
+    await env.load_region(addr(env, 0), env.random_words(d // 32))
+    await env.load_region(addr(env, 1), env.random_words(d // 32))
+    await clear_flags(env)
+    await env.issue_raw("bind", addr(env, 2), cfg.spm_num << cfg.aw, addr(env, 1), d=d)
+    await wait_not_busy(env)
+    first = (await env.read_reg(rm.EXC_CODE), await env.read_reg(rm.EXC_INFO))
+    assert first == (rm.ExcCode.ILLEGAL_ADDRESS, 0x201), f"{first}"
+    await env.issue_raw("bind", addr(env, 2), addr(env, 0), addr(env, 1))       # legal
+    word = await wait_not_busy(env)
+    assert flags(word)["done"] == 1 and flags(word)["error"] == 1
+    await env.issue_raw("sim", addr(env, 2), addr(env, 0), addr(env, 0, 64))   # READ_SAME
+    await wait_not_busy(env)
+    assert (await env.read_reg(rm.EXC_CODE), await env.read_reg(rm.EXC_INFO)) == first, \
+        "the second exception is not recorded while error = 1"
+    await env.write_reg(rm.STATUS, rm.STATUS_ERROR.mask())
+    await env.issue("sim")
+    await wait_not_busy(env)
+    assert (await env.read_reg(rm.EXC_CODE), await env.read_reg(rm.EXC_INFO)) == \
+        (rm.ExcCode.READ_SAME_SCRATCHPAD, 0x310), "recorded after the clear"
+
+
+@cocotb.test()
+async def test_contract_illegal_instruction(dut):
+    """INSTR = 0, two bits, bit 8: ILLEGAL_INSTRUCTION, EXC_INFO 0x500, INSTR unchanged."""
+    env = await setup(dut)
+    await env.write_reg(rm.HVSIZE, env.cfg.row_bytes)
+    await env.issue_raw("bind", addr(env, 2), addr(env, 0), addr(env, 1))
+    await wait_not_busy(env)
+    for value in (0, 0x03, 0x100, 0x80000001):
+        await clear_flags(env)
+        await env.write_reg(rm.INSTR, value)
+        word = await wait_not_busy(env)
+        assert flags(word)["error"] == 1 and flags(word)["done"] == 0, f"{value:#x}: {flags(word)}"
+        assert await env.read_reg(rm.EXC_CODE) == rm.ExcCode.ILLEGAL_INSTRUCTION
+        assert await env.read_reg(rm.EXC_INFO) == 0x500
+        assert await env.read_reg(rm.INSTR) == rm.Opcode.BIND, f"{value:#x}: INSTR unchanged"

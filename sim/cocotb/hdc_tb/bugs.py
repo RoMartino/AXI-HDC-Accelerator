@@ -95,6 +95,17 @@ EXPECTED_FAILURES: Dict[str, Set[str]] = {
         "test_bug_A1_back_to_back_dropped",
         "test_bug_A7_perm_reads_live_rs2",
         "test_bug_AS2_first_instr_after_axi_reset",
+        # P4.2.3: per-opcode checks, exceptions reported (STATUS.error, EXC_CODE, EXC_INFO), the
+        # core idle again and the instruction discarded
+        "test_bug_A3_exception_not_reported",
+        "test_bug_A3_hvsize_zero_hangs",
+        "test_bug_A3_false_exception_clip_scalar",
+        "test_bug_A3_missed_overflow_bundle",
+        "test_bug_A3_memld_checks_leftover_rs2",
+        "test_bug_A3_false_overflow_sim_result",
+        "test_bug_A3_missed_overflow_search_classes",
+        "test_bug_N5_rejected_instruction_runs_later",
+        "test_bug_N5_hvsize_zero_deferred",
     },
     # The lockstep harness (sim/lockstep) has the outputs of v1.
     "lockstep": set(V1_EXPECTED_FAILURES),
@@ -122,21 +133,30 @@ SIMULATION_FATAL: Dict[str, Dict[str, str]] = {
 }
 
 
-PENDING_V2_OUTPUTS: Dict[str, Set[str]] = {
-    # Outputs of the v2 contract that rtl/ does not drive yet: the fix that adds one removes
-    # its name, and from then on the tests compare it (test_golden.py).
-    "v2": {"bundle overflow", "search distance"},
+PENDING_V2: Dict[str, Set[str]] = {
+    # Parts of the v2 contract that rtl/ does not implement yet: the fix that adds one removes
+    # its name, and from then on the test bench uses or compares it.
+    "v2": {
+        "bundle overflow",      # STATUS.overflow after BUNDLE (P4.2.7; test_golden.py)
+        "search distance",      # SEARCH_DIST and SEARCH_IDX (P4.2.2; test_golden.py)
+        "hvclass count",        # HVCLASS counts classes, v1 bytes (P4.2.2; protocol, env)
+    },
 }
-"""Status outputs (STATUS.overflow after BUNDLE, SEARCH_DIST) not implemented yet per RTL."""
+"""Parts of the v2 contract not implemented yet, per RTL."""
 
 
 def rtl() -> str:
     return os.environ.get("HDC_RTL") or "v1"
 
 
+def pending(name: str) -> bool:
+    """True while the RTL under test does not implement the v2 feature ``name`` yet."""
+    return name in PENDING_V2.get(rtl(), set())
+
+
 def pending_output(name: str) -> bool:
     """True while the RTL under test does not drive the v2 status output ``name`` yet."""
-    return name in PENDING_V2_OUTPUTS.get(rtl(), set())
+    return pending(name)
 
 
 def expected_to_fail(name: str) -> bool:

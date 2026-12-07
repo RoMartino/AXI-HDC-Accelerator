@@ -847,3 +847,42 @@ P4.2.10 (the reason is in the P4.2 report).
   instructions only. P4.2.3 removes the waiting state.
 * **Timing.** No change to the cycles of any instruction; the halt/recover path of v1 (§3.12
   point 5) needs RD rewritten during an instruction and can no longer fire (removed in P4.2.10).
+
+### 11.2 P4.2.3: exceptions per opcode, error end state, EXC_CODE and EXC_INFO
+
+```
+ INSTR write ── running? ── yes ──> rejected
+                 └─ no ── one of the 8 opcodes? ── no ──> ILLEGAL_INSTRUCTION (regs), INSTR kept
+                                └─ yes ──> pulse ──> hdc_issue checks (t0, combinational):
+     size (HVSIZE | WSIZE | RSIZE) -> address banks (RS1, RS2, RD) -> footprints in the bank
+     -> ILLEGAL_OPERAND (SEARCH HVCLASS = 0) -> READ_SAME (two sources) -> WRITE_SAME (aliases)
+                 pass ──> accept: capture, arm the FU (or start the transfer), EXEC
+                 fail ──> exc_set + code + operand: STATUS.error, EXC_CODE, EXC_INFO; INIT
+```
+
+* **Roles of the operands.** The checks look only at the operands the opcode uses (the `uses`
+  of `rtl/regmap.yaml`): MEMLD and MEMSTR check WSIZE/RSIZE and RS1 (v1 checked them against the
+  leftover RS2, RD and HVSIZE); CLIP's N and PERM's k are scalars, not addresses (v1 checked N
+  as an address in bank 0); SIM and SEARCH write 4 bytes at RD (v1 checked `RD + HVSIZE - 1`).
+  Footprints: HVSIZE, `HVSIZE * COUNTER_BITS` for counter blocks, HVCLASS for the classes of
+  SEARCH (bytes until P4.2.2), 4 for a SIM/SEARCH result, WSIZE/RSIZE for a transfer; computed
+  on 40 bits, so a product never wraps; a footprint ending exactly at the end of the bank is
+  legal.
+* **Aliasing.** RD may equal the base address of a source where the ISA allows it (BIND either
+  source, BUNDLE RS1, SIM and SEARCH either source); any other overlap of the RD footprint with a
+  source footprint raises WRITE_SAME_SCRATCHPAD. The same rules are in `python/hdcref/isa.py`.
+* **End state.** A failed check raises the exception in the pulse cycle (busy high for that
+  cycle only) and leaves the core in INIT: v1 kept busy high and re-checked the registers in
+  every cycle, so the instruction either hung (A.3) or ran later with other operands (N5). The FU
+  is armed and a transfer is started only for an accepted instruction.
+* **Where the exception is kept.** `hdc_axil_regs`: STATUS.error (sticky, W1C) and EXC_CODE,
+  EXC_INFO, which keep the first exception until error is cleared, are cleared with it, and are
+  overwritten by an exception that comes in the cycle of the clearing write (the flag then stays
+  1): EXC_CODE != 0 if and only if error = 1. ILLEGAL_INSTRUCTION is raised by the register file
+  itself: an INSTR value that is not one of the eight opcodes never reaches the core.
+* **STATUS.done** is now set in the last EXEC cycle (the transition to INIT), while busy is still
+  high; the next cycle shows busy = 0 and done = 1.
+* **Timing.** Accepted instructions: unchanged. An exception takes one cycle (the issue cycle).
+  The checks are one combinational cycle on the registers (path *h* of section 8.2, now larger:
+  40-bit footprints, overlap compares); the synthesis at the end of P4.2 says whether it needs
+  the issue register PI of section 8.3.

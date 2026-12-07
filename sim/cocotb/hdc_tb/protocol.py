@@ -155,6 +155,10 @@ class Protocol:
     async def clear_done(self, env: HdcEnv) -> None:
         """What the driver writes after an instruction to acknowledge it (nothing by default)."""
 
+    def hvclass(self, classes: int, d: int) -> int:
+        """The value of HVCLASS for a SEARCH of ``classes`` classes of D bits (v2: classes)."""
+        return classes
+
 
 class V1SafeProtocol(Protocol):
     """The v1 driver sequences, under the conditions in which v1 works (see module doc)."""
@@ -273,13 +277,20 @@ class V1SafeProtocol(Protocol):
         return packet
 
     # --- compute -------------------------------------------------------------------------------
+    def hvclass(self, classes: int, d: int) -> int:
+        """HVCLASS for a SEARCH of ``classes`` classes of D bits: bytes in v1, classes in v2."""
+        from .bugs import pending
+        if self.v2_hw and not pending("hvclass count"):
+            return classes
+        return classes * d // 8
+
     async def execute(self, env: HdcEnv, op: str, rd: int, rs1: int, rs2: int, *, d: int,
                       classes: int = 0) -> InstrRecord:
         cfg = env.cfg
         if op == "search":
             if self.store_before_search:
                 await self.memstr(env, rs1, d // 8)     # the driver stores the query first
-            await env.write_reg(regs.HVCLASS, classes * d // 8)
+            await env.write_reg(regs.HVCLASS, self.hvclass(classes, d))
         # Driver order: RD, RS1, RS2, then the opcode.
         await env.write_reg(regs.RD, rd)
         await env.write_reg(regs.RS1, rs1)
