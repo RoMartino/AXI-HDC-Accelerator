@@ -8,7 +8,7 @@ added as the corresponding work packages are completed. A page is linked only wh
 | getting-started | From a clean checkout to a first run: prebuilt images, build from source | planned |
 | architecture | Block diagram, core and functional units, data flow | planned |
 | isa | Instruction set: opcodes, operands, exception codes, exact operation semantics | planned |
-| register-map | AXI4-Lite register map (generated from `rtl/regmap.yaml`) | planned |
+| [register-map](register-map.md) | AXI4-Lite register map (generated from `rtl/regmap.yaml`) | specification of v2; the v2 RTL that implements it is in progress |
 | memory-map | Scratchpad layout, DMA windows, reserved memory | planned |
 | parameters | Configuration parameters (SIMD width, counter bits, address width) and their limits | planned |
 | hardware-build | Vivado 2022.1 flow for the Zybo Z7-20, IP packaging | planned |
