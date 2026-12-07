@@ -1133,7 +1133,11 @@ levels. Two changes, both exact (same results and same cycles in every suite):
   pulse only selects one. The outcome used in t0 comes from the registers of t0-2: exact because
   the AXI4-Lite slave stores at most one write every three cycles (AWREADY is not raised again
   before the write response, `aw_en`), so no operand changes in the cycle before the INSTR
-  write. An assertion (simulation only) checks this at every pulse.
+  write. The condition, stated in `hdc_axil_regs` (aw_channel), is exactly that: no operand
+  register written in the cycle immediately before the INSTR write. Two assertions
+  (simulation only) check it, in the register file at every INSTR write and in `hdc_issue` at
+  every pulse; `test_regs_write_spacing` measures the spacing of back-to-back writes (3 cycles)
+  and fails if the channel is changed to accept them faster.
 
 ```
  registers ─►[stage 1: operands, HVCLASS·HVSIZE]─►[stage 2: check(op) for op = 0..7]─► chk(0..7)

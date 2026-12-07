@@ -53,7 +53,7 @@ EXPECTED_TESTS = {
     "bsc": 20,
     "contract": 23,
     "e2e": 1,
-    "regs": 12,
+    "regs": 13,
     "lockres_self": 2,
     "lockres_fault": 2,
 }

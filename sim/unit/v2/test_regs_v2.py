@@ -461,3 +461,29 @@ async def test_regs_instr_rejected_during_core_reset(dut):
     assert rm.STATUS_REJECTED.get(word) == 1 and rm.STATUS_ERROR.get(word) == 0, f"{word:#x}"
     assert await regs.read(rm.INSTR) == rm.Opcode.SIM, "INSTR read unchanged"
     assert await regs.read(rm.EXC_CODE) == 0
+
+
+
+@cocotb.test()
+async def test_regs_write_spacing(dut):
+    """Two writes are stored at least three cycles apart, with AWVALID/WVALID held high and
+    BREADY high: so no operand register is written in the cycle before an INSTR write, the
+    rule the operand checks of hdc_issue rely on (hdc_axil_regs, aw_channel)."""
+    await setup(dut)
+    dut.s_axi_awaddr_i.value = rm.TEST
+    dut.s_axi_wdata_i.value = 0x1234
+    dut.s_axi_wstrb_i.value = 0xF
+    dut.s_axi_awvalid_i.value = 1
+    dut.s_axi_wvalid_i.value = 1
+    stored = []
+    for cycle in range(40):
+        await RisingEdge(dut.s_axi_aclk_i)
+        await ReadOnly()
+        if (int(dut.s_axi_awready_o.value) and int(dut.s_axi_wready_o.value)):
+            stored.append(cycle)            # the next edge stores a write
+    await FallingEdge(dut.s_axi_aclk_i)
+    dut.s_axi_awvalid_i.value = 0
+    dut.s_axi_wvalid_i.value = 0
+    gaps = [b - a for a, b in zip(stored, stored[1:])]
+    assert len(stored) >= 10 and min(gaps) >= 3, f"writes stored at {stored} (gaps {gaps})"
+    dut._log.info("back-to-back writes: one every %d cycles", min(gaps))

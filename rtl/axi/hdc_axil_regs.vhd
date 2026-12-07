@@ -135,6 +135,7 @@ architecture rtl of hdc_axil_regs is
   signal widx        : natural;                               -- word index of the write
   signal wr_ok       : boolean;                               -- the write has an effect
   signal soft_reset, perf_clear : std_logic;
+  signal operand_wr_d : std_logic := '0';                     -- an operand written last cycle
 
   -- storage
   signal hvsize, rs1, rs2, rd, hvclass, rsize, wsize, test : word_t;
@@ -193,7 +194,17 @@ begin
   s_axi_rresp_o   <= axi_rresp;
   s_axi_rvalid_o  <= axi_rvalid;
 
-  -- Write address: accepted together with the data, one transaction at a time.
+  -- Write address: accepted together with the data, one transaction at a time. AWREADY is not
+  -- raised again before the write response has been taken (aw_en), so two writes are stored
+  -- at least three cycles apart (write in cycle t, response taken in t+1 at the earliest, the
+  -- next AWREADY in t+2, the next write in t+3).
+  --
+  -- hdc_issue relies on one consequence, and only on that one: NO OPERAND REGISTER (HVSIZE,
+  -- RS1, RS2, RD, HVCLASS, RSIZE, WSIZE) IS WRITTEN IN THE CYCLE IMMEDIATELY BEFORE A WRITE TO
+  -- INSTR. Its operand checks are computed ahead from the registers of two cycles before the
+  -- opcode pulse (hdc_issue, precheck). A change to this channel that breaks the rule breaks
+  -- those checks: the assertion in write_regs stops the simulation, and the unit test
+  -- test_regs_write_spacing (sim/unit/v2/test_regs_v2.py) measures the spacing.
   aw_channel : process (s_axi_aclk_i)
   begin
     if rising_edge(s_axi_aclk_i) then
@@ -253,6 +264,13 @@ begin
       instr_pulse <= (others => '0');
       soft_reset  <= '0';
       perf_clear  <= '0';
+      operand_wr_d <= '0';
+      if reg_wren = '1' and wr_ok and
+         (widx = REG_HVSIZE_INDEX or widx = REG_RS1_INDEX or widx = REG_RS2_INDEX or
+          widx = REG_RD_INDEX or widx = REG_HVCLASS_INDEX or widx = REG_RSIZE_INDEX or
+          widx = REG_WSIZE_INDEX) then
+        operand_wr_d <= '1';
+      end if;
       if s_axi_aresetn_i = '0' then
         hvsize      <= REG_HVSIZE_RESET;
         rs1         <= REG_RS1_RESET;
@@ -333,6 +351,10 @@ begin
             instr_last  <= value;
           end if;
         end if;
+        -- the rule hdc_issue relies on (see aw_channel); simulation only
+        assert not (instr_write and operand_wr_d = '1')
+          report "hdc_axil_regs: an operand register was written in the cycle before INSTR"
+          severity failure;
         -- error, EXC_CODE, EXC_INFO: the first exception is kept until error is cleared; one that
         -- comes in the cycle of the clearing write wins and is recorded
         if set_error then
