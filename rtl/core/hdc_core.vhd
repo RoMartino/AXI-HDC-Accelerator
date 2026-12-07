@@ -68,6 +68,7 @@ architecture rtl of hdc_core is
   signal state                                     : std_logic_vector(1 downto 0);
   signal exec, busy, busy_lat                      : std_logic;
   signal opcode                                    : std_logic_vector(7 downto 0);
+  signal exc_code                                  : std_logic_vector(31 downto 0);  -- not stored (v1); P4.2.3
   signal rs1_bank, rs2_bank, rd_bank               : std_logic_vector(SPM_NUM-1 downto 0);
   signal bundle_en, bind_en, sim_en, clip_en, perm_en, search_en : std_logic;
   signal seq_next                                  : std_logic_vector(1 downto 0);
@@ -110,7 +111,7 @@ begin
       interrupt_i => interrupt_i,
       seq_next_i => seq_next, seq_busy_i => seq_busy,
       state_o => state, exec_o => exec, busy_o => busy, busy_lat_o => busy_lat,
-      opcode_o => opcode, exc_code_o => open, done_o => done_o,
+      opcode_o => opcode, exc_code_o => exc_code, done_o => done_o,
       rs1_bank_o => rs1_bank, rs2_bank_o => rs2_bank, rd_bank_o => rd_bank,
       bundle_en_o => bundle_en, bind_en_o => bind_en, sim_en_o => sim_en,
       clip_en_o => clip_en, perm_en_o => perm_en, search_en_o => search_en,
