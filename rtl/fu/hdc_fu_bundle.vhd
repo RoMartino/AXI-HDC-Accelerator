@@ -73,14 +73,11 @@ begin
 
   step <= en_i = '1' and valid_i = '1';
 
-  -- New counter values: the operand counter, plus one where the hypervector bit is set; a
-  -- counter at all ones that adds a 1 wraps.
+  -- New counter values: the operand counter, plus one where the hypervector bit is set.
   adders : process (all)
     variable c : std_logic_vector(COUNTER_BITS-1 downto 0);
-    variable w : std_logic;
   begin
     counters_next <= counters_reg;
-    w := '0';
     if step then
       for i in 0 to SIMD-1 loop
         for k in 0 to CN-1 loop
@@ -89,14 +86,28 @@ begin
           if hv(offset(i) + k) = '1' then
             counters_next((i*CN + k + 1)*COUNTER_BITS - 1 downto (i*CN + k)*COUNTER_BITS) <=
               std_logic_vector(unsigned(c) + 1);
-            if c = (c'range => '1') then
-              w := '1';
-            end if;
           end if;
         end loop;
       end loop;
     end if;
-    wrap <= w;
+  end process;
+
+  -- A counter at all ones that adds a 1 wraps. Detected on the operands before the gate and
+  -- gated once at the end (the same result as on the gated operands, a shorter path).
+  wraps : process (all)
+  begin
+    wrap <= '0';
+    if step and sel_i = '1' then
+      for i in 0 to SIMD-1 loop
+        for k in 0 to CN-1 loop
+          if b_i(offset(i) + k) = '1' and
+             a_i(32*i + COUNTER_BITS*(k+1) - 1 downto 32*i + COUNTER_BITS*k) =
+               (COUNTER_BITS-1 downto 0 => '1') then
+            wrap <= '1';
+          end if;
+        end loop;
+      end loop;
+    end if;
   end process;
 
   -- The counters are cleared by rst_ni; result_o is not (as in v1): it keeps its value while

@@ -1114,6 +1114,37 @@ None fired. Then:
   file, SPDX header, and none of the identifiers above (nor the 8192 of v1 SEARCH) in the code.
 * **Timing.** Unchanged, cycle for cycle (same simulated times in every suite).
 
+### 11.11 Timing closure after P4.2
+
+The out-of-context synthesis at the Zybo configuration (SIMD 16, CB 16, AW 16, 11 ns) of the RTL
+after P4.2.10 failed timing: WNS -5.878 ns, 4325 failing endpoints. The path: the operand
+checks of P4.2.3/P4.2.4/P4.2.7 computed in the pulse cycle from the registers (HVCLASS·HVSIZE in
+a DSP, 40-bit sums and compares, the priority chain), then the accept signal and its fanout
+(operand capture, FU starts, stream command, EXC_CODE in the register file): 16.6 ns, 24 logic
+levels. Two changes, both exact (same results and same cycles in every suite):
+
+* **Checks computed ahead.** `hdc_issue` computes the outcome of the checks for each of the
+  eight opcodes in a two-stage pipeline fed by the operand registers (stage 1: the operands and
+  the footprint of the SEARCH classes; stage 2: code and operand per opcode) and the opcode
+  pulse only selects one. The outcome used in t0 comes from the registers of t0-2: exact because
+  the AXI4-Lite slave stores at most one write every three cycles (AWREADY is not raised again
+  before the write response, `aw_en`), so no operand changes in the cycle before the INSTR
+  write. An assertion (simulation only) checks this at every pulse.
+
+```
+ registers ─►[stage 1: operands, HVCLASS·HVSIZE]─►[stage 2: check(op) for op = 0..7]─► chk(0..7)
+                                                                                         │
+ INSTR pulse (one-hot) ─────────────────────────────────────────────── select ──► code ─┴─► accept / exception
+```
+
+* **BUNDLE wrap detection** (`hdc_fu_bundle`, P4.2.7): computed on the operands before the
+  operand gate and gated once at the end (a step only happens with the gate open), which takes
+  the gate off the path from the opcode register to `overflow_r`.
+
+Result (same flow, commit in the P4.2 report): WNS +1.290 ns (P3: +1.394 ns, v1: +1.281 ns),
+LUT 14 630, FF 9 106, BRAM 64, DSP 1. The worst path is now the write enable of the scratchpad
+from the sequencer byte counter, as in P3.
+
 ## 12. Cycles per instruction after P4.2 (measured)
 
 STATUS.busy cycles of every compute instruction (the cycles with `busy_o` high, the issue

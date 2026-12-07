@@ -6,7 +6,8 @@
 -- the functional units, the end-of-instruction pulse and the command of the stream engines.
 --
 -- How an instruction starts (t0 = the cycle of the opcode pulse instr_i):
---   * in INIT the operands are checked combinationally on the registers; if they pass, the next
+--   * in INIT the outcome of the operand checks of the opcode, computed ahead from the
+--     registers by a two-stage pipeline (see precheck), is selected; if they pass, the next
 --     state is EXEC and the operands are captured (HVSIZE, RS1, RS2, RD, HVCLASS and the
 --     opcode): from t1 to the end of the instruction the core sees only the captured copies
 --     (the *_o "view" outputs), so later writes to the registers cannot affect it (audit A.1);
@@ -145,6 +146,144 @@ architecture rtl of hdc_issue is
 
   type regmap_operands_t is array (0 to 2) of std_logic_vector(3 downto 0);
 
+  -- outcome of the operand checks of one opcode
+  type check_t is record
+    code : std_logic_vector(15 downto 0);
+    opnd : std_logic_vector(3 downto 0);
+  end record;
+  type checks_t is array (0 to OPCODE_WIDTH-1) of check_t;
+  constant CHECK_OK : check_t := (code => EXC_CODE_NONE, opnd => (others => '0'));
+
+  -- the check pipeline: stage 1 (operands, classes footprint), stage 2 (outcome per opcode)
+  signal p_hvsize, p_rs1, p_rs2, p_rd, p_hvclass, p_wsize, p_rsize : std_logic_vector(31 downto 0)
+    := (others => '0');
+  signal q_hvsize, q_rs1, q_rs2, q_rd, q_hvclass, q_wsize, q_rsize : std_logic_vector(31 downto 0)
+    := (others => '0');
+  signal p_cls_len : unsigned(39 downto 0) := (others => '0');
+  signal chk       : checks_t := (others => CHECK_OK);
+  signal sel       : check_t;
+
+  -- The checks of rtl/regmap.yaml for the opcode of bit op (python/hdcref/isa.py is the same
+  -- rules in Python): the first failing check in the order of the exc_code priority.
+  function check_operands(op : natural;
+                          hvsize, rs1, rs2, rd, hvclass, wsize, rsize : std_logic_vector(31 downto 0);
+                          cls_len : unsigned(39 downto 0)) return check_t is
+    constant BANK_BYTES : unsigned(39 downto 0) := to_unsigned(2**ADDR_WIDTH, 40);
+    type role_t is (NONE, HV, COUNTERS, CLASSES, WORD, BUFFER_W, BUFFER_R);
+    type roles_t is array (0 to 2) of role_t;                         -- RS1, RS2, RD
+    type addrs_t is array (0 to 2) of std_logic_vector(31 downto 0);
+    type lens_t is array (0 to 2) of unsigned(39 downto 0);
+    constant OPERAND_OF : regmap_operands_t := (EXC_OPERAND_RS1, EXC_OPERAND_RS2, EXC_OPERAND_RD);
+    variable roles   : roles_t := (NONE, NONE, NONE);
+    variable size    : unsigned(31 downto 0) := unsigned(hvsize);
+    variable size_op : std_logic_vector(3 downto 0) := EXC_OPERAND_HVSIZE;
+    variable addrs   : addrs_t := (rs1, rs2, rd);
+    variable lens    : lens_t;
+    variable addr    : std_logic_vector(31 downto 0);
+    variable result  : check_t := CHECK_OK;
+
+    -- footprint in bytes of an operand of role r (no wrap-around: 40 bits)
+    function footprint(r : role_t) return unsigned is
+    begin
+      case r is
+        when HV       => return resize(unsigned(hvsize), 40);
+        when COUNTERS => return resize(unsigned(hvsize) * to_unsigned(COUNTER_BITS, 8), 40);
+        when CLASSES  => return cls_len;
+        when WORD     => return to_unsigned(4, 40);
+        when BUFFER_W => return resize(unsigned(wsize), 40);
+        when BUFFER_R => return resize(unsigned(rsize), 40);
+        when NONE     => return to_unsigned(0, 40);
+      end case;
+    end function;
+
+    function offset(a : std_logic_vector(31 downto 0)) return unsigned is
+    begin
+      return resize(unsigned(a(ADDR_WIDTH-1 downto 0)), 40);
+    end function;
+
+    function same_bank(a, b : std_logic_vector(31 downto 0)) return boolean is
+    begin
+      return a(31 downto ADDR_WIDTH) = b(31 downto ADDR_WIDTH);
+    end function;
+
+    -- footprints [a, a+la) and [b, b+lb) share a byte
+    function overlap(a : std_logic_vector(31 downto 0); la : unsigned;
+                     b : std_logic_vector(31 downto 0); lb : unsigned) return boolean is
+    begin
+      return same_bank(a, b) and la /= 0 and lb /= 0 and
+             offset(a) < offset(b) + lb and offset(b) < offset(a) + la;
+    end function;
+
+    procedure raise(code, opnd : std_logic_vector) is
+    begin
+      if result.code = EXC_CODE_NONE then
+        result := (code => code, opnd => opnd);
+      end if;
+    end procedure;
+  begin
+    -- roles of RS1, RS2, RD and the size operand of the opcode (regmap.yaml, uses)
+    case op is
+      when OPCODE_BIND_BIT   => roles := (HV, HV, HV);
+      when OPCODE_BUNDLE_BIT => roles := (COUNTERS, HV, COUNTERS);
+      when OPCODE_CLIP_BIT   => roles := (COUNTERS, NONE, HV);
+      when OPCODE_PERM_BIT   => roles := (HV, NONE, HV);
+      when OPCODE_SIM_BIT    => roles := (HV, HV, WORD);
+      when OPCODE_SEARCH_BIT => roles := (HV, CLASSES, WORD);
+      when OPCODE_MEMLD_BIT  =>
+        roles   := (BUFFER_W, NONE, NONE);
+        size    := unsigned(wsize);
+        size_op := EXC_OPERAND_WSIZE;
+      when others            =>                                     -- MEMSTR
+        roles   := (BUFFER_R, NONE, NONE);
+        size    := unsigned(rsize);
+        size_op := EXC_OPERAND_RSIZE;
+    end case;
+    for k in 0 to 2 loop
+      lens(k) := footprint(roles(k));
+    end loop;
+    -- ILLEGAL_VECTOR_SIZE: zero, not a whole number of rows, or larger than a bank
+    if size = 0 or size(ROW_LSB-1 downto 0) /= (ROW_LSB-1 downto 0 => '0') or
+       resize(size, 40) > BANK_BYTES then
+      raise(EXC_CODE_ILLEGAL_VECTOR_SIZE, size_op);
+    end if;
+    -- ILLEGAL_ADDRESS: an address operand outside the banks or not aligned to the row
+    for k in 0 to 2 loop
+      addr := addrs(k);
+      if roles(k) /= NONE and (unsigned(addr(31 downto ADDR_WIDTH)) > SPM_NUM - 1 or
+                               addr(ROW_LSB-1 downto 0) /= (ROW_LSB-1 downto 0 => '0')) then
+        raise(EXC_CODE_ILLEGAL_ADDRESS, OPERAND_OF(k));
+      end if;
+    end loop;
+    -- SCRATCHPAD_OVERFLOW: a footprint beyond the end of its bank
+    for k in 0 to 2 loop
+      if roles(k) /= NONE and offset(addrs(k)) + lens(k) > BANK_BYTES then
+        raise(EXC_CODE_SCRATCHPAD_OVERFLOW, OPERAND_OF(k));
+      end if;
+    end loop;
+    -- ILLEGAL_OPERAND: CLIP with N >= 2**CB (N does not fit a counter), SEARCH over no class
+    if op = OPCODE_CLIP_BIT and unsigned(rs2(31 downto COUNTER_BITS)) /= 0 then
+      raise(EXC_CODE_ILLEGAL_OPERAND, EXC_OPERAND_RS2);
+    end if;
+    if roles(1) = CLASSES and unsigned(hvclass) = 0 then
+      raise(EXC_CODE_ILLEGAL_OPERAND, EXC_OPERAND_HVCLASS);
+    end if;
+    -- READ_SAME_SCRATCHPAD: the two sources in one bank
+    if roles(1) /= NONE and same_bank(rs1, rs2) then
+      raise(EXC_CODE_READ_SAME_SCRATCHPAD, EXC_OPERAND_RS2);
+    end if;
+    -- WRITE_SAME_SCRATCHPAD: RD overlaps a source, except the allowed exact aliases
+    if roles(2) /= NONE then
+      for k in 0 to 1 loop
+        if roles(k) /= NONE and overlap(rd, lens(2), addrs(k), lens(k)) and
+           not (rd = addrs(k) and (op = OPCODE_BIND_BIT or op = OPCODE_SIM_BIT or
+                                   op = OPCODE_SEARCH_BIT or (op = OPCODE_BUNDLE_BIT and k = 0))) then
+          raise(EXC_CODE_WRITE_SAME_SCRATCHPAD, EXC_OPERAND_RD);
+        end if;
+      end loop;
+    end if;
+    return result;
+  end function;
+
 begin
 
   -- What the core sees: the registers while idle (INIT), the captured operands while it runs.
@@ -251,162 +390,87 @@ begin
   end process;
 
   ---------------------------------------------------------------------------------------------
-  -- Next state and busy. In INIT, an opcode pulse is checked (operand checks of rtl/regmap.yaml,
-  -- in the order of the exc_code priority, operands in the order RS1, RS2, RD): if every check
-  -- passes the instruction is accepted (next state EXEC), otherwise it raises the exception and
-  -- is discarded (the core stays in INIT, busy only in the pulse cycle). In EXEC: the sequencer.
-  -- The opcode is always one of the eight (hdc_axil_regs raises ILLEGAL_INSTRUCTION for any
-  -- other INSTR value and passes no pulse).
+  -- Operand checks (rtl/regmap.yaml, in the order of the exc_code priority, operands in the
+  -- order RS1, RS2, RD), computed ahead for each of the eight opcodes in two pipeline stages
+  -- from the operand registers, and selected by the opcode pulse (P4.2 timing closure: done in
+  -- the pulse cycle they were a 16 ns path at the Zybo configuration).
+  --
+  -- The result used in the pulse cycle t0 comes from the registers as they were in cycle t0-2.
+  -- That is exact because the AXI4-Lite slave stores at most one write every three cycles
+  -- (hdc_axil_regs: AWREADY waits for the write response), so no operand register can change
+  -- in the cycle before the INSTR write; the assertion below checks it in simulation.
+  ---------------------------------------------------------------------------------------------
+  precheck : process (clk_i)
+    constant BANK_BYTES : unsigned(39 downto 0) := to_unsigned(2**ADDR_WIDTH, 40);
+  begin
+    if rising_edge(clk_i) then
+      -- stage 1: the operands, and the footprint of the SEARCH classes (HVCLASS * HVSIZE)
+      p_hvsize  <= hvsize_i;
+      p_rs1     <= rs1_i;
+      p_rs2     <= rs2_i;
+      p_rd      <= rd_i;
+      p_hvclass <= hvclass_i;
+      p_wsize   <= wsize_i;
+      p_rsize   <= rsize_i;
+      if unsigned(hvclass_i) > MAX_CLASSES then
+        p_cls_len <= BANK_BYTES + 1;               -- more classes than rows in a bank: overflow
+      else
+        p_cls_len <= resize(unsigned(hvclass_i(CLASS_W-1 downto 0)) *
+                            unsigned(hvsize_i(ADDR_WIDTH downto 0)), 40);
+      end if;
+      -- stage 2: the outcome for each opcode
+      for op in 0 to OPCODE_WIDTH-1 loop
+        chk(op) <= check_operands(op, p_hvsize, p_rs1, p_rs2, p_rd, p_hvclass, p_wsize, p_rsize,
+                                  p_cls_len);
+      end loop;
+      -- for the assertion: the operands the outcome was computed from
+      q_hvsize  <= p_hvsize;
+      q_rs1     <= p_rs1;
+      q_rs2     <= p_rs2;
+      q_rd      <= p_rd;
+      q_hvclass <= p_hvclass;
+      q_wsize   <= p_wsize;
+      q_rsize   <= p_rsize;
+    end if;
+  end process;
+
+  -- the outcome of the opcode of the pulse (one-hot)
+  select_check : process (all)
+  begin
+    sel <= CHECK_OK;
+    for op in 0 to OPCODE_WIDTH-1 loop
+      if instr_i(op) = '1' then
+        sel <= chk(op);
+      end if;
+    end loop;
+  end process;
+
+  stable_operands : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      assert not (rst_ni = '1' and state = HDC_INIT and unsigned(instr_i) /= 0 and
+                  (q_hvsize /= hvsize_i or q_rs1 /= rs1_i or q_rs2 /= rs2_i or q_rd /= rd_i or
+                   q_hvclass /= hvclass_i or q_wsize /= wsize_i or q_rsize /= rsize_i))
+        report "hdc_issue: an operand register changed in the cycle before the INSTR write"
+        severity failure;
+    end if;
+  end process;
+
+  ---------------------------------------------------------------------------------------------
+  -- Next state and busy. In INIT, an opcode pulse is accepted (next state EXEC) if its checks
+  -- pass, otherwise it raises the exception and is discarded (the core stays in INIT, busy only
+  -- in the pulse cycle). In EXEC: the sequencer. The opcode is always one of the eight
+  -- (hdc_axil_regs raises ILLEGAL_INSTRUCTION for any other INSTR value and passes no pulse).
   ---------------------------------------------------------------------------------------------
   control : process (all)
-    constant BANK_BYTES : unsigned(39 downto 0) := to_unsigned(2**ADDR_WIDTH, 40);
-    type role_t is (NONE, HV, COUNTERS, CLASSES, WORD, BUFFER_W, BUFFER_R);
-    type roles_t is array (0 to 2) of role_t;                         -- RS1, RS2, RD
-    variable roles   : roles_t;
-    variable size    : unsigned(31 downto 0);
-    variable size_op : std_logic_vector(3 downto 0);
-    variable code    : std_logic_vector(15 downto 0);
-    variable opnd    : std_logic_vector(3 downto 0);
-    variable addr    : std_logic_vector(31 downto 0);
-    type addrs_t is array (0 to 2) of std_logic_vector(31 downto 0);
-    type lens_t is array (0 to 2) of unsigned(39 downto 0);
-    variable addrs   : addrs_t;
-    variable lens    : lens_t;
-    constant OPERAND_OF : regmap_operands_t := (EXC_OPERAND_RS1, EXC_OPERAND_RS2, EXC_OPERAND_RD);
-
-    -- footprint in bytes of an operand of role r (no wrap-around: 40 bits)
-    impure function footprint(r : role_t) return unsigned is
-    begin
-      case r is
-        when HV       => return resize(unsigned(v_hvsize), 40);
-        when COUNTERS => return resize(unsigned(v_hvsize) * to_unsigned(COUNTER_BITS, 8), 40);
-        when CLASSES  =>                                               -- HVCLASS * HVSIZE
-          if unsigned(v_hvclass) > MAX_CLASSES then
-            return BANK_BYTES + 1;                 -- more classes than rows in a bank: overflow
-          end if;
-          return resize(unsigned(v_hvclass(CLASS_W-1 downto 0)) * unsigned(v_hvsize(ADDR_WIDTH downto 0)), 40);
-        when WORD     => return to_unsigned(4, 40);
-        when BUFFER_W => return resize(unsigned(wsize_i), 40);
-        when BUFFER_R => return resize(unsigned(rsize_i), 40);
-        when NONE     => return to_unsigned(0, 40);
-      end case;
-    end function;
-
-    function offset(a : std_logic_vector(31 downto 0)) return unsigned is
-    begin
-      return resize(unsigned(a(ADDR_WIDTH-1 downto 0)), 40);
-    end function;
-
-    function same_bank(a, b : std_logic_vector(31 downto 0)) return boolean is
-    begin
-      return a(31 downto ADDR_WIDTH) = b(31 downto ADDR_WIDTH);
-    end function;
-
-    -- footprints [a, a+la) and [b, b+lb) share a byte
-    function overlap(a : std_logic_vector(31 downto 0); la : unsigned;
-                     b : std_logic_vector(31 downto 0); lb : unsigned) return boolean is
-    begin
-      return same_bank(a, b) and la /= 0 and lb /= 0 and
-             offset(a) < offset(b) + lb and offset(b) < offset(a) + la;
-    end function;
   begin
     next_state <= HDC_INIT;
     busy       <= '0';
-    code       := EXC_CODE_NONE;
-    opnd       := (others => '0');
-    -- roles of RS1, RS2, RD and the size operand of the opcode (regmap.yaml, uses)
-    roles   := (NONE, NONE, NONE);
-    size    := unsigned(v_hvsize);
-    size_op := EXC_OPERAND_HVSIZE;
-    if v_instr_rep(OPCODE_BIND_BIT) = '1' then
-      roles := (HV, HV, HV);
-    elsif v_instr_rep(OPCODE_BUNDLE_BIT) = '1' then
-      roles := (COUNTERS, HV, COUNTERS);
-    elsif v_instr_rep(OPCODE_CLIP_BIT) = '1' then
-      roles := (COUNTERS, NONE, HV);
-    elsif v_instr_rep(OPCODE_PERM_BIT) = '1' then
-      roles := (HV, NONE, HV);
-    elsif v_instr_rep(OPCODE_SIM_BIT) = '1' then
-      roles := (HV, HV, WORD);
-    elsif v_instr_rep(OPCODE_SEARCH_BIT) = '1' then
-      roles := (HV, CLASSES, WORD);
-    elsif v_instr_rep(OPCODE_MEMLD_BIT) = '1' then
-      roles   := (BUFFER_W, NONE, NONE);
-      size    := unsigned(wsize_i);
-      size_op := EXC_OPERAND_WSIZE;
-    elsif v_instr_rep(OPCODE_MEMSTR_BIT) = '1' then
-      roles   := (BUFFER_R, NONE, NONE);
-      size    := unsigned(rsize_i);
-      size_op := EXC_OPERAND_RSIZE;
-    end if;
-    addrs := (v_rs1, v_rs2, v_rd);
-    for k in 0 to 2 loop
-      lens(k) := footprint(roles(k));
-    end loop;
-
     case state is
       when HDC_INIT =>
         if unsigned(instr_i) /= 0 then
           busy <= '1';
-          -- ILLEGAL_VECTOR_SIZE: zero, not a whole number of rows, or larger than a bank
-          if size = 0 or size(ROW_LSB-1 downto 0) /= (ROW_LSB-1 downto 0 => '0') or
-             resize(size, 40) > BANK_BYTES then
-            code := EXC_CODE_ILLEGAL_VECTOR_SIZE;
-            opnd := size_op;
-          end if;
-          -- ILLEGAL_ADDRESS: an address operand outside the banks or not aligned to the row
-          if code = EXC_CODE_NONE then
-            for k in 0 to 2 loop
-              addr := addrs(k);
-              if roles(k) /= NONE and (unsigned(addr(31 downto ADDR_WIDTH)) > SPM_NUM - 1 or
-                                       addr(ROW_LSB-1 downto 0) /= (ROW_LSB-1 downto 0 => '0')) then
-                code := EXC_CODE_ILLEGAL_ADDRESS;
-                opnd := OPERAND_OF(k);
-                exit;
-              end if;
-            end loop;
-          end if;
-          -- SCRATCHPAD_OVERFLOW: a footprint beyond the end of its bank
-          if code = EXC_CODE_NONE then
-            for k in 0 to 2 loop
-              if roles(k) /= NONE and offset(addrs(k)) + lens(k) > BANK_BYTES then
-                code := EXC_CODE_SCRATCHPAD_OVERFLOW;
-                opnd := OPERAND_OF(k);
-                exit;
-              end if;
-            end loop;
-          end if;
-          -- ILLEGAL_OPERAND: CLIP with N >= 2**CB (N does not fit a counter), SEARCH over no
-          -- class
-          if code = EXC_CODE_NONE and v_instr_rep(OPCODE_CLIP_BIT) = '1' and
-             unsigned(v_rs2(31 downto COUNTER_BITS)) /= 0 then
-            code := EXC_CODE_ILLEGAL_OPERAND;
-            opnd := EXC_OPERAND_RS2;
-          end if;
-          if code = EXC_CODE_NONE and roles(1) = CLASSES and unsigned(v_hvclass) = 0 then
-            code := EXC_CODE_ILLEGAL_OPERAND;
-            opnd := EXC_OPERAND_HVCLASS;
-          end if;
-          -- READ_SAME_SCRATCHPAD: the two sources in one bank
-          if code = EXC_CODE_NONE and roles(1) /= NONE and same_bank(v_rs1, v_rs2) then
-            code := EXC_CODE_READ_SAME_SCRATCHPAD;
-            opnd := EXC_OPERAND_RS2;
-          end if;
-          -- WRITE_SAME_SCRATCHPAD: RD overlaps a source, except the allowed exact aliases
-          if code = EXC_CODE_NONE and roles(2) /= NONE then
-            for k in 0 to 1 loop
-              if roles(k) /= NONE and overlap(v_rd, lens(2), addrs(k), lens(k)) then
-                if not (v_rd = addrs(k) and
-                        (v_instr_rep(OPCODE_BIND_BIT) = '1' or v_instr_rep(OPCODE_SIM_BIT) = '1' or
-                         v_instr_rep(OPCODE_SEARCH_BIT) = '1' or
-                         (v_instr_rep(OPCODE_BUNDLE_BIT) = '1' and k = 0))) then
-                  code := EXC_CODE_WRITE_SAME_SCRATCHPAD;
-                  opnd := EXC_OPERAND_RD;
-                end if;
-              end if;
-            end loop;
-          end if;
-          if code = EXC_CODE_NONE then
+          if sel.code = EXC_CODE_NONE then
             next_state <= HDC_EXEC;
           end if;
         end if;
@@ -419,9 +483,9 @@ begin
       when others =>
         null;
     end case;
-    exc_code <= code;
-    exc_operand <= opnd;
   end process;
+  exc_code    <= sel.code;
+  exc_operand <= sel.opnd;
 
   -- An exception: the checks of an opcode pulse failed, or a MEMLD ended on a TLAST mismatch
   -- (in its last EXEC cycle, instead of done). The register file records it.
