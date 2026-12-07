@@ -1,0 +1,798 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2025-2026 Rocco Martino -->
+# Microarchitecture
+
+**Status: P3 done (3 December 2026), review fixes 7 December 2026.** `rtl/` is the
+restructured RTL: one entity per file (section 2.2), with exactly the behaviour of the v1 RTL
+in `hdl/`, cycle by cycle, defects included (section 6). This page describes v1 as measured in simulation (section 3), where every
+piece of v1 went (section 4), the interface of the functional units (section 5), how the
+restructuring was done and checked (sections 6 and 7), and the timing work ahead (section 8).
+P4 corrects the defects; from then on the page becomes the reference for the v2 timing: cycles
+per instruction, order of scratchpad accesses and which units switch in each phase.
+
+Contents:
+
+1. [Terms](#1-terms)
+2. [Block diagrams](#2-block-diagrams)
+3. [v1 cycle by cycle](#3-v1-cycle-by-cycle)
+4. [Old to new map](#4-old-to-new-map)
+5. [Uniform interface of the functional units](#5-uniform-interface-of-the-functional-units)
+6. [What "same behaviour" means in P3](#6-what-same-behaviour-means-in-p3)
+7. [Incremental integration, as done](#7-incremental-integration-as-done)
+8. [Timing: paths that will limit 100 MHz and where the pipeline stages go](#8-timing-paths-that-will-limit-100-mhz-and-where-the-pipeline-stages-go)
+9. [Risks](#9-risks)
+10. [Open points for P4](#10-open-points-for-p4)
+
+## 1. Terms
+
+| Term | Meaning |
+|---|---|
+| lane | one 32-bit column of the datapath. There are `SIMD` lanes. |
+| row | `SIMD` lanes side by side: `32·SIMD` bits, `4·SIMD` bytes. The scratchpad reads or writes one row per port per cycle. |
+| bank | one scratchpad memory, selected by `address >> ADDR_WIDTH`. There are `SPM_NUM` = 4 banks (A, B, C, D) of `2^ADDR_WIDTH` bytes each. In v1 source code a "bank" is one lane of one scratchpad (`gen_banks`); this page always says *lane* for that. |
+| HVSIZE | vector size in bytes, `D/8`. |
+| R | rows per hypervector, `HVSIZE / (4·SIMD)`. |
+| Rc | rows of a counter block, `R·CB` (each counter is `CB` = `COUNTER_BITS` bits wide). |
+| C | number of classes of a SEARCH (`HVCLASS / HVSIZE`). |
+| B | beats (rows) of a MEMLD/MEMSTR transfer. |
+| t0, t1, ... | clock cycles of the accelerator clock. **t0 is the issue cycle**: the cycle in which the one-cycle opcode pulse `AXI_HDC_INSTR` (written through AXI4-Lite at offset 0x14) is high. |
+| INIT, EXEC | the two states of the v1 core FSM (`state_HDC`; the third encoding `HDC_HALT_HART` is never used). |
+
+## 2. Block diagrams
+
+### 2.1 v1 (`hdl/`), as it is
+
+The arrows marked *live* are wires from the AXI register file that the core reads **while an
+instruction runs** (audit A.1). Everything inside `HDC_HW_Accelerator_v1_0_S00_AXI` shares one
+clock `clk_i` (`axis_clk`) and the asynchronous reset `rst_ni` (the GPIO of the V9 design); the
+register file uses `s00_axi_aclk` and `s00_axi_aresetn`.
+
+```
+ HDC_HW_Accelerator_v1_0_wrapper (ports: clk_i, rst_ni, s00_axi_*, s_axis_*, m_axis_*, busy/done)
+ └─ HDC_HW_Accelerator (HDC_HW_Accelerator_v1_0.vhd)
+    ├─ HDC_HW_Accelerator_v1_0_S00_AXI ("S00", 1304 lines)
+    │   ├─ HDCU_axi_regs ............ AXI4-Lite slave + 32 registers (INSTR pulse, INSTR "replicate")
+    │   │        │ live: HVSIZE RS1 RS2 RD INSTR INSTR_replicate HVCLASS RSIZE WSIZE INTERRUPT
+    │   │        ▼
+    │   ├─ (S00 processes) .......... bank decode of RS1/RS2/RD, MEMLD/MEMSTR command, done FSM,
+    │   │                             "Marco P" retiming registers of SIM/SEARCH, perf counters
+    │   ├─ HDCU_exception_ctrl ...... comb: INIT = checks + next state; EXEC = read requests,
+    │   │                             write enables (hdc_we_word), write-back decision per opcode
+    │   ├─ HDCU_exec_unit ........... regs: address pointers RS1/RS2/RD_lat, byte counters
+    │   │                             HVSIZE_READ/WRITE, AMSIZE, class_index, latched opcode
+    │   ├─ HDCU_pipeline_ctrl ....... regs: state, FU enables, stage_1/2/3 enables, grant delay
+    │   ├─ HDCU_mapping ............. comb: SPM read data → FU operands (π for BUNDLE),
+    │   │                             FU results → write data
+    │   └─ FUs: binding, bundling, clipping, similarity, search   (PERM has no unit)
+    └─ SPM_Interface (HDC_Scratchpad_Memory_Interface.vhd)
+        ├─ DMA write engine (MEMLD) ◄── s_axis (tdata 32·SIMD)
+        ├─ DMA read engine  (MEMSTR) ──► m_axis (tdata 32·SIMD)
+        ├─ port arbitration: core > stream, 2 read ports + 1 write port per bank
+        ├─ read data register hdc_sc_data_read (2 × 32·SIMD)
+        └─ Scratchpad_memory: SPM_NUM × SIMD simple dual-port RAMs, 32 bits × 2^AW/(4·SIMD)
+```
+
+Data path of one compute row in v1 (two read ports, one write port):
+
+```
+ RS1_lat ─┐                     ┌─ BRAM (bank of RS1) ─┐   ┌──────────────┐
+          ├─ exception_ctrl ────┤                      ├──►│ read register│──► mapping ──► FU ──┐
+ RS2_lat ─┘  (address mux)      └─ BRAM (bank of RS2) ─┘   │ 2 × 32·SIMD  │    (π, gating)      │
+                                                           └──────────────┘                     │
+ RD_lat ──► exception_ctrl (we mask from HVSIZE_WRITE) ──► BRAM (bank of RD) ◄── mapping ◄──────┘
+```
+
+### 2.2 v2 structure (spec §6), as built in P3
+
+Every box is one entity in one file under `rtl/`. P3 keeps the v1 port names on `hdc_accel_top`
+and the two clock ports (see §6 and §10). Widths: `ROW = 32·SIMD`, `AW = ADDR_WIDTH`.
+
+```
+ hdc_accel_top  (v1 wrapper ports in P3)
+ ├─ axi/hdc_axil_regs ............ AXI4-Lite, register file, perf counter read-back
+ │      │ operands (P3: still live wires, as v1)   ▲ perf counters, (P4: STATUS, EXC_CODE ...)
+ │      ▼                                          │
+ └─ core/hdc_core ─────────────────────────────────┘
+     ├─ core/hdc_issue ........ bank decode, per-opcode checks, INIT/EXEC FSM, busy, FU enables,
+     │                          latched opcode, done FSM, MEMLD/MEMSTR command
+     ├─ core/hdc_sequencer .... address pointers and byte counters, read requests and port
+     │                          steering, read-valid pipeline (stage_1), write mask, write-back
+     │                          mux, PERM (no FU), halt/recover (P3 only)
+     ├─ fu/hdc_fu_bind      ┐
+     ├─ fu/hdc_fu_bundle    │   uniform interface (§5): a_i, b_i (ROW) in, result_o (ROW) out,
+     ├─ fu/hdc_fu_clip      │   valid_i/valid_o; each FU owns its operand gating, its stage_2/3
+     ├─ fu/hdc_fu_sim  ─────┤   timing and everything specific to its operation (π lives in
+     ├─ fu/hdc_fu_search ◄──┘   hdc_fu_bundle). SEARCH = hdc_fu_sim chained into hdc_fu_search.
+     ├─ mem/hdc_spm ........... SPM_NUM × hdc_spm_bank, port arbitration (core > stream),
+     │   └─ mem/hdc_spm_bank    read data register; one bank = SIMD lane RAMs of 32 × 2^AW/(4·SIMD)
+     ├─ mem/hdc_stream_if ..... MEMLD/MEMSTR engines, s_axis/m_axis (ROW wide)
+     └─ perf counters ......... generate block (PERFORMANCE_COUNTER)
+```
+
+Main signals between the core entities (P3 widths, identical to v1):
+
+| From → to | Signal | Width |
+|---|---|---|
+| issue → sequencer | state (INIT/EXEC), latched opcode, per-bank selects of RS1/RS2/RD | 2, 8, 3 × SPM_NUM |
+| issue → FUs | `en_i` per FU (v1 `<op>_en`) | 1 each |
+| sequencer → spm | read request per bank, port steering, 2 read addresses, write enable per bank, lane write mask, write address, write data | SPM_NUM, 2·SPM_NUM, 2 × AW, SPM_NUM, SIMD, AW, ROW |
+| spm → sequencer, FUs | read register (port 0 = RS1, port 1 = RS2), read grant, write grant | 2 × ROW, 1, 1 |
+| sequencer → FUs | `valid_i` (v1 stage_1), `sel_i` (operand gate), v1 compatibility tags (§5.3) | 1 each |
+| FUs → sequencer | `result_o`, `valid_o` | ROW, 1 |
+| issue → stream_if | transfer command: start, direction, bank, address, size | 1, 1, SPM_NUM, AW, AW |
+| stream_if ↔ spm | stream read/write port of one bank: address, data, enables, grant | AW, ROW, 1 |
+
+## 3. v1 cycle by cycle
+
+### 3.1 How these tables were obtained
+
+* Read from the source (line references in §4), then **checked in simulation** on `hdl/` with
+  GHDL 4.1 and the P2 cocotb bench (`V1SafeProtocol`), 3 December 2026. A throwaway tracer
+  printed the internal control signals of S00 at every rising edge for one instruction of each
+  kind, at SIMD 4, CB 4, ADDR_WIDTH 16, D 384 (R = 3, Rc = 12, C = 3 for SEARCH, k = 1 for
+  PERM). The tables below give the general form; the trace values are in brackets.
+* The general formulas agree with the cycle counts P2 measured on all 15 configurations of its
+  matrix (SIMD 4/8/16/32 × CB 4/8/16, AW 16 and 20; `build/sim/cycles_v1.json` of P2).
+  P2 counts the cycles in EXEC with `busy_hdc_o` high, so its numbers are one less than the
+  "busy" column of §3.9, which also counts the issue cycle t0.
+* All tables assume the conditions in which v1 works (P2 `V1SafeProtocol`): operands written
+  before the opcode, no register write while busy, a GPIO reset after every transfer, legal
+  operands, whole rows.
+
+### 3.2 What every compute instruction does
+
+* **Before t0 (INIT, every cycle).** `HDCU_exec_unit` re-latches the operands from the live
+  registers in every INIT cycle, not only at issue: opcode → `AXI_HDC_INSTR_replicate_lat`,
+  `RS1/RS2/RD → *_lat`, the byte counters `HVSIZE_READ`/`HVSIZE_WRITE` from HVSIZE, and for PERM
+  `RD_lat = RD + k·row` with `k` = the RS2 value latched one cycle earlier. The condition that
+  guards this process (`exec_ctrl.vhd:171-174`) is always true.
+* **t0, issue (INIT).** The opcode pulse is high. `HDCU_exception_ctrl` checks the live
+  registers in one combinational cycle (`exception_ctrl.vhd:145-217`): if they pass,
+  `nextstate = EXEC`. `busy_hdc_o` is high in t0 whatever the result (`:219`). The pipeline
+  controller arms the FU of the opcode (`<op>_en`, visible from t1). On an exception the core
+  stays in INIT with busy high and re-checks the live registers every cycle, until a reset
+  (audit A.3).
+* **Read phase (EXEC).** While `HVSIZE_READ > 0` the core requests one row per port per cycle;
+  each read decrements `HVSIZE_READ` by `4·SIMD` and advances the pointers.
+* **Read latency = 2.** Address in cycle t → RAM output in t+1 → read register
+  `hdc_sc_data_read` in t+2. The pipeline controller rebuilds this as
+  `stage_1 = (grant delayed by 2) and <op>_en`. So **row j read in t(j+1) reaches the FU in
+  t(j+3)**.
+* **Write phase.** A write happens when `wb_ready` is high (`<op>_stage_2`, or the halt
+  "recover" path). Every write decrements `HVSIZE_WRITE` by `4·SIMD` (or to 0). The lane write
+  mask `hdc_we_word` comes from `HVSIZE_WRITE` and the write address
+  (`exception_ctrl.vhd:230-247`): all lanes for whole rows, one lane for the 4-byte results of
+  SIM and SEARCH (lane = `(RD mod row)/4`).
+* **End.** When `HVSIZE_WRITE = 0` and no read is left, `busy` falls and the next cycle is INIT.
+
+### 3.3 BIND (`rd = rs1 XOR rs2`)
+
+| Cycle | Event | Trace (R = 3) |
+|---|---|---|
+| t0 | issue | t0 |
+| t1 … tR | read row j = t−1 of RS1 (port 0) and RS2 (port 1) | t1–t3 |
+| t3 … tR+2 | `bind_stage_1`: the FU registers the XOR of row t−3 | t3–t5 |
+| t4 … tR+3 | `bind_stage_2` → write row t−4 at RD, all lanes | t4–t6 |
+| tR+4 | `HVSIZE_WRITE = 0`: busy low, still EXEC | t7 |
+| tR+5 | INIT, next issue possible | t8 |
+
+### 3.4 SIM (`rd[0] = Σ popcount(rs1 XOR rs2)`)
+
+SIM goes through the extra "Marco P" registers of S00 (`S00_AXI.vhd:1002-1056`): the FU sees
+its operands and its enables one cycle late.
+
+| Cycle | Event | Trace |
+|---|---|---|
+| t0 | issue, `HVSIZE_WRITE = 4` | t0 |
+| t1 … tR | read row t−1 of RS1 and RS2 | t1–t3 |
+| t3 … tR+2 | `sim_stage_1` (row reaches the read register) | t3–t5 |
+| t4 … tR+3 | FU (delayed by one register) adds `popcount(lane XOR)` to each lane accumulator | t4–t6 |
+| tR+3 | `sim_stage_2` (stage_1 of the last row, gated by `HVSIZE_READ_lat = 0`) | t6 |
+| tR+4 | total = Σ lanes, combinational (`accumulate_sim`) | t7 |
+| tR+5 | total registered; `sim_stage_2_reg_2` → write 1 word at RD | t8 |
+| tR+6 | busy low | t9 |
+| tR+7 | INIT | t10 |
+
+### 3.5 PERM (`rd.row[(r + k) mod R] = rs1.row[r]`, here k = RS2 = 1)
+
+There is no FU: the read register is written back as it is.
+
+| Cycle | Event | Trace |
+|---|---|---|
+| t0 | issue: `RD_lat = RD + k·row`, `HVSIZE_WRITE = HVSIZE − row` | RD_lat = RD + 0x10 |
+| t1 … tR | read row t−1 of RS1 | t1–t3 |
+| t3 … tR+2 | `perm_stage_1` → write the read register (row t−3) at `RD_lat`; `RD_lat` += row, back to RD after the write of row R−k−1 (test `HVSIZE_READ_lat = k·row` with the **live** RS2) | rows 0,1,2 → RD+0x10, +0x20, +0x00 at t3, t4, t5 |
+| tR+2 | `HVSIZE_WRITE` already 0: busy is **low while the last row is written** | t5 |
+| tR+3 | INIT | t6 |
+
+The rotation direction is the one P1 and P2 recorded: row r goes to row (r + k) mod R.
+
+### 3.6 BUNDLE (`rd.c = rs1.c + rs2`, counters on port 0, hypervector on port 1)
+
+Each hypervector row feeds CB counter rows, so RS2 stays on the same row for CB reads. The
+pointer advances when the FU's step counter `bundle_processed_bytes` equals CB−3 (it lags the
+reads by 3 cycles; this is why v1 needs CB ≥ 3). The FU applies π to the hypervector row
+(`mappings.vhd:177-185`): the CB groups of `32/CB` bits of every word are taken in reverse order.
+
+| Cycle | Event | Trace (Rc = 12) |
+|---|---|---|
+| t0 | issue, `HVSIZE_READ = HVSIZE_WRITE = HVSIZE·CB` | 0xC0 |
+| t1 … tRc | read counter row t−1 (RS1) and hypervector row ⌊(t−1)/CB⌋ (RS2) | RS2 = +0x00 for t1–t4, +0x10 for t5–t8, +0x20 for t9–t12 |
+| t3 … tRc+2 | `bundle_stage_1`: each counter + its (π-permuted) bit, registered | t3–t14 |
+| t4 … tRc+3 | `bundle_stage_2` → write counter row t−4 at RD | t4–t15 |
+| tRc+4 | busy low | t16 |
+| tRc+5 | INIT | t17 |
+
+### 3.7 CLIP (`rd[i] = counter[i] > ⌊N/2⌋`, N = **live** RS2)
+
+| Cycle | Event | Trace |
+|---|---|---|
+| t0 | issue, `HVSIZE_READ = HVSIZE·CB`, `HVSIZE_WRITE = HVSIZE` | 0xC0, 0x30 |
+| t1 … tRc | read counter row t−1 (RS1) | t1–t12 |
+| t3 … tRc+2 | `clip_stage_1`: compare every counter of the row, shift the `SIMD·32/CB` result bits into the output register; step counter 0 … CB−1 | t3–t14 |
+| t(CB+3), t(2CB+3), …, t(Rc+3) | `clip_stage_2` (step = CB−1) → write one hypervector row | t7, t11, t15 |
+| tRc+4 | busy low | t16 |
+| tRc+5 | INIT | t17 |
+
+### 3.8 SEARCH (`rd[0]` = index of the first nearest class)
+
+SEARCH uses the similarity unit for the distances and the search unit for the minimum. The
+query (RS1) is read again for every class: its pointer is rewound to the head when `AMSIZE`
+(bytes left in the current class) says the class is over. The class memory (RS2) is read in
+order.
+
+| Cycle | Event | Trace (R = 3, C = 3) |
+|---|---|---|
+| t0 | issue, `HVSIZE_READ = HVCLASS`, `AMSIZE = HVSIZE`, `HVSIZE_WRITE = 4` | 0x90, 0x30 |
+| t1 … tRC | read query row (t−1) mod R and class row t−1 | RS1 = 0,1,2,0,1,2,0,1,2 |
+| t3 … tRC+2 | sim and search stage_1 | t3–t11 |
+| t4 … tRC+3 | similarity FU accumulates; after the last row of a class it clears the lane accumulators (`AMSIZE_READ_lat = 0`) | |
+| t(R(m+1)+4) | distance of class m complete (combinational) | t7, t10, t13 |
+| t(R(m+1)+5) | search FU compares it with the best so far, strict `<` | t8, t11, t14 |
+| tRC+6 | write the best index, 1 word at RD (`as_stage_3_en_reg_3`) | t15 |
+| tRC+7 | busy low | t16 |
+| tRC+8 | INIT | t17 |
+
+`as_stage_3_en` is high for two cycles (t12–t13 in the trace); the second write is stopped only
+because `HVSIZE_WRITE` is already 0.
+
+### 3.9 Summary of the compute instructions
+
+| Op | Rows read (port 0 + port 1) | Rows written | busy high (incl. t0) | P2 `busy_cycles` | Next issue at |
+|---|---|---|---|---|---|
+| BIND | R + R | R | R + 4 | R + 3 | tR+5 |
+| SIM | R + R | 1 word | R + 6 | R + 5 | tR+7 |
+| PERM | R | R | R + 2 (last write after busy falls) | R + 1 | tR+3 |
+| BUNDLE | Rc + Rc (each hypervector row read CB times) | Rc | Rc + 4 | Rc + 3 | tRc+5 |
+| CLIP | Rc | R | Rc + 4 | Rc + 3 | tRc+5 |
+| SEARCH | RC + RC (query read C times) | 1 word | RC + 7 | RC + 6 | tRC+8 |
+
+Throughput is one row per cycle on each read port; there is never a stall on the core side in
+the working conditions.
+
+### 3.10 MEMLD and MEMSTR
+
+Transfers run in `SPM_Interface`, **in the background**: the core itself is busy only in t0
+(issue, with checks against the leftover RS2, RD and HVSIZE, audit A.3) and goes back to INIT in
+t2. The only sign of a running transfer is `load_store_busy_o`, which V9 does not connect.
+
+| Cycle | MEMLD (B beats, data already in the FIFO, packet ends with TLAST) | MEMSTR (B beats, `m_axis_tready` high) |
+|---|---|---|
+| t0 | pulse: the engine latches bank (live decode of RS1), address, size. TREADY can already be high for the **previous** transfer's bank (A.4); after a GPIO reset it is low | pulse: the engine latches bank, address, size |
+| t1 | first beat written at RS1 | read of row 0 issued |
+| t1 … tB | one beat per cycle; the counter counts TVALID, not handshakes (A.4) | t2 … tB+1: beat t−2 on `m_axis`, the next row is read ahead regardless of TREADY (A.5); TLAST on tB+1 |
+| after | TLAST at tB stops the engine at tB+1 **without clearing the beat counter**: a later load of the same size ends at once unless a reset comes first (board-lab finding) | tB+2: counter = size, TVALID low; tB+3: idle |
+
+### 3.11 What switches in each phase (for the power-analysis study)
+
+| Phase | Active |
+|---|---|
+| INIT, idle | the exec process reloads its pointers and counters from the registers every cycle (logic switches only when a register changes); RAM read addresses are 0 |
+| t0 | AXI register file, exception adders and comparators (combinational on live registers) |
+| reads | read ports of the source banks (1 for CLIP, PERM; 2 otherwise), read register, the active FU. FU operands of the other FUs are forced to 0 by `HDCU_mapping`. During SIM, the search pipeline enables also toggle (`as_stage_1_en` is built from `sim_en`), but the search unit does not update |
+| writes | write port of the RD bank, the write mask logic |
+| transfers | the stream engine and the selected bank only; can overlap with a compute instruction (core priority) |
+
+### 3.12 v1 behaviours a faithful port must keep
+
+These are visible in the traces or the code and are not obvious from the audit. P3 must
+reproduce them (§6); P4 removes them.
+
+1. Operands are re-latched in every INIT cycle; RS2 for PERM is taken one cycle before t0.
+2. During EXEC, these values are read **live** from the register file:
+   * the opcode `AXI_HDC_INSTR_replicate`: every EXEC decision of `exec_ctrl.vhd` (`:295-378`),
+     the PERM branches (`exception_ctrl.vhd:409`, `mappings.vhd:121, 213`) and the bank decode
+     guard (`S00_AXI.vhd:510, 537`);
+   * `AXI_RS1/RS2/RD` through the bank decode, which is registered every cycle and re-latched
+     into the core every EXEC cycle (`exec_ctrl.vhd:284-286`); the read requests use the decode
+     directly (`exception_ctrl.vhd:268, 307, 343, 386, 425, 467`);
+   * `AXI_RS2` for the PERM wrap test (`exec_ctrl.vhd:297`) and as the CLIP threshold
+     (`mappings.vhd:209`); `AXI_RD` for the PERM wrap (`exec_ctrl.vhd:298`);
+   * `AXI_HVSIZE` in the SEARCH pointer and counter updates (`exec_ctrl.vhd:326-388`) and the
+     partial-row mask (`mappings.vhd:197-200`).
+3. PERM writes its last row in the cycle after busy has fallen.
+4. The search state (best distance 8192, best index, class counter) is reset only by `rst_ni`
+   (A.2); the bundle step counter too (A.6).
+5. Halt/recover (`exception_ctrl.vhd:223-228`, `exec_ctrl.vhd:282-290`,
+   `mappings.vhd:134-139`) is **not** fully dead, unlike the audit says: `halt_hdc` rises when a
+   write is due and RD decodes to no bank. RD is re-decoded from the live registers every EXEC
+   cycle, so software can reach it by writing INSTR = 0 or a MEMLD/MEMSTR opcode, or an RD
+   outside the four banks, while an instruction runs. In the working conditions it never fires.
+   The halt logic inside `SPM_Interface` (`:207-209`) is dead (grant = OR of the write enables).
+6. The core does not wait for transfers, and a compute instruction has priority over a running
+   transfer on the same bank (the stream beat is counted but not written, A.4).
+
+## 4. Old to new map
+
+Line numbers refer to `hdl/` at v1.0.0. "P3" means where the code goes in the faithful port;
+the last column says what P4 does to it. Declarations, generics and component boilerplate are
+not listed.
+
+### 4.1 `HDC_HW_Accelerator_v1_0_wrapper.vhd` and `HDC_HW_Accelerator_v1_0.vhd`
+
+| Lines | Content | P3 entity | P4 |
+|---|---|---|---|
+| wrapper 7-78 | external ports and generics | `hdc_accel_top` (same names) | rename ports, one clock (4.2.9) |
+| wrapper 82-184 | component + instance | removed (direct instantiation) | |
+| v1_0 97-99 | SIMD_BITS, SIMD_WIDTH, SIMD_RD_BYTES | `hdc_pkg` functions/constants | |
+| v1_0 278-362 | S00 instance | `hdc_accel_top` (regs) + `hdc_core` | |
+| v1_0 364-414 | SPM_Interface instance | `hdc_core` (spm + stream_if) | |
+
+### 4.2 `HDC_HW_Accelerator_v1_0_S00_AXI.vhd`
+
+| Lines | Content | P3 entity | P4 |
+|---|---|---|---|
+| 151-152 | COUNTERS_NUMBER, SPM_STRT_ADDR | `hdc_pkg` | |
+| 391-393 | debug ports (`rst_status`, `busy_hdc_o`) | `hdc_core` (busy); `rst_status` dropped (open in v1) | |
+| 395-478 | register file instance | `hdc_accel_top` | |
+| 484-495 | commented-out test logic | deleted | |
+| 505-528 | `Spm_Addr_Mapping`: comb bank decode of live RS1/RS2/RD | `hdc_issue` | decode the captured operands (4.2.1) |
+| 530-547 | `Spm_Addr_Mapping_Synch`: registered decode | `hdc_issue` | |
+| 549-579 | MEMLD/MEMSTR command from live RS1/RSIZE/WSIZE, `DMA_start` | `hdc_issue` | transfers become busy instructions (4.2.5) |
+| 590 | `busy_hdc <= busy_hdc_internal` | `hdc_issue` | STATUS.busy |
+| 593-629 | done/interrupt FSM (`AXI_INTERRUPT(1)` clears) | `hdc_issue` | STATUS.done, IRQ (4.2.8) |
+| 640-705 | exec unit instance | `hdc_sequencer` | |
+| 708-803 | exception controller instance | `hdc_issue` + `hdc_sequencer` | |
+| 815-873 | pipeline controller instance | `hdc_issue` + `hdc_sequencer` + FUs | |
+| 885-931 | mapping instance | FUs + `hdc_sequencer` | |
+| 936-1000 | binding, bundling, clipping instances | `hdc_fu_bind/bundle/clip` | |
+| 1002-1056 | "Marco P" registers: `hdcu_in_sim_operands_reg`, `sim_*_reg` | `hdc_fu_sim` (input stage) | |
+| 1002-1056 | same process: `as_*_reg*`, `AMSIZE_READ_lat_reg*`, `class_index_reg*` | `hdc_fu_search` (alignment stage) | |
+| 1002-1056 | `hamming_distance_wire_reg`: the same register as the SIM result register | `hdc_fu_search` reads `hdc_fu_sim.result_o` | |
+| 1060-1104 | similarity, search instances | `hdc_fu_sim`, `hdc_fu_search` | |
+| 1126-1302 | performance counters (generate) | `hdc_core` (generate block) | counters per op type (4.2.9) |
+
+### 4.3 `Controllers/axi_regs.vhd` → `hdc_axil_regs` (whole file)
+
+| Lines | Content | P4 |
+|---|---|---|
+| 177-179 | read-only SIMD, SPM_NUM | CONFIG/ID registers (4.1) |
+| 196-244, 247 | AW/W handshake, write enable | |
+| 250-489 | register writes; `r_AXI_HDC_INSTR` cleared every cycle (pulse, 255) and copied to `r_AXI_HDC_INSTR_replicate` (334); 258-266 unused write detector | regmap.yaml (4.1), write-while-busy rejected (4.2.1) |
+| 492-507 | B channel (BRESP always OKAY) | responses (4.2.8) |
+| 510-543 | AR/R channel (ARREADY ignores RVALID, A.8) | fixed (4.2.8) |
+| 546-602 | read mux and data register | generated decode |
+| 608-628 | perf counter copy | |
+
+### 4.4 `Controllers/exec_ctrl.vhd` → `hdc_sequencer` (all but one line)
+
+| Lines | Content | P3 entity |
+|---|---|---|
+| 125-128 | `first_perm_*` outputs forced to 0 | dropped (constant, unused downstream) |
+| 168 | `HVSIZE_READ_lat` | `hdc_sequencer` |
+| 171-174 | guard condition (always true) | dropped: a tautology, removing it is exact |
+| 178 | opcode latch `AXI_HDC_INSTR_replicate_lat` | `hdc_issue` |
+| 191-195 | `RD_lat` at INIT, PERM offset `RD + row·RS2_lat` | `hdc_sequencer` |
+| 197-199, 284-286 | bank selects latched in INIT and **re-latched every EXEC cycle** | `hdc_sequencer` (inputs from `hdc_issue`) |
+| 201-215 | `HVSIZE_WRITE` and `AMSIZE` per opcode at INIT | `hdc_sequencer` |
+| 217-264 | INIT branch "with grant" | dropped: unreachable, the grant is 0 in INIT because read requests exist only in EXEC (`exception_ctrl.vhd:221-489`) |
+| 265-279 | INIT branch without grant: pointers, `HVSIZE_READ`, `head_ptr` | `hdc_sequencer` |
+| 282, 288-290 | recover state, halt data save | `hdc_sequencer` |
+| 294-310 | write side: `RD_lat` += row, PERM wrap, `HVSIZE_WRITE` | `hdc_sequencer` |
+| 312-320, 352-359 | `class_index` updates | `hdc_sequencer` |
+| 322-350 | read pointers: search rewind, bundle RS2 step (needs the bundle FU step count) | `hdc_sequencer` |
+| 362-389 | `AMSIZE_READ_lat`, `HVSIZE_READ`/`AMSIZE` decrements | `hdc_sequencer` |
+
+### 4.5 `Controllers/exception_ctrl.vhd`
+
+| Lines | Content | P3 entity | P4 |
+|---|---|---|---|
+| 139 | enable: pulse or `busy_lat` | `hdc_issue` | |
+| 143-219 | INIT: footprint adds (145-147), check ladder (149-217), `busy := 1` (219) | `hdc_issue` | per-opcode checks, error state (4.2.3-4) |
+| 221-228 | EXEC: halt / recover | `hdc_sequencer` | removed (4.2.10) |
+| 230-247 | lane write mask `hdc_we_word` | `hdc_sequencer` | registered full/one-lane mask (§8) |
+| 250-287 | BUNDLE: read request, write decision, next state | `hdc_sequencer` | |
+| 290-322 | CLIP | `hdc_sequencer` | |
+| 325-362 | BIND | `hdc_sequencer` | |
+| 366-404 | SIM | `hdc_sequencer` | |
+| 408-443 | PERM (uses the live opcode and `HVSIZE_READ_lat`) | `hdc_sequencer` | |
+| 447-489 | SEARCH | `hdc_sequencer` | |
+| 497 | `busy_hdc_internal` | `hdc_issue` (INIT part) + `hdc_sequencer` ("more work" in EXEC) | |
+
+### 4.6 `Controllers/pipeline_ctrl.vhd`
+
+| Lines | Content | P3 entity |
+|---|---|---|
+| 167 | grant delay `hdc_data_gnt_i_lat` | `hdc_sequencer` |
+| 169, 172, 175, 183, 191, 194 | `<op>_stage_1 = gnt_lat and <op>_en` | `hdc_sequencer` (becomes each FU's `valid_i`) |
+| 170, 173 | bundle/bind `stage_2` | `hdc_fu_bundle`, `hdc_fu_bind` (`valid_o`) |
+| 177-181 | sim `stage_2` gated by `HVSIZE_READ_lat = 0` | `hdc_fu_sim` |
+| 185-189 | clip `stage_2` gated by the clip step count | `hdc_fu_clip` |
+| 192 | perm `stage_2` | `hdc_sequencer` |
+| 195-201 | search `stage_2`, `stage_3` gated by `HVSIZE_READ_lat = 0` | `hdc_fu_search` |
+| 203-206 | halt latch, state register, busy latches | `hdc_sequencer` (halt), `hdc_issue` (state, busy) |
+| 213-280 | FU enables: armed from the opcode pulse in INIT, auto-cleared when not busy; guard 254-256 is a tautology | `hdc_issue` |
+
+### 4.7 `Controllers/mappings.vhd`
+
+| Lines | Content | P3 entity |
+|---|---|---|
+| 95-128 | write data mux by latched opcode (PERM by live opcode) | `hdc_sequencer` (the selection) |
+| 111, 115-118, 126-127 | placing the SIM distance and the SEARCH index in word 0, copying the CLIP lanes | the FUs (`result_o` is already in its final form) |
+| 134-139 | halt hand-off of the write data | `hdc_sequencer` |
+| 170 + 177-185 | BUNDLE operands, **π** | `hdc_fu_bundle` |
+| 188-191 | BIND operands | `hdc_fu_bind` |
+| 194-204 | SIM/SEARCH operands, partial-row mask with live HVSIZE | `hdc_fu_sim` |
+| 207-210 | CLIP operands, threshold = live RS2 | `hdc_fu_clip` |
+| 213-219 | PERM operand (`v_perm1` is unused downstream) | `hdc_sequencer` |
+
+Operand gating (zero unless the core is in EXEC and the latched opcode is the FU's own) is the
+same rule for every FU; in P3 each FU applies it to its own inputs (`sel_i`, §5).
+
+### 4.8 Functional units
+
+| File (lines) | P3 entity | Moves in with it |
+|---|---|---|
+| `binding_unit.vhd` (39-57) | `hdc_fu_bind` | mappings 188-191, pipeline 173 |
+| `bundling_unit.vhd` (56-124) | `hdc_fu_bundle` | mappings 177-185, pipeline 170 |
+| `clipping_unit.vhd` (74-137) | `hdc_fu_clip` | mappings 207-210 and 115-118, pipeline 185-189 |
+| `similarity_unit.vhd` (62-130) | `hdc_fu_sim` | mappings 194-204 and 111, pipeline 177-181, S00 1002-1056 (sim part) |
+| `search_unit.vhd` (47-66) | `hdc_fu_search` | pipeline 195-201, S00 1002-1056 (search part), mappings 125-127 |
+
+### 4.9 Scratchpad and stream
+
+| File (lines) | Content | P3 entity |
+|---|---|---|
+| `HDC_Scratchpad_Memory.vhd` 38-62 | one RAM per lane, write first, read port always enabled | `hdc_spm_bank` (one bank = SIMD lanes) |
+| `SPM_Interface` 203-209 | local halt (always 0) | dropped: grant = OR of write enables (`:380`), the condition can never hold |
+| 211-213 | read data register | `hdc_spm` |
+| 215-221 | `dsp_sc_read_addr_lat` (only read by commented code) | dropped |
+| 225-227, 378-380, 386-439 (core part), 443-449 | previous-reader registers, grants, read address mux, read data steering, core write port | `hdc_spm` |
+| 233-269, 360-366, 428-439 (tvalid/tdata), 482-487 | MEMSTR engine, `m_axis` | `hdc_stream_if` |
+| 277-308, 369-375, 450-470 | MEMLD engine, `s_axis_tready`, stream write | `hdc_stream_if` |
+| 171 | `load_store_busy` | `hdc_stream_if` |
+| 499-535 | commented-out rotation network | deleted |
+
+### 4.10 `Packages/HDC_PKG.vhd` → `hdc_pkg`
+
+During P3 `hdc_pkg` is a **superset** of `HDC_PKG` (types `array_2d…`, opcode bit positions,
+exception codes, `popcount`, `log2`), because the legacy copies still `use work.HDC_PKG.all` and
+VHDL names are case-insensitive (§7). Unused types are pruned at the end of P3.
+
+## 5. Uniform interface of the functional units
+
+### 5.1 Ports
+
+All FUs have the same generics and the same port list. An FU that does not need an input
+leaves it unconnected inside; the core ties unused inputs to `'0'`.
+
+```vhdl
+entity hdc_fu_<op> is
+  generic (
+    SIMD         : positive;   -- lanes per row (power of two, 1 to 32)
+    COUNTER_BITS : positive    -- CB, bits per bundle counter (BUNDLE, CLIP only)
+  );
+  port (
+    clk_i    : in  std_logic;
+    rst_ni   : in  std_logic;                                -- P3: asynchronous, as v1
+    -- control from hdc_issue / hdc_sequencer
+    start_i  : in  std_logic;                                -- issue pulse: clear per-instruction state
+    en_i     : in  std_logic;                                -- FU armed for this instruction (v1 <op>_en)
+    sel_i    : in  std_logic;                                -- operand gate (v1 mapping: EXEC and own opcode)
+    valid_i  : in  std_logic;                                -- a_i/b_i carry a row now (v1 <op>_stage_1)
+    last_i   : in  std_logic;                                -- this row closes a group (vector, class)
+    scalar_i : in  std_logic_vector(31 downto 0);            -- N (CLIP), class index (SEARCH)
+    a_i      : in  std_logic_vector(32*SIMD-1 downto 0);     -- read port 0 (RS1)
+    b_i      : in  std_logic_vector(32*SIMD-1 downto 0);     -- read port 1 (RS2)
+    -- results to hdc_sequencer
+    result_o : out std_logic_vector(32*SIMD-1 downto 0);
+    valid_o  : out std_logic;                                -- write result_o now
+    done_o   : out std_logic                                 -- qualifies valid_o: last result
+  );
+end entity;
+```
+
+Compared with the list in the plan (`start_i, a_i, b_i, valid_i, result_o, valid_o, done_o`)
+three inputs are added, each for a reason v1 already has: `en_i` (v1 arms an FU separately from
+the row strobe), `sel_i` (operand gating keeps idle FUs from switching, which matters for the
+power study, §3.11) and `scalar_i`/`last_i` (CLIP needs N; SIM, SEARCH and CLIP need to know
+where a group ends).
+
+### 5.2 Use per FU and widths
+
+| FU | a_i | b_i | scalar_i | rows in → out | Result | Latency in v1 (valid_i of the last row → valid_o) | State kept across instructions in v1 |
+|---|---|---|---|---|---|---|---|
+| bind | rs1 row | rs2 row | — | 1 → 1 | XOR row | 1 | none |
+| bundle | counter row (CB-bit fields) | hypervector row | — | 1 → 1; the same b_i row serves CB counter rows | counter row | 1 | step counter (A.6) |
+| clip | counter row | — | N (CB bits used, `⌊N/2⌋` truncated, A.10) | CB → 1 | hypervector row (`32·SIMD/CB` bits per counter row) | 1 after the CB-th row | none |
+| sim | rs1 row | rs2 row | — | R → 1 word | distance in word 0 | 3 (input register, accumulate, lane sum + register) | none |
+| search | distance from `hdc_fu_sim.result_o` (word 0), with its tags | — | class index (tag from sim) | C distances → 1 word | best index in word 0 | 1 after the compare (4 after the class's last row reaches sim) | best distance, best index (A.2) |
+
+Width formulas (generics: SIMD, CB, AW = ADDR_WIDTH):
+
+| Quantity | Formula | Zybo (SIMD 16, CB 16, AW 16) |
+|---|---|---|
+| row | `32·SIMD` bits | 512 |
+| counters per row | `32·SIMD/CB` | 32 |
+| clip output bits per counter row | `32·SIMD/CB` | 32 |
+| bundle/clip step counter | `ceil(log2(CB))` bits | 4 |
+| rows per bank | `2^AW/(4·SIMD)` | 1024 |
+| max distance (v2 option) | `D ≤ 8·2^AW` → `AW+4` bits; lane accumulator `AW+4−log2(SIMD)` bits | 20, 16 (v1 uses 32 and 32) |
+| class index (v2 option) | `AW − log2(4·SIMD)` bits (the class count C needs one more) | 10 (v1 uses a 32-bit integer) |
+
+In P3 every internal width stays as in v1 (32-bit counters and integers). Narrowing a counter
+that v1 never resets would change behaviour once it wraps (risk 5 in §9), so it waits for P4.
+
+### 5.3 Compatibility ports in P3 only
+
+To be cycle-exact with v1, some FUs need signals that v2 will not have. They have names that
+start with `v1_`, so that P4 can delete them one by one:
+
+| Port | FUs | v1 signal | Removed in |
+|---|---|---|---|
+| `v1_stall_i`, `v1_replay_i` | all | `halt_hdc_lat`, `recover_state_wires` | P4.2.10 (the halt path becomes unreachable after P4.2.1) |
+| `v1_rd_done_i` | sim | `HVSIZE_READ_lat = 0`, which gates the final strobe; search gets the same flag as a tag from sim (`dist_last_o`) | P4: replaced by `last_i` carried with the row |
+| `v1_class_end_i` | sim | `AMSIZE_READ_lat = 0` (end of a SEARCH class); sim forwards it to search as the tag `dist_end_o` | P4: `last_i` |
+| `v1_last_s2_o` → `v1_last_s2_i` | sim → search | the `dist_last` tag one stage earlier: v1 steps the class counter from it | P4.2.2, with `v1_class_step_o` |
+| `v1_search_i` | sim | latched opcode is SEARCH (clears the lane sums at each class end) | P4 |
+| `v1_hvsize_i` | sim | live HVSIZE, for the partial-row mask of SEARCH | P4.2.4 (whole rows only) |
+| `v1_phase_o` | bundle | `bundle_processed_bytes`: the sequencer steps RS2 when it equals CB−3 | P4.2.4 (`start_i` clears it, the sequencer counts rows) |
+| `v1_class_step_o` | search | `as_stage_3_en_reg`: the sequencer uses it to count classes | P4.2.2 |
+
+**SIM to SEARCH (review I3).** `hdc_fu_search` sees nothing of the sequencer: it takes the
+distance (`hdc_fu_sim.result_o`) and the tags sim carries with it through its three stages,
+`dist_valid_o` (a row reached the distance), `dist_end_o` (that row closed a class),
+`dist_index_o` (its class index) and `dist_last_o` (all rows of the instruction read). In v1
+the search unit read delayed copies of the sequencer counters instead; the tags are those
+copies, register for register, so the timing is unchanged (checked by the lockstep harness,
+which compares every search register). In P4 the tags become the `last_i` and `scalar_i` of a
+row stream.
+
+The read latency of the scratchpad (request to read register, 2 cycles) is the constant
+`SPM_READ_LATENCY` of `hdc_pkg`; the grant delay and the read strobes of the sequencer and the
+step of the bundle RS2 pointer derive from it. Changing it changes the timing of v1, so in P3
+it only names the number.
+
+`start_i` exists from P3 on but FUs ignore it where v1 keeps state; P4.2.2 (search) and P4.2.4
+(bundle phase) connect it. `scalar_i` is permanent, but in P3 the core wires the CLIP threshold
+to the live RS2 register, as v1 does; P4.2.1 wires it to the operand captured at issue.
+`done_o` is driven only by SIM and SEARCH (one result per instruction); BIND, BUNDLE and CLIP
+drive it once the last-row tag exists (P4).
+
+Two internal registers of v1 hold a 32-bit byte count that is only ever compared with zero
+(the delayed copies of `AMSIZE_READ_lat` in the SIM/SEARCH path). P3 delays the result of the
+comparison instead (1 bit). This is exact in hardware; the only difference is that GHDL no
+longer stops when that count wraps below zero (it still stops in v1, see
+docs/verification.md section 10).
+
+### 5.4 Rules every FU follows
+
+* All FU state is updated only when `valid_i` (or `v1_replay_i`) is high and `v1_stall_i` is low.
+* `valid_o` is the only thing that makes the sequencer write. The sequencer never assumes an FU
+  latency; it only counts writes. This is what lets an FU gain pipeline stages later (§8).
+* No FU reads another entity's registers except through its ports (no live register reads
+  inside FUs after P4).
+* SEARCH does not duplicate the popcount: the core feeds `hdc_fu_sim.result_o` into
+  `hdc_fu_search.a_i`, as v1 feeds the similarity distance into the search unit, and SEARCH
+  depends only on the outputs of SIM (distance, valid and the tags above).
+
+## 6. What "same behaviour" means in P3
+
+The plan (3.3) asks that the P2 characterisation passes identically on `rtl/` and that the P2
+bug tests (`test_bug_*`, strict expected failures) still fail. Many of those tests check an
+**exact signature** of the bug (for example A.2: the second search must return exactly the old
+best index; N1, N3: errors caused by stale delayed byte counters). Only a port that keeps every
+v1 register and its next-state function keeps all those signatures, so P3 is a **faithful,
+cycle-exact port** (decided with the orchestrator, 3 December 2026).
+
+Each v1 register maps to one register of a new entity, with the same next-state function. The
+only changes are exact by construction:
+
+* removed: two always-true conditions, one branch that cannot be reached (the INIT branch "with
+  grant" of `exec_ctrl`: the grant is zero in INIT), the local "halt" of `SPM_Interface` (its
+  condition cannot hold), the always-zero lane offsets of the commented-out rotation network,
+  signals that drive nothing, and duplicate registers with the same input (busy, the SIM and
+  SEARCH read strobe);
+* one address per scratchpad bank instead of one per lane (v1 drove the same address on every
+  lane of a bank);
+* the delayed copies of a 32-bit byte count that is only compared with zero carry the
+  comparison (1 bit) instead (section 5.3);
+* the v1 combinational process that read back its own outputs (`exception_ctrl`) is computed
+  in the order it settles to.
+
+Evidence (3 December 2026, extended 7 December 2026 after the review; numbers in the P3
+report):
+
+1. **Lockstep simulation** (`sim/lockstep/hdc_lockstep.vhd`, `RTL=lockstep`): `hdl/`, compiled
+   into library `hdc_v1`, and `rtl/` run side by side; at every rising edge of either clock a
+   checker compares, through VHDL-2008 external names, every output of the two tops, the write
+   port of every lane RAM, the read side (read address of every lane RAM, which port reads each
+   bank, the read data registers) and the internal state register by register, following the
+   map of section 4 (including the computed exception code). Since both scratchpads start at
+   zero, equal write ports mean equal scratchpad contents at all times. The harness outputs are
+   those of v1, so every P2 test runs on it unchanged. A self-test injects a fault into `rtl/`
+   only and requires the checker to see it. The gate checks that `hdl/` is identical to the
+   tag `v1.0.0`.
+2. **Register fuzzer** on the harness (`sim/lockstep/test_lockstep_fuzz.py`), with its own
+   AXI4-Lite driver: random register writes at random times, also during execution, address
+   and data skewed, partial strobes, BREADY and RREADY held low, a read address while a
+   response waits; multi-bit opcodes with legal operands, SEARCH with tied classes, addresses
+   with high bits set, transfers with wrong packet lengths, bubbles and backpressure, a
+   transfer and an instruction on one bank, resets during an instruction, AXI resets, a
+   different AXI clock, runs with `PERFORMANCE_COUNTER=false`. v1 is the reference, so no model
+   is needed. A batch of 50 seeds × 2000 actions on the two gate configurations must see each of
+   31 coverage items (including the v1 halt/recover logic, also during SEARCH). Limits: docs/verification.md
+   section 10.1.
+3. **Mutation test** (`sim/lockstep/mutate.py`): 14 mutations of `rtl/` (the nine of the review,
+   among them the BIND/BUNDLE priority, the A.8 and AS3 fixes, a bank check on 8 bits only;
+   three on the code moved in the review fixes; and, from the second review, the search compare
+   without the replay after a halt or one cycle early) are each caught by the lockstep harness.
+4. **The P2 suites on `rtl/`** (`RTL=v2`) in all 15 configurations: smoke, characterisation,
+   golden vectors, bug reproductions (same strict expected failures), and the unit tests of the
+   new functional units against `hdcref` (`sim/unit/v2/`).
+5. **GHDL `-Wall`** without warnings (`make -C sim lint`) and **out-of-context synthesis** within
+   5 % of `hdl/` (P3 report).
+
+## 7. Incremental integration, as done
+
+The approach was "strangler fig": start from a copy of v1 that already passed everything, then
+move the code out of the copy into the new entities a block at a time, with a gate after every
+step: lockstep self-test, then fuzzer, characterisation and bug reproductions on the harness, at
+SIMD 4/CB 4 and SIMD 16/CB 16 (`make -C sim -j3 gate`, about 8 minutes).
+
+| Step | Commit subject (branch `wip/p3-rtl`) | What moved |
+|---|---|---|
+| 0 | rtl: start the P3 restructuring with a lockstep harness | `rtl/hdc_pkg.vhd` (superset of `HDC_PKG`), verbatim copies of v1 in `rtl/legacy/`, `hdc_accel_top` with the v1 wrapper ports, `RTL=v2`/`RTL=lockstep`, harness, fuzzer |
+| 1 | rtl: scratchpad and stream engines as separate entities | `mem/hdc_spm_bank`, `mem/hdc_spm`, `mem/hdc_stream_if` replace `SPM_Interface` and `Scratchpad_memory` |
+| 2 | rtl: register file as its own entity | `axi/hdc_axil_regs` replaces `HDCU_axi_regs` |
+| 3 | rtl: functional units with a uniform interface | the five `fu/` entities replace the v1 units, their operand mapping, their stage logic and the retiming registers; the legacy controllers still drive them |
+| 4 | rtl: issue stage, sequencer and core replace the v1 controllers | `core/hdc_issue`, `core/hdc_sequencer`, `core/hdc_core`; `rtl/legacy/` deleted |
+
+Two deviations from the plan of the draft, both to avoid throwaway code: the five FUs moved in
+one step (each one also has its own unit test), and issue, sequencer and core moved together,
+because the one combinational process of `exception_ctrl` feeds all three and any in-between
+state would have needed temporary glue. The lockstep checker pointed to the first differing
+cycle and signal, which made a larger step safe; in the event, step 4 matched v1 on its first
+run.
+
+The review of P3 led to four more commits, each passed through the same gate: SEARCH driven
+only by the outputs of SIM, with the tags of section 5.3, and the constant `SPM_READ_LATENCY`;
+the harness extended to the internal state and the read side; the fuzzer with its own AXI
+driver, coverage and the mutation test; the minor fixes (`hdc_pkg` without the unused v1
+types, comments, the commit in the synthesis summary).
+
+## 8. Timing: paths that will limit 100 MHz and where the pipeline stages go
+
+### 8.1 What the v1 implementation shows
+
+From the P5 build of v1 (`hdl/`, SIMD 16, CB 16, AW 16, Zybo, FCLK0 = 11.0 ns): WNS +0.066 ns,
+LUT 28 251, FF 26 049, BRAM 111.5 for the whole system. At 100 MHz (10.0 ns) the worst paths must
+lose about 1.1 ns each. The ten worst setup paths fall in three groups; the recovery check of the
+reset is a fourth:
+
+| # | Path | Data path | Cause in the RTL |
+|---|---|---|---|
+| a | `HVSIZE_WRITE_r` → lane RAM write enable (`ENARDEN`), 6 of the 10 worst paths (slack 0.066-0.121 ns) | 10.2-10.3 ns, 10-14 levels (5-8 CARRY4), 65-70 % routing | `hdc_we_word`: 32-bit compares and subtractions on the byte counter plus a lane index computed from the write address (`exception_ctrl.vhd:230-247`), ANDed with the bank select, then fan-out to 64 RAMs |
+| b | `r_AXI_HDC_INSTR_replicate` → bundle counters, 3 of 10 | 10.6 ns, 11-12 levels incl. MUXF7 | live register → opcode compare → operand mux → dynamic bit select `bundle_offset(i)+k` on a 32-bit integer (synthesised as a wide mux) → counter increment |
+| c | AXI-Stream FIFO → lane RAM data input, 1 of 10 (more just below) | 10.2-10.4 ns, 1 LUT, 92 % routing | `s_axis_tdata` goes unregistered to every lane RAM of every bank across the die |
+| d | GPIO `rst_ni` → asynchronous clear (recovery) | 9.0 ns, 93 % routing, net fan-out 1029 | every core register has an asynchronous reset; slack 1.14 ns at 11 ns, about 0.14 ns at 10 ns |
+
+The popcount and the lane sum do not appear among the ten worst paths at 11 ns (the "Marco P"
+registers put them in separate cycles). Their slack is not in the report; P3.4 will measure it.
+They grow with SIMD and are the next limit once a-d are fixed.
+
+### 8.2 Other candidates found in the RTL
+
+| # | Path | Cause |
+|---|---|---|
+| e | lane sum of SIM/SEARCH | `accumulate_sim` adds the SIMD lane totals in a **linear chain** of 32-bit adders in one cycle (15 adders at SIMD 16, 31 at SIMD 32) |
+| f | popcount + lane accumulator | `popcount` in `HDC_PKG` is written as 32 chained conditional increments, followed by a 32-bit add in the same cycle |
+| g | search compare | 32-bit integer compare and index mux, plus a 32-bit zero test of the delayed `AMSIZE` |
+| h | issue checks | three 33-bit add-and-compare (`address + HVSIZE − 1`), bank compares, same-bank compare, all combinational in t0 on live registers, into next state and FU enables |
+| i | sequencer counters | 32-bit byte counters and their compares with `4·SIMD`; PERM wrap compares `HVSIZE_READ_lat` with `row·RS2` (live); the search rewind needs three 32-bit compares |
+| j | read path to `m_axis` | RAM output (no output register) → bank mux → `m_axis_tdata` without a register → FIFO in the block design |
+| k | write data | FU result → write data mux by opcode → 64 RAMs |
+
+### 8.3 Pipeline insertion points
+
+```
+  issue        sequencer           scratchpad read          FU                    write
+ ┌──────┐ PI ┌─────────────┐ PA ┌─────────────────┐ PR ┌───────────────────┐ PF ┌─────────┐ PW ┌───────┐
+ │decode│──▶─│row counters │──▶─│ RAM (+ out reg) │──▶─│ gating, operation, │─▶──│ wb mux, │──▶─│ RAM   │
+ │checks│    │tag pipeline │    │ bank mux        │    │ trees (PF stages)  │    │ we mask │    │ write │
+ └──────┘    └─────────────┘    └─────────────────┘    └───────────────────┘    └─────────┘    └───────┘
+                     stream_if: PS registers on s_axis and m_axis (skid buffers)
+```
+
+| Point | What is registered | Fixes | Cost |
+|---|---|---|---|
+| PI | issue in two steps: capture operands, then check and start (check results registered) | h, and the live-register part of b | +1 cycle per instruction |
+| PA | read address and bank select registered at the sequencer output; row counters in rows (width `AW − log2(4·SIMD)`), end values computed at issue | i | none if the address is precomputed one cycle ahead |
+| PR | optional RAM output register (`DO_REG`), generic `READ_LATENCY` 2 → 3 | j and read data routing | +1 cycle per instruction |
+| PF | inside the FUs: popcount as a LUT tree, then a register; lane sum as an adder tree (log2(SIMD) levels) with a register every 2-3 levels; register between sum and compare (exists) | e, f, g; bundle: phase counter of `log2(CB)` bits and an explicit CB:1 mux instead of the integer bit select (b) | +1-3 cycles per SIM/SEARCH class; none for BIND/BUNDLE/CLIP |
+| PW | lane write mask, write address and write data registered one cycle before the RAM, replicated per bank if needed. In v2 the mask is only "all lanes" or "one lane" (HVSIZE is a whole number of rows), known from the row tag, so no byte-counter arithmetic is left on this path | a, k | +1 cycle per instruction |
+| PS | registers (skid buffers) on `s_axis` and `m_axis` in `hdc_stream_if`, which P4.2.5 adds anyway for A.4/A.5 | c, j | +1-2 cycles per transfer |
+| PX | reset synchroniser; reset only the control registers, not the datapath registers; replicate the reset register per region | d | none |
+
+Every point adds latency per instruction, never per row: throughput stays one row per cycle. At
+D = 1024, SIMD 16 (R = 2), a BIND goes from about 6 to about 9 cycles, still small next to the
+dozen AXI4-Lite writes that start it.
+
+### 8.4 Rules that make the stages cheap to add (P4 builds the sequencer this way)
+
+1. **Control travels with data.** Each read carries a tag `{valid, last of group, last of
+   instruction, group index}` through a shift register whose length is `READ_LATENCY`. FUs use
+   tags, never delayed copies of byte counters (v1's `HVSIZE_READ_lat`, the three-cycle `AMSIZE`
+   delays and the CB−3 trick are exactly what this rule removes).
+2. **Writes are driven only by `valid_o`; completion counts writes.** An extra stage inside an
+   FU only delays `valid_o`, and the sequencer needs no change.
+3. **Latencies are constants in `hdc_pkg`** (functions of the generics), used only by tests and
+   by this page's formulas, never by the control logic.
+4. **No combinational path crosses two entity boundaries.** Entity outputs that go to the
+   scratchpad or to another FU are registered, except the documented FU result → write data path,
+   which PW registers.
+5. **Widths come from the generics**, so a path never carries 32 bits where `AW+4` suffice.
+6. **No register-file value is read after issue** (captured at PI).
+7. **Hazards stay safe at any latency:** BUNDLE in place reads each counter row once before
+   writing it; SIM and SEARCH write their one word after the last read; PERM in place is an
+   exception in v2; the next instruction issues only when the write pipeline is empty.
+
+P3 cannot follow rules 1, 2 and 6 yet, because v1's control is built on delayed counters and
+live registers (§3.12) and P3 must stay cycle-exact. P3 prepares for them: the FU interface
+already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isolated in the
+`v1_*` ports (§5.3).
+
+## 9. Risks
+
+| # | Risk | Effect | Mitigation | Outcome in P3 |
+|---|---|---|---|---|
+| 1 | v1 control hidden in delayed counters (`HVSIZE_READ_lat` gating, `AMSIZE` delays, the CB−3 step of RS2, PERM wrap on live RS2) | a port that "simplifies" one of them changes cycles or results in rare cases | cycle-exact port, lockstep at every step, list in §3.12 used as a checklist | held: the lockstep never found a difference after a step was committed |
+| 2 | live register reads in about ten places | the A.1 and A.7 bug signatures change if one is "fixed" early | keep them as explicit wires from the register file in P3; P4.2.1 rewires them to the captured operands | held: the live reads are wired from the register file; the A.1 and A.7 tests still reproduce |
+| 3 | `hdc_pkg` and `HDC_PKG` are the same VHDL name | v1 and v2 cannot share one library in the lockstep harness | v1 in library `hdc_v1`; during P3 `hdc_pkg` is a superset of `HDC_PKG` | held: v1 in library `hdc_v1`; `rtl/hdc_pkg.vhd` was a superset until the legacy copies left |
+| 4 | GHDL VPI cannot index array ports | cocotb cannot drive or watch array ports | flat ports on every entity (already a global rule); the harness compares internal arrays with external names | held: flat ports everywhere; external names work in GHDL 4.1 when declared in a process |
+| 5 | v1 uses 32-bit `integer` signals (class index, step counters, DMA counters) | narrowing them changes behaviour when a never-reset counter wraps | keep 32 bits in P3; narrow in P4 after the resets are fixed | held: 32-bit integers kept |
+| 6 | reset style and two clocks | a synchronous reset or one clock changes the first cycles after reset and the A.9 signature | keep asynchronous `rst_ni` and the two clock ports in P3; change in P4.2.9 | held: asynchronous reset and two clocks kept; A.9 still reproduces |
+| 7 | `exception_ctrl` reads its own outputs (`wb_ready`, `hdc_sci_we`, `hdc_sc_write_addr`) in one combinational process | when split across entities the evaluation order must be made explicit, or a loop or a one-cycle shift appears | compute those signals once, in order, in the sequencer; lockstep; Vivado loop check in P3.4 | held: computed in settling order in `hdc_sequencer` |
+| 8 | halt/recover reachable only through mid-instruction register writes | the port of that logic is untested by the P2 suites | the fuzzer exercises it and reports how often it fired | held: the fuzzer reaches halt about 40 cycles per run |
+| 9 | P3.4 compares out-of-context synthesis, while the real margin at 90.9 MHz is 0.066 ns after implementation | a correct P3 could still miss timing in the block design by placement noise | report both the OOC numbers and one implementation run through the P5 flow (`RTL=rtl`) | open: OOC numbers in the P3 report; the implementation run is P5.5 |
+| 10 | P2's bench is not yet in `v2` (it sits uncommitted in the P2 worktree) | P3.2 has no gates | P3.2 starts after P2 is merged, or P3 merges `wip/p2-cocotb` once it is committed | closed: P2 merged into `wip/p3-rtl` (245ecd4) |
+| 11 | simulation time: lockstep doubles the simulated hardware | slower gates | reduced matrix per step, full matrix only at the two milestones | held: gate about 8 minutes; full matrices run once at the end |
+| 12 | SIM and SEARCH share the similarity unit in v1 | splitting them into two FUs could duplicate the popcount and add area | `hdc_fu_search` consumes `hdc_fu_sim.result_o`; P3.4 checks resources | held: no extra popcount; LUTs went down |
+
+## 10. Open points for P4
+
+* The `v1_*` ports and the live register reads go away as P4 fixes the defects (section 5.3).
+* `done_o` of BIND, BUNDLE and CLIP needs the last-row tag (P4 sequencer, section 8.4).
+* `hdc_accel_top` keeps the v1 wrapper ports and the two clocks until P4.2.9.
+* The exception code (`exc_code_o` of `hdc_issue`) is computed but not stored, as in v1. The
+  first P3 report assumed it could not be checked against v1; since the review fixes the
+  lockstep harness compares it with the v1 value at every cycle. P4.2.3 stores it in
+  `EXC_CODE` and tests it from scratch (the stored register and its read-out are new).
+* The SEARCH with classes shorter than a row stops GHDL in v1; its bug test stays skipped on
+  `rtl/` in P3, because the reference cannot be simulated there. In P4.2.4 the code that
+  handles partial rows in SEARCH (the partial-row mask of `hdc_fu_sim`, `v1_hvsize_i`, and the
+  byte-count arithmetic of the sequencer for them) is **removed**, not corrected: a SEARCH with
+  a partial row becomes an exception.
+* Deferred to P4.2.9 (no change in P3, where every v1 value had to stay): assertions on the
+  generics (SIMD a power of two from 4 to 32, CB dividing 32, SPM_NUM at most 4, rows per bank
+  at least 1) and names for the magic constants that remain (the initial best distance 8192 of
+  SEARCH, the 32-bit widths of section 5.2, the AXI address bits).
+* `RTL=v2` in `sim/` selects `rtl/` (the name P2 gave it); the FPGA flow of P5 calls the same
+  sources `RTL=rtl`. One name should be chosen when P4 touches both.
+* The lockstep harness (`sim/lockstep/`) is not in the final layout of the plan (K1). Proposal:
+  it stays, with `RTL=v1`, `RTL=lockstep` and the fuzzer, while `hdl/` stays; it is used cycle
+  by cycle up to the first P4.2 commit, then in the mode "end of instruction, results only"
+  (docs/verification.md section 10.4) up to the removal of π (P4.2.6); after that it has no
+  reference and is not run; it is deleted with `hdl/` in P9.3.
+* The out-of-context synthesis does not see the block design; one implementation run through the
+  P5 flow on `rtl/` remains to be done (P5.5).

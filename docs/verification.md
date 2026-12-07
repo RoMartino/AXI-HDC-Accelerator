@@ -45,11 +45,20 @@ make -C sim unit                     # unit tests of the functional units (secti
 make -C sim ci                       # CI-reduced suite (< 10 minutes on one core)
 make -C sim -j4 full                 # every suite on every configuration (section 4)
 make -C sim report                   # one line per JUnit file
+make -C sim fuzz                     # register fuzzer on the lockstep harness (section 10.1)
+make -C sim lockstep                 # fuzzer, characterisation and bugs on the harness
+make -C sim lockstep-selftest        # the lockstep checker must catch an injected fault
+make -C sim -j3 gate                 # the check of every P3 step (self-test + lockstep, 2 configs)
+make -C sim lint                     # GHDL -Wall on rtl/; any warning fails
+make -C sim fuzz-batch               # fuzzer seeds 1-50 on the gate configurations, coverage
+make -C sim mutants                  # mutation test of the verification (section 10.2)
 ```
 
 Parameters: `SIMD` (16), `CB` = COUNTER_BITS (16), `AW` = ADDR_WIDTH (16), `SPM_NUM` (4),
 `SEED` (1, the cocotb random seed), `CASES` (200 random cases per operation), `RTL` (`v1` =
-`hdl/`), `TESTCASE` (run one test), `PERF` (performance counters, `true`).
+`hdl/`, `v2` = `rtl/`, `lockstep` = both side by side), `TESTCASE` (run one test), `PERF`
+(performance counters, `true`), `FUZZ_ACTIONS` (400). With `RTL=v2`, `make -C sim unit` tests
+the functional units of `rtl/fu/` instead of the v1 ones.
 
 Outputs, under `build/sim/`: `results/<suite>_<rtl>_s<SIMD>_cb<CB>_aw<AW>.xml` (JUnit),
 `logs/` (one log per run), `cycles_v1.json` (section 5.4), `work/` (GHDL libraries).
@@ -194,7 +203,7 @@ it is not in `exec_ctrl.vhd`). It is skipped on v1 (`SIMULATION_FATAL` in `bugs.
 `make -C sim bugs TESTCASE=test_bug_A6_search_packed_classes HDC_RUN_FATAL=1` reproduces the
 stop.
 
-The table of tests, with the behaviour observed on v1, is in section 10.
+The table of tests, with the behaviour observed on v1, is in section 11.
 
 ## 8. Unit tests of the functional units (`sim/unit/`)
 
@@ -219,7 +228,102 @@ fail; if one passed, it would not be checking anything.
 (`EXPECTED_TESTS`): a test that disappears, for example after a rename or an import error,
 turns the run red. A run of a single test (`TESTCASE=...`) is not counted.
 
-## 10. Status on v1
+## 10. The restructured RTL: lockstep harness, fuzzer, mutation test (P3)
+
+P3 rewrote the RTL into `rtl/` (one entity per file, docs/microarchitecture.md) without changing
+its behaviour, cycle by cycle. The evidence:
+
+* every suite of this page runs on `rtl/` with `RTL=v2`, with the same expected failures as v1;
+* the **lockstep harness** `sim/lockstep/hdc_lockstep.vhd` runs `hdl/` (compiled into library
+  `hdc_v1`) and `rtl/` side by side on the same inputs. Its outputs are those of v1, so every
+  test of this page also runs on it unchanged (`RTL=lockstep`). At every rising edge of either
+  clock it compares, through VHDL-2008 external names:
+  * every output of the two tops;
+  * the write port (enable, address, data) of every lane RAM: the scratchpads start at zero,
+    so equal write ports mean equal scratchpad contents;
+  * the read side of the scratchpad: read address of every lane RAM, which port reads each bank
+    in this cycle and in the previous one, the core read data registers (they matter for the
+    power-analysis study);
+  * the internal state, register by register, following docs/microarchitecture.md section 4:
+    the registers the core reads, state, opcode, FU enables, bank decodes, the computed
+    exception code, pointers and byte counters, read and write strobes, the registers of the
+    functional units, the stream engines.
+
+  The first difference stops the simulation with the signal name and the time.
+* `make -C sim gate` first checks that `hdl/` is identical to the tag `v1.0.0` (the reference
+  must be the released v1).
+
+### 10.1 Register fuzzer
+
+`sim/lockstep/test_lockstep_fuzz.py` needs no model, because v1 is the reference. It drives the
+AXI4-Lite pins with its own driver: address before or after data, partial byte strobes,
+BREADY and RREADY held low, a second read address while a response waits (the audit A.8 path).
+It writes random registers at random times, also while an instruction runs (RS1, RS2 and RD
+take any 32-bit value, including high address bits); issues instructions with short or no
+waits; issues **multi-bit opcodes with operands that pass the v1 checks**, so that they really
+execute (random opcode bytes alone almost never do); runs SEARCH over tied classes; sends MEMLD
+packets shorter or longer than WSIZE, with bubbles, and MEMSTR with backpressure; runs a slow
+MEMLD and an instruction on the same bank; resets the accelerator during an instruction;
+resets the AXI side while idle; runs some seeds with a slower or faster AXI clock.
+
+Limits: outside them v1 itself stops GHDL with an integer overflow, so nothing could be
+compared. HVSIZE and HVCLASS are whole numbers of rows below 2^24 and HVSIZE is never written
+with partial strobes; an opcode with the SEARCH bit has no other bit (with partial rows, or a
+multi-bit opcode that contains SEARCH, a byte counter of `exec_ctrl.vhd` goes below zero and
+the next `to_integer` stops GHDL); the AXI reset is applied only while the core is idle. Partial
+rows are covered on the harness by the bug reproductions.
+
+Coverage: the harness counts 31 kinds of events (instructions entering EXEC and completing per
+opcode and for multi-bit opcodes, SEARCH with two or more classes, ties, opcodes refused by the
+checks, early TLAST, core and stream on the same bank, resets during an instruction, AXI waits
+and skews, partial strobes, read addresses accepted while RVALID is high, v1 halt cycles,
+transfers, recover during SEARCH, SEARCH compares enabled by recover alone, and SEARCH compares
+in the cycle where the two enable registers of the search unit differ). The last two need a
+directed action, run once at the start of every fuzzer run and then at random: RD is
+rewritten to a bank that does not exist so that v1 halts on the last write-back cycle of a PERM
+and returns to INIT with recover still set; a SEARCH refused by the bank check then arms the
+search unit while recover is 1, and v1 compares the stale distance in the input register one
+cycle after the first enable register rises. Each run writes them to `coverage/*.json`; `sim/scripts/fuzz_coverage.py` fails a
+batch where an item never happened, or without a run with `PERF=false` and one with a
+different AXI clock.
+
+```sh
+make -C sim fuzz SEED=7 FUZZ_ACTIONS=2000      # one run
+make -C sim fuzz-batch                         # seeds 1-50 x GATE_MATRIX, 2000 actions, coverage
+```
+
+### 10.2 Mutation test
+
+`sim/lockstep/mutate.py` (`make -C sim mutants`) checks the checks: it applies each of 14
+mutations of `rtl/` (comparisons, priorities, reset values, strobe alignments, the A.8 and AS3
+fixes, the replay of the search compare after a halt, the enable register it waits for) to a copy of the sources and runs a kill suite (fuzzer at two configurations, bug
+reproductions on the harness, unit tests of the FUs, characterisation on the harness). Every
+mutant must be caught; a mutation whose anchor text no longer matches stops the script.
+
+### 10.3 Self-check
+
+`make -C sim lockstep-selftest` builds the harness with `SELF_TEST=true` (bit 0 of every AXI
+write flipped on the `rtl/` side only) and requires the checker to report the difference.
+Outside that run the self-check test is reported as skipped.
+
+### 10.4 During P4: "end of instruction, results only"
+
+From P4.2.1 on, `rtl/` changes behaviour on purpose, so the cycle-by-cycle comparison no longer
+holds. Until π is removed (P4.2.6) the harness is used in a second mode, to be added by the first
+P4.2 commit:
+
+* stimulus: only the P2 characterisation suite with `V1SafeProtocol` (safe conditions: operands
+  written before the opcode, a wait long enough for both designs, a reset after every
+  transfer), never the fuzzer;
+* comparison: no per-cycle check; every write of either side updates a shadow copy of its
+  scratchpad kept in the harness, and when both cores are idle and no transfer runs, the rows
+  written since the last check must be equal on the two sides;
+* a P4.2 fix that changes a result under the safe conditions is a regression, not a fix.
+
+From P4.2.6 the v1 counter layout differs from v2, so the harness has no reference left; the
+suites against `hdcref` (layout v2, `V2Protocol`) take over.
+
+## 11. Status on v1 (seed 1)
 
 Full matrix after review round 1 (`make -C sim -j4 full` on `hdl/`, 3 December 2026): **1032
 tests in 120 result files, 0 failed, 15 skipped** (the simulator-stopping test of section 7,
@@ -319,9 +423,9 @@ is exact (section 7).
 A.11 (dead logic) is not a behaviour and has no test; P3 removes the dead code only where the
 regression shows it is unreachable.
 
-## 11. To be completed
+## 12. To be completed
 
-* v2 protocol (`V2Protocol`, STATUS register) and the v2 RTL in the Makefile (`RTL=v2`): P3, P4.
+* v2 protocol (`V2Protocol`, STATUS register): P4.
 * xsim: the same top-level regression on the Zybo configuration, and the post-synthesis netlist
   on a subset (design spec 10.3).
 * Top-level random valid/ready and backpressure on stores, exceptions with codes and recovery,

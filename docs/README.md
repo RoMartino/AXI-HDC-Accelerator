@@ -7,6 +7,7 @@ added as the corresponding work packages are completed. A page is linked only wh
 |---|---|---|
 | getting-started | From a clean checkout to a first run: prebuilt images, build from source | planned |
 | architecture | Block diagram, core and functional units, data flow | planned |
+| [microarchitecture](microarchitecture.md) | v1 pipeline cycle by cycle, v1 → v2 RTL map, functional-unit interface, timing plan | P3 done; v2 timing in P4 |
 | isa | Instruction set: opcodes, operands, exception codes, exact operation semantics | planned |
 | [register-map](register-map.md) | AXI4-Lite register map (generated from `rtl/regmap.yaml`) | specification of v2; the v2 RTL that implements it is in progress |
 | memory-map | Scratchpad layout, DMA windows, reserved memory | planned |
