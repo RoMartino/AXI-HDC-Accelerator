@@ -140,6 +140,12 @@ async def run_case(env: HdcEnv, alloc: Allocator, op: str, params: Dict[str, int
     raise ValueError(op)
 
 
+def new_alloc(env: HdcEnv, whole_bank: bool = False) -> Allocator:
+    """Allocator over a random window of a quarter of each bank (or the whole bank)."""
+    rows = env.cfg.spm_rows if whole_bank else env.cfg.spm_rows // 4
+    return Allocator.random(env.cfg, env.rng, rows, guard_rows=0)
+
+
 def as_words(value) -> np.ndarray:
     if isinstance(value, (int, np.integer)):
         return np.array([int(value)], dtype=np.uint32)
@@ -177,7 +183,7 @@ async def test_golden_vectors(dut):
     unobserved: Dict[str, int] = {}
     for path in files:
         vf = vectors.read(path)
-        alloc = Allocator.random(env.cfg, env.rng, env.cfg.spm_rows, guard_rows=0)
+        alloc = new_alloc(env)
         for case_id, op, params, inputs, expected, d in items(env, vf, skipped):
             reason = v1_unsafe(env, op, params, expected, d)
             if reason:
@@ -186,9 +192,13 @@ async def test_golden_vectors(dut):
             where = f"{path.name} case {case_id}"
             try:
                 checks = await run_case(env, alloc, op, params, inputs, d)
-            except MemoryError:             # banks full: start again from row 0
-                alloc = Allocator.random(env.cfg, env.rng, env.cfg.spm_rows, guard_rows=0)
-                checks = await run_case(env, alloc, op, params, inputs, d)
+            except MemoryError:             # window full: a new one, else the whole bank
+                try:
+                    alloc = new_alloc(env)
+                    checks = await run_case(env, alloc, op, params, inputs, d)
+                except MemoryError:
+                    alloc = new_alloc(env, whole_bank=True)
+                    checks = await run_case(env, alloc, op, params, inputs, d)
             await check_status_outputs(env, where, op, expected, unobserved)
             for name, address, nwords in checks:
                 got = await env.store_region(address - address % env.cfg.row_bytes,

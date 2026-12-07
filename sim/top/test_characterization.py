@@ -196,10 +196,13 @@ class Batch:
     def __init__(self, env: HdcEnv, max_cases: int = 24, span_rows: int = 0) -> None:
         self.env = env
         cfg = env.cfg
-        limit = span_rows or min(cfg.spm_rows, 4 * env.max_transfer_bytes() // cfg.row_bytes)
-        # A random window of rows in every bank, sometimes against the end of the bank, so
-        # that operands use the high address bits (AW 20) and the last row of a bank.
-        self.alloc = Allocator.random(cfg, env.rng, min(cfg.spm_rows, limit), guard_rows=1)
+        # A random window of a quarter of the bank in every bank (anywhere in it, so the middle
+        # rows and, at AW 20, the high address bits are used), one time in three against the
+        # end of the bank (an operand on its last row). span_rows = spm_rows: the whole bank,
+        # for a case that does not fit in a quarter (see run_cases).
+        window = span_rows or min(cfg.spm_rows // 4,
+                                  4 * env.max_transfer_bytes() // cfg.row_bytes)
+        self.alloc = Allocator.random(cfg, env.rng, window, guard_rows=1)
         self.max_cases = max_cases
         self.patches: List[Tuple[int, np.ndarray]] = []
         self.steps: List[Callable] = []
@@ -410,8 +413,12 @@ async def run_cases(env: HdcEnv, adders: List[Callable], total: int, what: str) 
                 env.rng.choice(adders)(env, batch)
             except MemoryError:
                 break
-        if not batch.steps:
-            raise RuntimeError("a single case does not fit in a batch")
+        if not batch.steps:                 # one case larger than a quarter of a bank
+            batch = Batch(env, span_rows=env.cfg.spm_rows)
+            try:
+                env.rng.choice(adders)(env, batch)
+            except MemoryError:
+                raise RuntimeError("a single case does not fit in a bank") from None
         done += await batch.run(what)
     return done
 
