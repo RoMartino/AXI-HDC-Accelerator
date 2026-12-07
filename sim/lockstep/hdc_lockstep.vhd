@@ -76,7 +76,7 @@ entity hdc_lockstep is
     -- checker status
     mismatch_o        : out std_logic;
     halt_cycles_o     : out std_logic_vector(31 downto 0);
-    cov_o             : out std_logic_vector(32*30-1 downto 0)    -- 30 coverage counters
+    cov_o             : out std_logic_vector(32*31-1 downto 0)    -- 31 coverage counters
   );
 end entity;
 
@@ -124,6 +124,8 @@ architecture sim of hdc_lockstep is
   --         during SEARCH: halt_hdc_lat = 0, as_en_reg_2 = 1, recover_state_wires = 1)
   --   29    [core] class compares enabled by recover alone (no new distance) that change the
   --         best class: the only cycles where the "or v1_replay_i" of hdc_fu_search matters
+  --   30    [core] compares that change the best class and where as_en_reg and as_en_reg_2
+  --         differ: the only cycles where hdc_fu_search would act differently on en_r
   constant NCOV : positive := cov_o'length / 32;
   type cov_t is array (0 to NCOV-1) of unsigned(31 downto 0);
   signal cov_core : cov_t := (others => (others => '0'));
@@ -523,6 +525,7 @@ begin
     alias v_opcode is <<signal .hdc_lockstep.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.u_exec.AXI_HDC_INSTR_replicate_lat_r : std_logic_vector>>;
     alias v_instr  is <<signal .hdc_lockstep.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.AXI_HDC_INSTR : std_logic_vector>>;
     alias v_halt   is <<signal .hdc_lockstep.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.halt_hdc : std_logic>>;
+    alias v_ase1   is <<signal .hdc_lockstep.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.as_en_reg : std_logic>>;
     alias v_ase2   is <<signal .hdc_lockstep.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.as_en_reg_2 : std_logic>>;
     alias v_as13   is <<signal .hdc_lockstep.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.as_stage_1_en_reg_3 : std_logic>>;
     alias v_rec    is <<signal .hdc_lockstep.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.recover_state_wires : std_logic>>;
@@ -589,12 +592,17 @@ begin
           bump(15);
         end if;
       end if;
-      -- halt/recover during SEARCH, and the compare condition that only recover decides
+      -- halt/recover during SEARCH, and the two compare conditions that only recover or the
+      -- second enable register decide
       if v_hlat = '0' and v_ase2 = '1' and v_rec = '1' then
         bump(28);
         if v_as13 = '0' and unsigned(v_aml3) = 0 and v_bestd > to_integer(unsigned(v_hamr)) then
           bump(29);
         end if;
+      end if;
+      if v_hlat = '0' and v_ase1 /= v_ase2 and (v_as13 = '1' or v_rec = '1') and
+         unsigned(v_aml3) = 0 and v_bestd > to_integer(unsigned(v_hamr)) then
+        bump(30);
       end if;
       -- opcode pulse refused by the checks
       if v_state = "00" and unsigned(v_instr) /= 0 and v_next = "00" then

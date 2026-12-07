@@ -264,15 +264,17 @@ multi-bit opcode that contains SEARCH, a byte counter of `exec_ctrl.vhd` goes be
 the next `to_integer` stops GHDL); the AXI reset is applied only while the core is idle. Partial
 rows are covered on the harness by the bug reproductions.
 
-Coverage: the harness counts 30 kinds of events (instructions entering EXEC and completing per
+Coverage: the harness counts 31 kinds of events (instructions entering EXEC and completing per
 opcode and for multi-bit opcodes, SEARCH with two or more classes, ties, opcodes refused by the
 checks, early TLAST, core and stream on the same bank, resets during an instruction, AXI waits
 and skews, partial strobes, read addresses accepted while RVALID is high, v1 halt cycles,
-transfers, recover during SEARCH, and SEARCH compares enabled by recover alone). The last one
-needs a directed action, run once at the start of every fuzzer run and then at random: RD is
+transfers, recover during SEARCH, SEARCH compares enabled by recover alone, and SEARCH compares
+in the cycle where the two enable registers of the search unit differ). The last two need a
+directed action, run once at the start of every fuzzer run and then at random: RD is
 rewritten to a bank that does not exist so that v1 halts on the last write-back cycle of a PERM
 and returns to INIT with recover still set; a SEARCH refused by the bank check then arms the
-search unit while recover is 1, and v1 compares the stale distance in the input register. Each run writes them to `coverage/*.json`; `sim/scripts/fuzz_coverage.py` fails a
+search unit while recover is 1, and v1 compares the stale distance in the input register one
+cycle after the first enable register rises. Each run writes them to `coverage/*.json`; `sim/scripts/fuzz_coverage.py` fails a
 batch where an item never happened, or without a run with `PERF=false` and one with a
 different AXI clock.
 
@@ -283,9 +285,9 @@ make -C sim fuzz-batch                         # seeds 1-50 x GATE_MATRIX, 2000 
 
 ### 10.2 Mutation test
 
-`sim/lockstep/mutate.py` (`make -C sim mutants`) checks the checks: it applies each of 13
+`sim/lockstep/mutate.py` (`make -C sim mutants`) checks the checks: it applies each of 14
 mutations of `rtl/` (comparisons, priorities, reset values, strobe alignments, the A.8 and AS3
-fixes, the replay of the search compare after a halt) to a copy of the sources and runs a kill suite (fuzzer at two configurations, bug
+fixes, the replay of the search compare after a halt, the enable register it waits for) to a copy of the sources and runs a kill suite (fuzzer at two configurations, bug
 reproductions on the harness, unit tests of the FUs, characterisation on the harness). Every
 mutant must be caught; a mutation whose anchor text no longer matches stops the script.
 

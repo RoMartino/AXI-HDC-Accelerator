@@ -78,6 +78,8 @@ MUTATIONS: Dict[str, Tuple[str, str, str, str]] = {
             "v1_class_step_o <= valid_i and v1_rd_done_i;", "SEARCH class step one stage late"),
     "M16": ("rtl/fu/hdc_fu_search.vhd", "(valid_i = '1' or v1_replay_i = '1') then",
             "(valid_i = '1') then", "SEARCH compare ignores the replay after a halt"),
+    "M17": ("rtl/fu/hdc_fu_search.vhd", "en_r2 = '1' and (valid_i", "en_r = '1' and (valid_i",
+            "SEARCH compare enabled one cycle earlier (en_r instead of en_r2)"),
 }
 
 EQUIVALENT: Dict[str, str] = {}

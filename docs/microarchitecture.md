@@ -631,12 +631,12 @@ report):
    transfer and an instruction on one bank, resets during an instruction, AXI resets, a
    different AXI clock, runs with `PERFORMANCE_COUNTER=false`. v1 is the reference, so no model
    is needed. A batch of 50 seeds × 2000 actions on the two gate configurations must see each of
-   30 coverage items (including the v1 halt/recover logic, also during SEARCH). Limits: docs/verification.md
+   31 coverage items (including the v1 halt/recover logic, also during SEARCH). Limits: docs/verification.md
    section 10.1.
-3. **Mutation test** (`sim/lockstep/mutate.py`): 13 mutations of `rtl/` (the nine of the review,
+3. **Mutation test** (`sim/lockstep/mutate.py`): 14 mutations of `rtl/` (the nine of the review,
    among them the BIND/BUNDLE priority, the A.8 and AS3 fixes, a bank check on 8 bits only;
-   three on the code moved in the review fixes; and the search compare without the replay after
-   a halt, from the second review) are each caught by the lockstep harness.
+   three on the code moved in the review fixes; and, from the second review, the search compare
+   without the replay after a halt or one cycle early) are each caught by the lockstep harness.
 4. **The P2 suites on `rtl/`** (`RTL=v2`) in all 15 configurations: smoke, characterisation,
    golden vectors, bug reproductions (same strict expected failures), and the unit tests of the
    new functional units against `hdcref` (`sim/unit/v2/`).
