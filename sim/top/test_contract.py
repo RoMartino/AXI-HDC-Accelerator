@@ -30,6 +30,10 @@ ILLEGAL_OPERAND; random operands of every opcode against hdcref.isa (all the che
 P4.2.8: bus responses (SLVERR for writes that change nothing and for accesses at 0x80 and
 above, 12-bit decode), the interrupt with its two enables, CONTROL.soft_reset aborting a running
 instruction and a waiting MEMLD.
+
+P4.2.9: the two resets (rst_ni resets the core only, s00_axi_aresetn everything) and the
+performance counters (busy cycles per type, cumulative, exceptions included, kept by rst_ni and
+by a soft reset, cleared by CONTROL.perf_clear).
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from cocotb.triggers import ReadOnly, RisingEdge
 from cocotbext.axi import AxiResp
 from hdc_tb import HdcEnv, is_v2_hardware
 from hdc_tb.bugs import pending
+from hdc_tb.protocol import BusyCounter
 from hdcref import isa, ops
 from hdcref import regmap as rm
 
@@ -815,3 +820,80 @@ async def test_contract_soft_reset(dut):
     word = await status(env)
     assert flags(word)["done"] == 1 and flags(word)["error"] == 0
     await env.write_reg(rm.CONTROL, 0)
+
+
+# --- P4.2.9 -----------------------------------------------------------------------------------
+
+@cocotb.test()
+async def test_contract_resets(dut):
+    """rst_ni resets the core (a running BUNDLE stops) and keeps the registers; s00_axi_aresetn
+    resets everything; after either, instructions run."""
+    env = await setup(dut)
+    cfg = env.cfg
+    d = long_bundle_d(env)
+    await env.load_region(addr(env, 0), env.random_words(d * cfg.cb // 32))
+    await env.load_region(addr(env, 1), env.random_words(d // 32))
+    await env.write_reg(rm.TEST, 0x600DF00D)
+    await env.write_reg(rm.CONTROL, rm.CONTROL_IRQ_EN_ERROR.mask())
+    await clear_flags(env)
+    await env.issue_raw("bundle", addr(env, 2), addr(env, 0), addr(env, 1), d=d)
+    assert flags(await status(env))["busy"] == 1
+    await env.reset()                                              # rst_ni
+    word = await status(env)
+    assert flags(word)["busy"] == 0 and flags(word)["done"] == 0, f"after rst_ni: {flags(word)}"
+    for offset, value in ((rm.TEST, 0x600DF00D), (rm.INSTR, rm.Opcode.BUNDLE),
+                          (rm.HVSIZE, d // 8), (rm.CONTROL, rm.CONTROL_IRQ_EN_ERROR.mask())):
+        assert await env.read_reg(offset) == value, f"{offset:#x} after rst_ni"
+    hv = env.random_words(2 * cfg.row_bits // 32)
+    await env.load_region(addr(env, 3), hv)
+    await env.bind(addr(env, 2), addr(env, 0), addr(env, 3), 2 * cfg.row_bits)
+    await env.check(addr(env, 2), 2 * cfg.row_bytes, "BIND after rst_ni")
+    await clear_flags(env)
+    await env.issue_raw("bundle", addr(env, 2), addr(env, 0), addr(env, 1), d=d)
+    await env.axi_reset()                                          # s00_axi_aresetn
+    assert await status(env) == 0
+    for offset, value in ((rm.TEST, 0), (rm.INSTR, 0), (rm.HVSIZE, 0), (rm.CONTROL, 0)):
+        assert await env.read_reg(offset) == value, f"{offset:#x} after the AXI reset"
+    await env.bind(addr(env, 2), addr(env, 3), addr(env, 0), 2 * cfg.row_bits)
+    await env.check(addr(env, 2), 2 * cfg.row_bytes, "BIND after the AXI reset")
+
+
+@cocotb.test()
+async def test_contract_perf_counters(dut):
+    """PERF_*: STATUS.busy cycles per type of instruction, cumulative, those ending with an
+    exception included, MEMLD/MEMSTR not counted; kept by rst_ni and by a soft reset; 0 after
+    CONTROL.perf_clear. All 0 when CONFIG.perf_counters = 0."""
+    env = await setup(dut)
+    cfg = env.cfg
+    perf_on = bool(rm.CONFIG_PERF_COUNTERS.get(await env.read_reg(rm.CONFIG)))
+    offsets = {"bind": rm.PERF_BIND, "bundle": rm.PERF_BUNDLE, "clip": rm.PERF_CLIP,
+               "permute": rm.PERF_PERM, "sim": rm.PERF_SIM, "search": rm.PERF_SEARCH}
+
+    async def counters():
+        return {k: await env.read_reg(off) for k, off in offsets.items()}
+
+    d = 2 * cfg.row_bits
+    await env.load_region(addr(env, 0), env.random_words(d // 32))
+    await env.load_region(addr(env, 1), env.random_words(d // 32))
+    await env.write_reg(rm.CONTROL, rm.CONTROL_PERF_CLEAR.mask())
+    assert await counters() == dict.fromkeys(offsets, 0), "perf_clear"
+    want = dict.fromkeys(offsets, 0)
+    for op, rd in (("bind", addr(env, 2)), ("sim", addr(env, 3)), ("bind", addr(env, 2)),
+                   ("bind", addr(env, 0) + 4)):          # the last one: ILLEGAL_ADDRESS
+        await clear_flags(env)
+        counter = BusyCounter(env)
+        await env.issue_raw(op, rd, addr(env, 0), addr(env, 1), d=d)
+        word = await wait_not_busy(env)
+        want[op] += counter.stop()
+        assert flags(word)["error" if rd % cfg.row_bytes else "done"] == 1
+    await env.memld(addr(env, 3, 8), env.random_words(4 * cfg.simd))
+    await env.memstr(addr(env, 3, 8), 4 * cfg.row_bytes)
+    got = await counters()
+    assert want["bind"] > 0 and want["sim"] > 0
+    assert got == (want if perf_on else dict.fromkeys(offsets, 0)), f"{got}, expected {want}"
+    await env.reset()
+    await env.write_reg(rm.CONTROL, rm.CONTROL_SOFT_RESET.mask())
+    assert await counters() == got, "rst_ni and a soft reset keep the counters"
+    await env.write_reg(rm.CONTROL, rm.CONTROL_PERF_CLEAR.mask())
+    assert await counters() == dict.fromkeys(offsets, 0), "perf_clear"
+    dut._log.info("performance counters (%s): %s", "on" if perf_on else "off", got)

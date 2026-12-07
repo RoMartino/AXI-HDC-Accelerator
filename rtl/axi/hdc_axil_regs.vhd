@@ -12,13 +12,18 @@
 --                (instr_o) and becomes the value INSTR reads (the last accepted opcode), and
 --                any other value raises ILLEGAL_INSTRUCTION here (INSTR keeps its value)
 --   0x2C SIMD, 0x30 SPM_NUM, 0x4C ID, 0x50 VERSION, 0x54 CONFIG: read-only identity
---   0x34-0x48 PERF_*: performance counters (read only)
+--   0x34-0x48 PERF_*: performance counters (read only): the cycles with STATUS.busy = 1, per type
+--                of the instruction that runs (the last accepted opcode; MEMLD and MEMSTR have
+--                no counter), modulo 2**32; cleared by the AXI reset and CONTROL.perf_clear only.
+--                Read 0 with PERFORMANCE_COUNTER = false.
 --   0x58 STATUS  busy (live) and the sticky flags done, error, overflow, rejected: set by the
 --                hardware, cleared by writing 1 (W1C); a flag set in the same cycle as a write
 --                that clears it stays set
 --   0x5C CONTROL irq_en_done, irq_en_error (read/write); soft_reset (write 1: one-cycle
 --                soft_reset_o, which resets the core, and the fields marked "clear" for a soft
---                reset in regmap.yaml); perf_clear (write 1: one-cycle perf_clear_o)
+--                reset in regmap.yaml; core status pulses in that cycle and the next one are
+--                ignored, the core being reset the next cycle); perf_clear (write 1: the
+--                performance counters are 0 from the next cycle)
 --   0x60 EXC_CODE, 0x6C EXC_INFO: the first exception since STATUS.error was cleared (captured
 --                when error goes to 1, or when an exception comes in the cycle of the write
 --                that clears it), cleared with error: EXC_CODE /= 0 if and only if error = 1
@@ -33,8 +38,7 @@
 -- 0b1111; writes to read-only bits of a writable word are ignored. A read address is accepted
 -- only when no read response is waiting (v1 accepted it while RVALID was high and lost the
 -- response, audit A.8). irq_o = (done and irq_en_done) or (error and irq_en_error).
--- The register file runs on the AXI clock; the core signals it reads come from the core clock,
--- which the Zybo design ties to the same clock (P4.2.9 removes the second clock).
+-- The register file and the core run on the same clock (hdc_accel_top).
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -95,15 +99,7 @@ entity hdc_axil_regs is
     search_dist_i   : in  std_logic_vector(31 downto 0);    -- its distance and index
     search_idx_i    : in  std_logic_vector(31 downto 0);
     irq_o           : out std_logic;                        -- interrupt (level)
-    soft_reset_o    : out std_logic;                        -- CONTROL.soft_reset (pulse)
-    perf_clear_o    : out std_logic;                        -- CONTROL.perf_clear (pulse)
-    -- performance counters from the core
-    perf_bundle_i   : in  std_logic_vector(31 downto 0);
-    perf_bind_i     : in  std_logic_vector(31 downto 0);
-    perf_sim_i      : in  std_logic_vector(31 downto 0);
-    perf_clip_i     : in  std_logic_vector(31 downto 0);
-    perf_perm_i     : in  std_logic_vector(31 downto 0);
-    perf_search_i   : in  std_logic_vector(31 downto 0)
+    soft_reset_o    : out std_logic                         -- CONTROL.soft_reset (pulse)
   );
 end entity;
 
@@ -114,7 +110,7 @@ architecture rtl of hdc_axil_regs is
   constant RESP_SLVERR : std_logic_vector(1 downto 0) := "10";
 
   subtype word_t is std_logic_vector(C_S_AXI_DATA_WIDTH-1 downto 0);
-  type perf_t is array (REG_PERF_BUNDLE_INDEX to REG_PERF_SEARCH_INDEX) of word_t;
+  type perf_t is array (REG_PERF_BUNDLE_INDEX to REG_PERF_SEARCH_INDEX) of unsigned(31 downto 0);
 
   constant CONFIG_WORD : word_t :=
     pack_config(SIMD, SPM_NUM, COUNTER_BITS, ADDR_WIDTH, PERFORMANCE_COUNTER);
@@ -158,6 +154,19 @@ architecture rtl of hdc_axil_regs is
             v(OPCODE_WIDTH-1 downto 0) = OPCODE_CLIP or v(OPCODE_WIDTH-1 downto 0) = OPCODE_PERM or
             v(OPCODE_WIDTH-1 downto 0) = OPCODE_SIM or v(OPCODE_WIDTH-1 downto 0) = OPCODE_SEARCH or
             v(OPCODE_WIDTH-1 downto 0) = OPCODE_MEMLD or v(OPCODE_WIDTH-1 downto 0) = OPCODE_MEMSTR);
+  end function;
+
+  -- opcode bit counted by a performance counter
+  function perf_opcode_bit(idx : natural) return natural is
+  begin
+    case idx is
+      when REG_PERF_BUNDLE_INDEX => return OPCODE_BUNDLE_BIT;
+      when REG_PERF_BIND_INDEX   => return OPCODE_BIND_BIT;
+      when REG_PERF_SIM_INDEX    => return OPCODE_SIM_BIT;
+      when REG_PERF_CLIP_INDEX   => return OPCODE_CLIP_BIT;
+      when REG_PERF_PERM_INDEX   => return OPCODE_PERM_BIT;
+      when others                => return OPCODE_SEARCH_BIT;
+    end case;
   end function;
 
   -- the word holds a field software can write (rw, w1c, w1p, cmd)
@@ -244,7 +253,7 @@ begin
   ---------------------------------------------------------------------------------------------
   write_regs : process (s_axi_aclk_i)
     variable instr_write, clear_done, clear_rejected, set_rejected, clear_error : boolean;
-    variable clear_overflow, do_soft_reset : boolean;
+    variable clear_overflow, do_soft_reset, core_ok : boolean;
     variable set_error : boolean;
     variable new_code  : std_logic_vector(EXC_CODE_WIDTH-1 downto 0);
     variable new_info  : std_logic_vector(EXC_INFO_OPERAND_MSB downto 0);
@@ -274,7 +283,10 @@ begin
         search_dist <= REG_SEARCH_DIST_RESET;
         search_idx  <= REG_SEARCH_IDX_RESET;
       else
-        if search_set_i = '1' then
+        -- the core status pulses count unless a soft reset is under way (the core is reset in
+        -- the cycle after the CONTROL write, and runs normally until then)
+        core_ok := soft_reset = '0';
+        if search_set_i = '1' and core_ok then
           search_dist <= search_dist_i;
           search_idx  <= search_idx_i;
         end if;
@@ -315,7 +327,7 @@ begin
         -- INSTR: reject (an opcode pulse still in flight counts as running), raise
         -- ILLEGAL_INSTRUCTION, or accept. The core reports the exceptions of its checks.
         set_rejected := false;
-        set_error    := exc_set_i = '1';
+        set_error    := exc_set_i = '1' and core_ok;
         new_code     := exc_code_i;
         new_info     := exc_info_i;
         if instr_write then
@@ -345,7 +357,7 @@ begin
           exc_info <= (others => '0');
         end if;
         -- sticky flags: set wins over clear
-        if done_set_i = '1' then
+        if done_set_i = '1' and core_ok then
           st_done <= '1';
         elsif clear_done then
           st_done <= '0';
@@ -355,7 +367,7 @@ begin
         elsif clear_rejected then
           st_rejected <= '0';
         end if;
-        if overflow_set_i = '1' then
+        if overflow_set_i = '1' and core_ok then
           st_overflow <= '1';
         elsif clear_overflow then
           st_overflow <= '0';
@@ -460,7 +472,8 @@ begin
       when REG_WSIZE_INDEX   => reg_out <= wsize;
       when REG_SIMD_INDEX    => reg_out <= pack_simd(SIMD);
       when REG_SPM_NUM_INDEX => reg_out <= pack_spm_num(SPM_NUM);
-      when REG_PERF_BUNDLE_INDEX to REG_PERF_SEARCH_INDEX => reg_out <= perf(idx);
+      when REG_PERF_BUNDLE_INDEX to REG_PERF_SEARCH_INDEX =>
+        reg_out <= std_logic_vector(perf(idx));
       when REG_ID_INDEX      => reg_out <= REG_ID_RESET;
       when REG_VERSION_INDEX => reg_out <= REG_VERSION_RESET;
       when REG_CONFIG_INDEX  => reg_out <= CONFIG_WORD;
@@ -492,22 +505,28 @@ begin
     end if;
   end process;
 
-  -- Performance counters: copied into the register file every cycle.
-  perf_copy : process (s_axi_aclk_i)
-  begin
-    if rising_edge(s_axi_aclk_i) then
-      if s_axi_aresetn_i = '0' then
-        perf <= (others => (others => '0'));
-      else
-        perf(REG_PERF_BUNDLE_INDEX) <= perf_bundle_i;
-        perf(REG_PERF_BIND_INDEX)   <= perf_bind_i;
-        perf(REG_PERF_SIM_INDEX)    <= perf_sim_i;
-        perf(REG_PERF_CLIP_INDEX)   <= perf_clip_i;
-        perf(REG_PERF_PERM_INDEX)   <= perf_perm_i;
-        perf(REG_PERF_SEARCH_INDEX) <= perf_search_i;
+  -- Performance counters: every cycle with STATUS.busy = 1 counts for the type of the last
+  -- accepted opcode (the instruction that runs, including one that ends with an exception).
+  gen_perf : if PERFORMANCE_COUNTER generate
+    perf_count : process (s_axi_aclk_i)
+    begin
+      if rising_edge(s_axi_aclk_i) then
+        if s_axi_aresetn_i = '0' or perf_clear = '1' then
+          perf <= (others => (others => '0'));
+        elsif busy_i = '1' then
+          for k in perf'range loop
+            if instr_last(perf_opcode_bit(k)) = '1' then
+              perf(k) <= perf(k) + 1;
+            end if;
+          end loop;
+        end if;
       end if;
-    end if;
-  end process;
+    end process;
+  end generate;
+
+  gen_no_perf : if not PERFORMANCE_COUNTER generate
+    perf <= (others => (others => '0'));
+  end generate;
 
   hvsize_o    <= hvsize;
   rs1_o       <= rs1;
@@ -521,7 +540,6 @@ begin
   irq_o        <= (st_done and control(CONTROL_IRQ_EN_DONE_BIT)) or
                   (st_error and control(CONTROL_IRQ_EN_ERROR_BIT));
   soft_reset_o <= soft_reset;
-  perf_clear_o <= perf_clear;
 
   assert C_S_AXI_ADDR_WIDTH >= REGMAP_DECODE_BITS
     report "hdc_axil_regs: the AXI address must have at least REGMAP_DECODE_BITS bits"

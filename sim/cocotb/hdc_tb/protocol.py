@@ -421,8 +421,8 @@ class V2Protocol(Protocol):
         await env.write_reg(regs.RS1, rs1)
         await env.write_reg(regs.RS2, rs2)
         record = InstrRecord(op=op, d=d, rows=rows_of(env.cfg, d), classes=classes)
+        counter = BusyCounter(env)       # idle until INSTR: every cycle of STATUS.busy counts
         await self.issue(env, op)
-        counter = BusyCounter(env)       # as V1SafeProtocol: from the write response of INSTR
         st = await self.wait_done(env, self.bound_cycles(env.cfg, op, d, classes))
         record.busy_cycles = counter.stop()
         self.check_outcome(st, f"{op.upper()} (D={d}, rd={rd:#x}, rs1={rs1:#x}, rs2={rs2:#x})")

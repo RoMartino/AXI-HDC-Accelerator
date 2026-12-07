@@ -20,15 +20,14 @@ from hdcref import regmap as rm
 SIMD = int(os.environ.get("HDC_SIMD") or 16)
 CB = int(os.environ.get("HDC_CB") or 16)
 AW = int(os.environ.get("HDC_AW") or 16)
+PERF = os.environ.get("HDC_PERF") == "true"
 
 
 class Regs:
     """Clock, reset, core-side inputs and a cycle-exact AXI4-Lite driver."""
 
     CORE_INPUTS = ("busy_i", "running_i", "done_set_i", "exc_set_i", "exc_code_i", "exc_info_i",
-                   "overflow_set_i", "search_set_i", "search_dist_i", "search_idx_i",
-                   "perf_bundle_i", "perf_bind_i", "perf_sim_i", "perf_clip_i", "perf_perm_i",
-                   "perf_search_i")
+                   "overflow_set_i", "search_set_i", "search_dist_i", "search_idx_i")
 
     def __init__(self, dut) -> None:
         self.dut = dut
@@ -115,10 +114,11 @@ class Regs:
         dut.s_axi_arvalid_i.value = 0
         return data
 
-    async def pulse(self, name: str) -> None:
-        """Hold a core input high for one clock cycle."""
+    async def pulse(self, name: str, cycles: int = 1) -> None:
+        """Hold a core input high for ``cycles`` clock cycles."""
         getattr(self.dut, name).value = 1
-        await RisingEdge(self.dut.s_axi_aclk_i)
+        for _ in range(cycles):
+            await RisingEdge(self.dut.s_axi_aclk_i)
         await FallingEdge(self.dut.s_axi_aclk_i)
         getattr(self.dut, name).value = 0
 
@@ -380,3 +380,56 @@ async def test_regs_soft_reset(dut):
                           (rm.RS1, 0x100), (rm.TEST, 0x77),
                           (rm.CONTROL, rm.CONTROL_IRQ_EN_DONE.mask())):
         assert await regs.read(offset) == value, f"{offset:#x} after the soft reset"
+
+
+# --- P4.2.9 -----------------------------------------------------------------------------------
+
+PERF_OF = {rm.Opcode.BUNDLE: rm.PERF_BUNDLE, rm.Opcode.BIND: rm.PERF_BIND,
+           rm.Opcode.SIM: rm.PERF_SIM, rm.Opcode.CLIP: rm.PERF_CLIP, rm.Opcode.PERM: rm.PERF_PERM,
+           rm.Opcode.SEARCH: rm.PERF_SEARCH}
+
+
+@cocotb.test()
+async def test_regs_perf_counters(dut):
+    """Each cycle with busy_i high counts for the last accepted opcode; perf_clear zeroes the
+    counters; a soft reset keeps them. All 0 with PERFORMANCE_COUNTER = false."""
+    regs = await setup(dut)
+    want = dict.fromkeys(PERF_OF.values(), 0)
+    for opcode, cycles in ((rm.Opcode.BIND, 5), (rm.Opcode.SIM, 7), (rm.Opcode.BIND, 3),
+                           (rm.Opcode.SEARCH, 1), (rm.Opcode.MEMLD, 4), (rm.Opcode.PERM, 2)):
+        await regs.write(rm.INSTR, opcode)
+        await regs.pulse("busy_i", cycles)
+        if opcode in PERF_OF:
+            want[PERF_OF[opcode]] += cycles
+    # a rejected INSTR does not change the type being counted
+    dut.running_i.value = 1
+    await regs.write(rm.INSTR, rm.Opcode.CLIP)
+    dut.running_i.value = 0
+    await regs.pulse("busy_i", 2)
+    want[rm.PERF_PERM] += 2
+    got = {off: await regs.read(off) for off in want}
+    assert got == (want if PERF else dict.fromkeys(want, 0)), f"{got}, expected {want}"
+    await regs.write(rm.CONTROL, rm.CONTROL_SOFT_RESET.mask())
+    assert {off: await regs.read(off) for off in want} == got, "kept by a soft reset"
+    await regs.write(rm.CONTROL, rm.CONTROL_PERF_CLEAR.mask())
+    assert [await regs.read(off) for off in want] == [0] * len(want), "perf_clear"
+
+
+@cocotb.test()
+async def test_regs_soft_reset_ignores_core_pulses(dut):
+    """Core pulses in the cycle after the soft-reset write (the core still runs) are ignored."""
+    regs = await setup(dut)
+    await regs.write(rm.CONTROL, rm.CONTROL_SOFT_RESET.mask())
+    # write() returns at the falling edge after the write edge: soft_reset_o is high now
+    assert int(dut.soft_reset_o.value) == 1
+    for name in ("done_set_i", "exc_set_i", "overflow_set_i", "search_set_i"):
+        getattr(dut, name).value = 1
+    dut.search_dist_i.value = 7
+    await RisingEdge(dut.s_axi_aclk_i)
+    await FallingEdge(dut.s_axi_aclk_i)
+    for name in ("done_set_i", "exc_set_i", "overflow_set_i", "search_set_i"):
+        getattr(dut, name).value = 0
+    for offset in (rm.STATUS, rm.EXC_CODE, rm.SEARCH_DIST):
+        assert await regs.read(offset) == 0, f"{offset:#x}"
+    await regs.pulse("done_set_i")
+    assert rm.STATUS_DONE.get(await regs.read(rm.STATUS)) == 1, "pulses count again"

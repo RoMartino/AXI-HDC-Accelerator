@@ -55,12 +55,9 @@ class Ports:
 
 PORTS: Dict[str, Ports] = {
     "v1": Ports(),
-    # P3 keeps the port names of the v1 wrapper until P4 renames them (single clock); P4
-    # replaces this entry. The lockstep harness of P3 exposes the same names.
-    "v2": Ports(),
-    "lockstep": Ports(),
-    # P4.2: the results-only lockstep harness has the port names of the v1 wrapper too.
-    "lockres": Ports(),
+    # rtl/hdc_accel_top.vhd since P4.2.9: one clock, the AXI reset resets everything, rst_ni the
+    # core; irq_o is the interrupt, busy_o is STATUS.busy.
+    "v2": Ports(clk="s00_axi_aclk", axi_clk=None, busy="busy_o", done="irq_o"),
 }
 """Port names of each RTL under test, selected by HDC_RTL (sim/Makefile ``RTL=``)."""
 
@@ -185,7 +182,11 @@ class HdcEnv:
         await self.clocks(4)
 
     async def axi_reset(self, cycles: int = 8) -> None:
-        """Pulse the AXI-Lite reset (``s00_axi_aresetn``): clears the register file only."""
+        """Pulse the AXI-Lite reset (``s00_axi_aresetn``).
+
+        On v1 it clears the register file only; on v2 everything (register file, core, stream
+        engines).
+        """
         if self.axi_rst_n is None:
             raise RuntimeError("this top level has no separate AXI reset")
         await RisingEdge(self.clk)

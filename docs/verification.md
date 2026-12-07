@@ -390,7 +390,10 @@ distinct value each (no aliasing); writes to the 8 read-only registers (SIMD, SP
 performance counters) change nothing. INSTR is not written by this test: it starts an
 instruction and reads 0 one cycle later.
 
-**Performance counters.** With `PERFORMANCE_COUNTER = true` (the `hdl/` wrapper default, `PERF=true`)
+**Performance counters.** v2 (since P4.2.9) accumulates the STATUS.busy cycles per type:
+`test_smoke_perf_counters_match_busy` compares the increment of each counter with the cycles
+`busy_o` is high, and the other counters must not move. The v1 text follows.
+With `PERFORMANCE_COUNTER = true` (the `hdl/` wrapper default, `PERF=true`)
 each counter equals the number of cycles `busy_hdc_o` is high for its instruction: in the
 cycle file, 2046 of 2046 (configuration, operation, D) entries agree after round 3 (2076 of 2076
 after round 1), and
@@ -500,6 +503,7 @@ Each test enters with the fix that implements its part:
 | Fix | Tests |
 |---|---|
 | P4.2.1 | `test_contract_status_done_w1c`, `test_contract_busy_visible_after_write_response`, `test_contract_reject_while_busy`, `test_contract_operands_captured`; `test_regs_done_sticky_set_wins`, `test_regs_instr_accept_and_reject` |
+| P4.2.9 | `test_contract_resets` (rst_ni stops a running BUNDLE and keeps the registers, the AXI reset clears them, instructions run after both), `test_contract_perf_counters` (busy cycles per type, an ILLEGAL_ADDRESS BIND counted, transfers not counted, kept by rst_ni and soft reset, perf_clear); `test_smoke_perf_counters_match_busy` (increments); `test_regs_perf_counters`, `test_regs_soft_reset_ignores_core_pulses`; `test_bug_A9_unsynchronised_clocks` (one clock); `make -C sim generics` (the elaboration checks) |
 | P4.2.8 | `test_contract_bus_responses` (OKAY on 0x00-0x7C, SLVERR with data 0 on reads at 0x80-0xFFC, SLVERR and no change for writes there, to read-only and reserved words, with partial WSTRB, INSTR included), `test_contract_interrupt` (the line for every combination of enable and outcome, W1C drops it), `test_contract_soft_reset` (a running BUNDLE and a MEMLD waiting for data aborted: busy 0, flags/INSTR/EXC cleared, TREADY low, operands and enables kept, next instructions correct); `test_regs_bus_responses`, `test_regs_arready_waits_for_rvalid`, `test_regs_interrupt_enables`, `test_regs_soft_reset` |
 | P4.2.7 | `test_contract_overflow_flag` (sticky across a later BUNDLE without wrap, W1C), `test_contract_clip_n_range` (2^CB - 1 runs, 2^CB and 2^32 - 1 raise), `test_contract_random_exceptions` (`CASES` random operand sets of every opcode vs `hdcref.isa`, every outcome covered); `test_regs_overflow_sticky_set_wins`; FU test `test_bundle_overflow_flag` |
 | P4.2.5 | `test_contract_transfers_are_instructions` (MEMLD waiting for data with busy, INSTR rejected meanwhile, bubbles and backpressure, whole-bank transfers), `test_contract_tlast_mismatch` (short and long packets, beats written, leftover beats taken by the next MEMLD) |

@@ -159,13 +159,19 @@ async def test_smoke_register_readback(dut):
 
 @cocotb.test()
 async def test_smoke_perf_counters_match_busy(dut):
-    """Each v1 performance counter equals the cycles busy_hdc_o was high for its instruction.
+    """Each performance counter equals the cycles the busy output was high for its instruction.
 
-    With PERFORMANCE_COUNTER = false (HDC_PERF != true, as in the V9 IP) the counters read 0.
+    v1: the counter holds the cycles of the last instruction of its type (``busy_hdc_o``). v2
+    (regmap.yaml): it accumulates the cycles with STATUS.busy = 1 (``busy_o``) of every
+    instruction of its type, so the test compares the increments, and the other counters do not
+    move. With PERFORMANCE_COUNTER = false (HDC_PERF != true, as in the V9 IP) they read 0.
     """
     env = HdcEnv(dut)
     await env.start()
     cfg = env.cfg
+    if await is_v2_hardware(env):
+        await perf_counters_v2(env)
+        return
     d = 4 * cfg.row_bits
     a, b = env.random_words(d // 32), env.random_words(d // 32)
     await env.load_region(cfg.base(0), a)
@@ -186,3 +192,39 @@ async def test_smoke_perf_counters_match_busy(dut):
                                        f"busy cycles {r.busy_cycles} (PERF {perf_on})")
     dut._log.info("performance counters (%s): %s", "on" if perf_on else "off",
                   ", ".join(f"{r.op}={r.perf_cycles}/{r.busy_cycles}" for r in env.records))
+
+
+async def perf_counters_v2(env: HdcEnv) -> None:
+    cfg = env.cfg
+    d = 4 * cfg.row_bits
+    a, b = env.random_words(d // 32), env.random_words(d // 32)
+    await env.load_region(cfg.base(0), a)
+    await env.load_region(cfg.base(1), np.concatenate([b, a, b]))
+    await env.load_region(cfg.base(2), ops.zero_counters(d, cfg.cb))
+    perf_on = os.environ.get("HDC_PERF") == "true"
+    names = sorted(regs.PERF_COUNTERS)
+
+    async def counters():
+        return {k: await env.read_reg(regs.PERF_COUNTERS[k]) for k in names}
+
+    runs = (lambda: env.bind(cfg.base(3), cfg.base(0), cfg.base(1), d),
+            lambda: env.bundle(cfg.base(2), cfg.base(2), cfg.base(1), d),
+            lambda: env.clip(cfg.base(3), cfg.base(2), 1, d),
+            lambda: env.permute(cfg.base(3) + 64 * cfg.row_bytes, cfg.base(0), 1, d),
+            lambda: env.sim(cfg.base(3) + 128 * cfg.row_bytes, cfg.base(0), cfg.base(1), d),
+            lambda: env.search(cfg.base(3) + 160 * cfg.row_bytes, cfg.base(0), cfg.base(1), 3, d),
+            lambda: env.bind(cfg.base(3), cfg.base(0), cfg.base(1), d))
+    for run in runs:
+        before = await counters()
+        await run()
+        r = env.records[-1]
+        after = await counters()
+        assert r.busy_cycles > 0, f"{r.op}: busy never seen high"
+        for k in names:
+            want = r.busy_cycles if perf_on and k == r.op else 0
+            got = (after[k] - before[k]) % (1 << 32)
+            assert got == want, (f"{r.op}: PERF_{k.upper()} grew by {got}, expected {want} "
+                                 f"(busy cycles {r.busy_cycles}, PERF {perf_on})")
+    totals = await counters()
+    env.dut._log.info("performance counters (%s), cumulative: %s", "on" if perf_on else "off",
+                      ", ".join(f"{k}={v}" for k, v in totals.items()))

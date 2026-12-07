@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Copyright (c) 2025-2026 Rocco Martino
 --
--- Core of the accelerator: issue stage, sequencer, functional units, scratchpad, stream
--- engines and performance counters (block diagram: docs/microarchitecture.md section 2.2).
+-- Core of the accelerator: issue stage, sequencer, functional units, scratchpad and stream
+-- engines (block diagram: docs/microarchitecture.md section 2.2). The performance counters are
+-- in the register file (P4.2.9).
 --
 -- SEARCH chains two functional units: hdc_fu_sim computes the distance of each class and
 -- hdc_fu_search keeps the nearest one, so the popcount is not duplicated.
@@ -18,11 +19,10 @@ use work.hdc_pkg.all;
 
 entity hdc_core is
   generic (
-    SPM_NUM             : positive := 4;
-    ADDR_WIDTH          : positive := 16;
-    SIMD                : positive := 1;
-    COUNTER_BITS        : positive := 4;
-    PERFORMANCE_COUNTER : boolean  := true
+    SPM_NUM      : positive := 4;
+    ADDR_WIDTH   : positive := 16;
+    SIMD         : positive := 1;
+    COUNTER_BITS : positive := 4
   );
   port (
     clk_i             : in  std_logic;
@@ -37,14 +37,7 @@ entity hdc_core is
     hvclass_i         : in  std_logic_vector(31 downto 0);
     rsize_i           : in  std_logic_vector(31 downto 0);
     wsize_i           : in  std_logic_vector(31 downto 0);
-    perf_bundle_o     : out std_logic_vector(31 downto 0);
-    perf_bind_o       : out std_logic_vector(31 downto 0);
-    perf_sim_o        : out std_logic_vector(31 downto 0);
-    perf_clip_o       : out std_logic_vector(31 downto 0);
-    perf_perm_o       : out std_logic_vector(31 downto 0);
-    perf_search_o     : out std_logic_vector(31 downto 0);
     -- status
-    busy_o            : out std_logic;                  -- v1 busy (issue cycle to last read)
     status_busy_o     : out std_logic;                  -- STATUS.busy
     running_o         : out std_logic;                  -- an accepted instruction runs
     exc_set_o         : out std_logic;                  -- an exception (pulse)
@@ -111,8 +104,6 @@ architecture rtl of hdc_core is
   signal st_rdata, st_wdata                        : std_logic_vector(ROW-1 downto 0);
 
 begin
-
-  busy_o <= busy;
 
   u_issue : entity work.hdc_issue
     generic map (SPM_NUM => SPM_NUM, ADDR_WIDTH => ADDR_WIDTH, SIMD => SIMD,
@@ -244,55 +235,5 @@ begin
 
   load_store_busy_o <= strm_busy;
 
-  ---------------------------------------------------------------------------------------------
-  -- Performance counters: cycles with the enable of each functional unit high, restarted
-  -- when the enable rises and published when it falls (v1 S00_AXI.vhd:1126-1302).
-  ---------------------------------------------------------------------------------------------
-  gen_perf : if PERFORMANCE_COUNTER generate
-    type count_array_t is array (0 to 5) of unsigned(31 downto 0);
-    type value_array_t is array (0 to 5) of std_logic_vector(31 downto 0);
-    signal en, en_lat : std_logic_vector(5 downto 0) := (others => '0');
-    signal count      : count_array_t := (others => (others => '0'));
-    signal value      : value_array_t := (others => (others => '0'));
-  begin
-    en <= search_en & perm_en & clip_en & sim_en & bind_en & bundle_en;
-
-    gen_counter : for k in 0 to 5 generate
-      counter : process (clk_i, rst_ni)
-      begin
-        if rst_ni = '0' then
-          count(k)  <= (others => '0');
-          en_lat(k) <= '0';
-          value(k)  <= (others => '0');
-        elsif rising_edge(clk_i) then
-          en_lat(k) <= en(k);
-          if en(k) = '1' and en_lat(k) = '0' then
-            count(k) <= (others => '0');
-          elsif en(k) = '1' then
-            count(k) <= count(k) + 1;
-          end if;
-          if en(k) = '0' and en_lat(k) = '1' then
-            value(k) <= std_logic_vector(count(k));
-          end if;
-        end if;
-      end process;
-    end generate;
-
-    perf_bundle_o <= value(0);
-    perf_bind_o   <= value(1);
-    perf_sim_o    <= value(2);
-    perf_clip_o   <= value(3);
-    perf_perm_o   <= value(4);
-    perf_search_o <= value(5);
-  end generate;
-
-  gen_no_perf : if not PERFORMANCE_COUNTER generate
-    perf_bundle_o <= (others => '0');
-    perf_bind_o   <= (others => '0');
-    perf_sim_o    <= (others => '0');
-    perf_clip_o   <= (others => '0');
-    perf_perm_o   <= (others => '0');
-    perf_search_o <= (others => '0');
-  end generate;
 
 end architecture;

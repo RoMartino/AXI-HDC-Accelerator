@@ -144,6 +144,8 @@ EXPECTED_FAILURES: Dict[str, Set[str]] = {
         # P4.2.8: ARREADY waits for RVALID to be taken; interrupt with its enable bits
         "test_bug_A8_arready_ignores_rvalid",
         "test_bug_A8_interrupt_enable_ignored",
+        # P4.2.9: one clock
+        "test_bug_A9_unsynchronised_clocks",
     },
     # The lockstep harness (sim/lockstep) has the outputs of v1.
     "lockstep": set(V1_EXPECTED_FAILURES),

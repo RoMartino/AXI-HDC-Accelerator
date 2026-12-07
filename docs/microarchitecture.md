@@ -86,8 +86,9 @@ Data path of one compute row in v1 (two read ports, one write port):
 
 ### 2.2 v2 structure (spec §6), as built in P3
 
-Every box is one entity in one file under `rtl/`. P3 keeps the v1 port names on `hdc_accel_top`
-and the two clock ports (see §6 and §10). Widths: `ROW = 32·SIMD`, `AW = ADDR_WIDTH`.
+Every box is one entity in one file under `rtl/`. P3 kept the v1 port names on `hdc_accel_top`
+and the two clock ports (see §6 and §10); P4.2.9 moved to one clock and the v2 port names
+(§11.9). Widths: `ROW = 32·SIMD`, `AW = ADDR_WIDTH`.
 
 ```
  hdc_accel_top  (v1 wrapper ports in P3)
@@ -775,7 +776,7 @@ already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isola
 
 * The `v1_*` ports and the live register reads go away as P4 fixes the defects (section 5.3).
 * `done_o` of BIND, BUNDLE and CLIP needs the last-row tag (P4 sequencer, section 8.4).
-* `hdc_accel_top` keeps the v1 wrapper ports and the two clocks until P4.2.9.
+* `hdc_accel_top` keeps the v1 wrapper ports and the two clocks until P4.2.9 (done: §11.9).
 * The exception code (`exc_code_o` of `hdc_issue`) is computed but not stored, as in v1. The
   first P3 report assumed it could not be checked against v1; since the review fixes the
   lockstep harness compares it with the v1 value at every cycle. P4.2.3 stores it in
@@ -788,7 +789,8 @@ already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isola
 * Deferred to P4.2.9 (no change in P3, where every v1 value had to stay): assertions on the
   generics (SIMD a power of two from 4 to 32, CB dividing 32, SPM_NUM at most 4, rows per bank
   at least 1) and names for the magic constants that remain (the initial best distance 8192 of
-  SEARCH, the 32-bit widths of section 5.2, the AXI address bits).
+  SEARCH, the 32-bit widths of section 5.2, the AXI address bits). Done: the assertions in
+  §11.9; the 8192 went with the SEARCH rewrite (P4.2.2), the AXI address bits with P4.2.8.
 * `RTL=v2` in `sim/` selects `rtl/` (the name P2 gave it); the FPGA flow of P5 calls the same
   sources `RTL=rtl`. One name should be chosen when P4 touches both.
 * The lockstep harness (`sim/lockstep/`) is not in the final layout of the plan (K1). Proposal:
@@ -1048,3 +1050,41 @@ P4.2.10 (the reason is in the P4.2 report).
   regmap.yaml says for TLAST_MISMATCH). Operands, CONTROL, TEST and the scratchpad are kept.
   `perf_clear_o` (CONTROL.perf_clear) is wired in P4.2.9 with the counters.
 * **Timing.** One more comparator on the read address (12 bits) and the RVALID gate on ARREADY.
+
+### 11.9 P4.2.9: one clock, reset synchronisers, generic checks, performance counters
+
+* **Ports of `hdc_accel_top`.** One clock, `s00_axi_aclk`, for the register file, the core and
+  the stream engines (v1 also had `clk_i`, with no synchronisation between the two: audit A.9;
+  with the AXI clock three times faster the one-cycle opcode pulse was missed). Outputs
+  `irq_o` (was `done_hdc_o`), `busy_o` (was `busy_hdc_o`, now STATUS.busy, which also covers the
+  last write of a PERM) and `load_store_busy_o`. The AXI4-Lite and AXI4-Stream names are those
+  of v1 (`s00_axi_*`, `s_axis_*`, `m_axis_*`), so that the IP packager infers the interfaces.
+* **Resets.** `s00_axi_aresetn` resets everything (v1: the register file only, so a PS reset
+  left the datapath as it was); `rst_ni` (the GPIO of the Zybo design) resets the core and the
+  stream engines and keeps the register file and the performance counters. Each is asserted at
+  once and released two cycles after its input rises (a two-stage synchroniser per reset); the
+  core reset flop also takes the soft reset, so a soft reset resets the core in the cycle after
+  the CONTROL write, and the register file ignores the core's status pulses until then.
+
+```
+ s00_axi_aresetn ──►[sync]──────────────────────────► register file (sync. reset)
+        │
+        └──AND──►[sync]──►[ff: and not soft_reset]──► core, stream engines (async. reset)
+ rst_ni ──┘                         ▲
+                   CONTROL.soft_reset (one cycle)
+```
+
+* **Generic checks** (`assert ... severity failure`, at time 0): SIMD a power of two from 1 to
+  32; COUNTER_BITS 4, 8 or 16 (32 is left out until the P4.3 matrix tests it); SPM_NUM from 2 to
+  32; `ADDR_WIDTH >= log2(4·SIMD) + log2(COUNTER_BITS)` (a bank holds the counters of one
+  hypervector row) and `ADDR_WIDTH + log2(SPM_NUM) <= 32`; 32-bit AXI4-Lite data and at least 12
+  address bits (a wrong width already fails at elaboration on a vector length).
+  `make -C sim generics` runs every illegal case and two legal ones.
+* **Performance counters** (regmap.yaml PERF_*), in `hdc_axil_regs`: every cycle with
+  STATUS.busy = 1 adds one to the counter of the type of the last accepted opcode (the
+  instruction that runs, those ending with an exception included; MEMLD and MEMSTR have no
+  counter), modulo 2^32. Cleared by `s00_axi_aresetn` and CONTROL.perf_clear only (rst_ni and a
+  soft reset keep them). v1 kept, per type, the cycles its functional unit was enabled during
+  the last instruction (and the counters lived in the core clock domain).
+* **Timing.** Six 32-bit incrementers moved from the core to the register file; three reset
+  flops. No change on the datapath.
