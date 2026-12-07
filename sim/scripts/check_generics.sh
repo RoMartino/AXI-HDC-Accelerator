@@ -34,9 +34,11 @@ check "COUNTER_BITS must be" -gCOUNTER_BITS=32
 check "SPM_NUM must be"      -gSPM_NUM=1
 check "SPM_NUM must be"      -gSPM_NUM=33
 check "ADDR_WIDTH must be"   -gSIMD=16 -gCOUNTER_BITS=16 -gADDR_WIDTH=9
+check "2\*ADDR_WIDTH - log2"  -gSIMD=1 -gCOUNTER_BITS=4 -gADDR_WIDTH=20
 check fails                  -gC_S00_AXI_DATA_WIDTH=64
 check fails                  -gC_S00_AXI_ADDR_WIDTH=7
 check ok                     -gSIMD=16 -gCOUNTER_BITS=16 -gADDR_WIDTH=10
 check ok                     -gSIMD=1 -gCOUNTER_BITS=4 -gADDR_WIDTH=4
+check ok                     -gSIMD=4 -gCOUNTER_BITS=4 -gADDR_WIDTH=20
 if [ $fail -ne 0 ]; then echo "generics: FAIL"; exit 1; fi
 echo "generics: every illegal configuration stops with its message, the legal ones run"

@@ -19,7 +19,9 @@
 -- The generics are checked at elaboration (severity failure): SIMD a power of two from 1 to 32;
 -- COUNTER_BITS 4, 8 or 16; SPM_NUM from 2 to 32; a bank (2**ADDR_WIDTH bytes) holds at least the
 -- COUNTER_BITS rows of counters of one hypervector row, and the bank number and the address in
--- the bank fit in 32 bits; 32-bit AXI4-Lite data and at least REGMAP_DECODE_BITS address bits.
+-- the bank fit in 32 bits; 2*ADDR_WIDTH - log2(4*SIMD) <= 37 (the 40-bit sums of the operand
+-- checks: AW <= 19 at SIMD 1, AW <= 21 at SIMD 16); 32-bit AXI4-Lite data and at least
+-- REGMAP_DECODE_BITS address bits.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -110,6 +112,11 @@ begin
   assert ADDR_WIDTH >= log2(4*SIMD) + log2(COUNTER_BITS) and ADDR_WIDTH + log2(SPM_NUM) <= 32
     report "hdc_accel_top: ADDR_WIDTH must be at least log2(4*SIMD*COUNTER_BITS) and " &
            "ADDR_WIDTH + log2(SPM_NUM) at most 32" severity failure;
+  -- the operand checks of hdc_issue add a bank offset (ADDR_WIDTH bits) and the SEARCH
+  -- footprint HVCLASS * HVSIZE (below 2**(2*ADDR_WIDTH - log2(4*SIMD) + 2)) in 40 bits
+  assert 2*ADDR_WIDTH - log2(4*SIMD) <= 37
+    report "hdc_accel_top: 2*ADDR_WIDTH - log2(4*SIMD) must be at most 37 (the SEARCH " &
+           "footprint of the operand checks must fit 40 bits)" severity failure;
   assert C_S00_AXI_DATA_WIDTH = REGMAP_DATA_BITS and C_S00_AXI_ADDR_WIDTH >= REGMAP_DECODE_BITS
     report "hdc_accel_top: the AXI4-Lite slave has 32-bit data and at least " &
            "REGMAP_DECODE_BITS address bits" severity failure;

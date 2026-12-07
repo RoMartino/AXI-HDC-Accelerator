@@ -1083,8 +1083,11 @@ P4.2.10 (the reason is in the P4.2 report).
 * **Generic checks** (`assert ... severity failure`, at time 0): SIMD a power of two from 1 to
   32; COUNTER_BITS 4, 8 or 16 (32 is left out until the P4.3 matrix tests it); SPM_NUM from 2 to
   32; `ADDR_WIDTH >= log2(4·SIMD) + log2(COUNTER_BITS)` (a bank holds the counters of one
-  hypervector row) and `ADDR_WIDTH + log2(SPM_NUM) <= 32`; 32-bit AXI4-Lite data and at least 12
-  address bits (a wrong width already fails at elaboration on a vector length).
+  hypervector row) and `ADDR_WIDTH + log2(SPM_NUM) <= 32`; `2·ADDR_WIDTH - log2(4·SIMD) <= 37`
+  (added after the review: the operand checks add a bank offset and the SEARCH footprint
+  HVCLASS·HVSIZE, below 2^(2·AW - log2(4·SIMD) + 2), in 40 bits; AW <= 19 at SIMD 1, AW <= 21
+  at SIMD 16); 32-bit AXI4-Lite data and at least 12 address bits (a wrong width already fails
+  at elaboration on a vector length).
   `make -C sim generics` runs every illegal case and two legal ones.
 * **Performance counters** (regmap.yaml PERF_*), in `hdc_axil_regs`: every cycle with
   STATUS.busy = 1 adds one to the counter of the type of the last accepted opcode (the
