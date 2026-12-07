@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 EXPECTED_TESTS = {
-    "smoke": 2,
+    "smoke": 4,
     "char": 12,
     "golden": 1,
     "bugs": 45,
