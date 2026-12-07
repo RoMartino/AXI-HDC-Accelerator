@@ -548,7 +548,9 @@ begin
         end if;
       end loop;
       if ones > 1 then
-        op := 6;
+        op := 6;                                        -- multi-bit
+      elsif op > 5 then
+        op := -1;                                       -- MEMLD, MEMSTR: not counted here
       end if;
       if prev_state = "00" and v_state = "10" then
         compares := 0;

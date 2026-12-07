@@ -107,7 +107,7 @@ define cocotb_run
 	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
 endef
 
-.PHONY: help smoke char bugs golden unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate lint lockstep-full \
+.PHONY: help smoke char bugs golden unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate lint lockstep-full hdl-unchanged fuzz-batch mutants \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
 help:
@@ -131,6 +131,8 @@ golden:
 #   lockstep           fuzzer, characterisation and bug reproductions on the harness
 #   lockstep-selftest  the checker must detect a fault injected into rtl/ only
 #   gate               the check of every P3 integration step (see GATE_MATRIX)
+#   fuzz-batch         fuzzer seeds SEEDS_FIRST..SEEDS_LAST on GATE_MATRIX, with coverage
+#   mutants            mutation test: every mutant of rtl/ must be caught
 #   lockstep-full      the lockstep suites on every configuration of the matrix
 FUZZ_ACTIONS ?= 400
 fuzz:
@@ -158,8 +160,24 @@ fuzz-selftest:
 # Gate of every P3 integration step: checker self-test, then fuzzer, characterisation and bug
 # reproductions on the harness, on a small and on the Zybo configuration.
 GATE_MATRIX ?= s4_cb4_aw16 s16_cb16_aw16
-gate: lockstep-selftest $(addprefix lockstep@,$(GATE_MATRIX))
+gate: hdl-unchanged lockstep-selftest $(addprefix lockstep@,$(GATE_MATRIX))
 	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
+
+# The lockstep reference must be the released v1: hdl/ identical to the tag v1.0.0.
+hdl-unchanged:
+	@git -C $(REPO) diff --quiet v1.0.0 -- hdl/ && echo "hdl/ identical to v1.0.0" || \
+	  { echo "hdl/ differs from v1.0.0: the lockstep reference is not v1"; exit 1; }
+
+# A batch of fuzzer runs with coverage (sim/lockstep/fuzz_batch.sh; SEEDS_FIRST..SEEDS_LAST on
+# GATE_MATRIX, BATCH_ACTIONS actions each) and the mutation test of the verification
+# (sim/lockstep/mutate.py: every mutant of rtl/ must be caught).
+SEEDS_FIRST   ?= 1
+SEEDS_LAST    ?= 50
+BATCH_ACTIONS ?= 2000
+fuzz-batch:
+	CONFIGS="$(GATE_MATRIX)" ACTIONS=$(BATCH_ACTIONS) $(SIM_DIR)/lockstep/fuzz_batch.sh $(SEEDS_FIRST) $(SEEDS_LAST)
+mutants:
+	$(PYTHON) $(SIM_DIR)/lockstep/mutate.py
 
 # --- unit tests of the v1 functional units (P2.5) ----------------------------------------------
 V1_PKG := $(REPO)/hdl/Packages/HDC_PKG.vhd

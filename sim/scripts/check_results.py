@@ -40,7 +40,7 @@ EXPECTED_TESTS = {
     # P3: lockstep harness (sim/lockstep) and the functional units of rtl/fu/. The FU module
     # registers every test for every unit and skips those of the other units, so each unit
     # run lists all of them (8, or 9 on the SIM unit, which adds the AS3 bug test).
-    "fuzz": 3,
+    "fuzz": 2,
     "fuzzself": 1,
     "unit_bind": 8,
     "unit_bundle": 8,
