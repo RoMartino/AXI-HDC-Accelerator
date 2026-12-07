@@ -14,9 +14,12 @@ fails:
 4. the lockstep fuzzer, SIMD 16/CB 16, seed 1, 2000 actions;
 5. the characterisation on the lockstep harness, SIMD 4/CB 4.
 
-A mutant is "killed" when a step fails; "survived" when all pass. The script exits with 1 if a
-mutant survived or if a mutation no longer applies (its anchor text is not found exactly once:
-update the table after a change of rtl/). One mutant runs at a time.
+A mutant is "killed" only with evidence: a lockstep mismatch or a failed test. A step that fails
+for another reason (a mutant that does not compile, a tool error) is reported as such and
+counts as not killed. "Survived": every step passes. The script exits with 1 if a mutant is not
+killed or if a mutation no longer applies (its anchor text is not found exactly once: update
+the table after a change of rtl/). One mutant runs at a time; GHDL 4 must be first in PATH
+(``source ~/opt/hdl-tools.env``).
 
 Usage::
 
@@ -104,6 +107,29 @@ def prepare(name: str, out: Path) -> Path:
     return dst
 
 
+def check_tools() -> None:
+    """The simulations need GHDL 4 (source ~/opt/hdl-tools.env); GHDL 0.37 cannot compile."""
+    try:
+        version = subprocess.run(["ghdl", "--version"], capture_output=True, text=True).stdout
+    except OSError:
+        version = ""
+    if not version.startswith("GHDL 4"):
+        raise SystemExit("mutate.py: GHDL 4 is not first in PATH; run "
+                         "'source ~/opt/hdl-tools.env' first (found: "
+                         f"{version.splitlines()[0] if version else 'no ghdl'})")
+
+
+def evidence(dst: Path, make_log: str) -> str:
+    """What made a step fail: a lockstep mismatch or a failed test; '' if neither is found."""
+    for logfile in sorted((dst / "build" / "logs").glob("*.log")):
+        for line in logfile.read_text(errors="replace").splitlines():
+            if "LOCKSTEP MISMATCH" in line:
+                return "mismatch: " + line.split("LOCKSTEP MISMATCH:")[1].strip()
+    fails = [ln.strip() for ln in make_log.splitlines()
+             if ln.startswith("FAIL ") or ln.strip().startswith("failed:")]
+    return "; ".join(fails[:2])
+
+
 def run(name: str, out: Path) -> dict:
     dst = prepare(name, out)
     env = dict(os.environ)
@@ -113,22 +139,13 @@ def run(name: str, out: Path) -> dict:
                f"BUILD={dst}/build"]
         with open(log, "w") as fh:
             rc = subprocess.call(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env)
-        text = log.read_text()
-        if "error:" in text and "analyse" in text:
+        text = log.read_text(errors="replace")
+        if "analyse] Err" in text:
             return {"name": name, "result": "does not compile", "step": step}
         if rc != 0:
-            detail = ""
-            for logfile in sorted((dst / "build" / "logs").glob("*.log")):
-                for line in logfile.read_text(errors="replace").splitlines():
-                    if "LOCKSTEP MISMATCH" in line:
-                        detail = line.split("LOCKSTEP MISMATCH:")[1].strip()
-                        break
-                if detail:
-                    break
-            if not detail:
-                fails = [ln.strip() for ln in text.splitlines()
-                         if ln.startswith("FAIL") or "failed:" in ln]
-                detail = "; ".join(fails[:2])
+            detail = evidence(dst, text)
+            if not detail:   # a failure without a mismatch or a failed test: not a kill
+                return {"name": name, "result": "tool error", "step": step}
             return {"name": name, "result": "killed", "step": step, "detail": detail}
     return {"name": name, "result": "survived", "step": None}
 
@@ -139,6 +156,7 @@ def main(argv: List[str]) -> int:
             print(f"{k:4s} {f:32s} {what}")
         return 0
     names = [a for a in argv if not a.startswith("-")] or list(MUTATIONS)
+    check_tools()
     out = REPO / "build" / "mutants"
     out.mkdir(parents=True, exist_ok=True)
     results = []

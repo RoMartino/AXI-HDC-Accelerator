@@ -45,4 +45,8 @@ cd "$out"
 vivado -mode batch -nojournal -log "$out/vivado.log" \
   -source "$repo/scripts/synth/ooc.tcl" -tclargs "$out" "$top" "$period" "$gens" "${files[@]}" \
   > /dev/null
+# Which sources: commit and whether the tree had local changes.
+commit=$(git -C "$repo" rev-parse --short HEAD)
+if git -C "$repo" diff --quiet HEAD -- hdl rtl; then dirty=no; else dirty=yes; fi
+{ echo -e "COMMIT\t$commit"; echo -e "LOCAL_CHANGES\t$dirty"; echo -e "RTL\t$rtl"; } >> "$out/summary.tsv"
 cat "$out/summary.tsv"

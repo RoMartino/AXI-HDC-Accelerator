@@ -3,11 +3,10 @@
 --
 -- Common types, constants and functions of the accelerator.
 --
--- During the P3 restructuring this package is a superset of the v1 package HDC_PKG
--- (hdl/Packages/HDC_PKG.vhd): VHDL names are case-insensitive, so the temporary legacy copies
--- in rtl/legacy/ that "use work.HDC_PKG.all" compile against it unchanged. Every v1 value is
--- kept as it is; P4 replaces the opcode and exception constants with the generated register
--- map package.
+-- It keeps the values of the v1 package HDC_PKG (hdl/Packages/HDC_PKG.vhd) that rtl/ uses, with
+-- the same names. Both packages have the same VHDL name (names are case-insensitive), which is
+-- why the lockstep harness compiles v1 into its own library, hdc_v1. P4 replaces the opcode and
+-- exception constants with the generated register map package.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -16,19 +15,9 @@ use ieee.math_real.all;
 
 package hdc_pkg is
 
-  -- Array types of v1. The new entities never use them on ports (GHDL VPI cannot index array
-  -- ports); they remain for the legacy copies and for internal signals.
-  type array_2d           is array (integer range <>) of std_logic_vector;
-  type array_2d_int       is array (integer range <>) of integer;
-  type array_2d_csnt_int  is array (integer range <>) of integer range 0 to 24;
-  type array_2d_shift_int is array (integer range <>) of integer range 0 to 7;
-  type array_2d_int_sim   is array (integer range <>) of integer range 0 to 8192;
-  type array_3d           is array (integer range <>) of array_2d;
-  type array_3d_int       is array (integer range <>) of array_2d_int;
-  type array_3d_csnt_int  is array (integer range <>) of array_2d_csnt_int;
-  type CountArray         is array (integer range <>) of std_logic_vector;
-  type CountArray2d       is array (integer range <>) of CountArray;
-  type CountArray3d       is array (integer range <>) of CountArray2d;
+  -- Integer array (bundle bit offsets). GHDL VPI cannot index array ports, so the entities
+  -- never use it on a port.
+  type array_2d_int is array (integer range <>) of integer;
 
   -- Width of one lane of a scratchpad row.
   constant DATA_WIDTH : natural := 32;
@@ -56,7 +45,7 @@ package hdc_pkg is
   constant HVMEMLD_bit_position    : natural := 6;
   constant HVMEMSTR_bit_position   : natural := 7;
 
-  -- Exception codes of v1 (the "SCARTCHPAD" spelling is kept: the legacy copies use it).
+  -- Exception codes of v1, with the v1 names ("SCARTCHPAD" included) until P4 replaces them.
   constant ILLEGAL_INSN_EXCEPT_CODE          : std_logic_vector(31 downto 0) := x"00000002";
   constant LOAD_ERROR_EXCEPT_CODE            : std_logic_vector(31 downto 0) := x"00000005";
   constant STORE_ERROR_EXCEPT_CODE           : std_logic_vector(31 downto 0) := x"00000007";

@@ -99,7 +99,8 @@ begin
     end if;
   end process;
 
-  -- The result register has no reset (as in v1): it keeps its value while rst_ni is low.
+  -- The counters are cleared by rst_ni; result_o is not (as in v1): it keeps its value while
+  -- rst_ni is low.
   result : process (clk_i, rst_ni)
   begin
     if rst_ni = '0' then

@@ -93,7 +93,9 @@ def main(argv: List[str]) -> int:
         # A run of one test (make ... TESTCASE=<name>) is not checked against the full count.
         want = None if os.environ.get("TESTCASE") else EXPECTED_TESTS.get(suite_of(path))
         wrong_count = want is not None and tests != want
-        bad = failed or tests == 0 or wrong_count
+        # A run where every test was skipped checked nothing (for example the lockstep
+        # self-check outside its self-test build): it fails.
+        bad = failed or tests == skipped or wrong_count
         if bad:
             status = 1
         verdict = "FAIL" if bad else "PASS"

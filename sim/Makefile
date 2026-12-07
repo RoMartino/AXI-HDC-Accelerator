@@ -45,7 +45,8 @@ V1_SOURCES  := $(addprefix $(REPO)/hdl/, Packages/HDC_PKG.vhd \
   HDC_HW_Accelerator_v1_0_wrapper.vhd)
 RTL_SOURCES := $(addprefix $(REPO)/rtl/, $(shell grep -E '^[A-Za-z]' $(REPO)/rtl/sources.f))
 # v1 = the legacy RTL in hdl/ (characterisation baseline). The restructured RTL of P3 adds its
-# own block here (sources, top level, protocol) and is selected with RTL=v2.
+# own block here (sources, top level, protocol) and is selected with RTL=v2 (the name P2 gave
+# it; the FPGA flow of P5 calls the same sources RTL=rtl).
 ifeq ($(RTL),v1)
 V1_HDL := $(REPO)/hdl
 TOP_SOURCES := $(addprefix $(V1_HDL)/, Packages/HDC_PKG.vhd \
