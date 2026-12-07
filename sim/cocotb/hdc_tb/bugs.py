@@ -118,6 +118,16 @@ EXPECTED_FAILURES: Dict[str, Set[str]] = {
         "test_bug_N4_bundle_64k",
         "test_bug_N4_clip_64k",
         "test_bug_N4_search_64k",
+        # P4.2.2: SEARCH and SIM state per instruction (best distance all ones, index 0, sums
+        # restarted), rows and classes counted by the sequencer
+        "test_bug_A2_search_state_kept",
+        "test_bug_A2_search_index_not_restarted",
+        "test_bug_A2_search_d_over_8192",
+        "test_bug_N1_search_after_search",
+        "test_bug_N2_search_single_row",
+        "test_bug_N3_search_after_bundle",
+        "test_bug_N3_search_after_clip",
+        "test_bug_AS3_sim_gap_clears_accumulator",
     },
     # The lockstep harness (sim/lockstep) has the outputs of v1.
     "lockstep": set(V1_EXPECTED_FAILURES),
@@ -148,8 +158,6 @@ PENDING_V2: Dict[str, Set[str]] = {
     # its name, and from then on the test bench uses or compares it.
     "v2": {
         "bundle overflow",      # STATUS.overflow after BUNDLE (P4.2.7; test_golden.py)
-        "search distance",      # SEARCH_DIST and SEARCH_IDX (P4.2.2; test_golden.py)
-        "hvclass count",        # HVCLASS counts classes, v1 bytes (P4.2.2; protocol, env)
     },
 }
 """Parts of the v2 contract not implemented yet, per RTL."""

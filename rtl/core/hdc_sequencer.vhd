@@ -3,10 +3,13 @@
 --
 -- Sequencer of the core: everything that happens while an instruction runs (state EXEC).
 --
---   * address pointers (RS1, RS2, RD) and byte counters (bytes left to read, to write, in the
---     current SEARCH class), loaded in INIT and updated row by row in EXEC;
+--   * address pointers (RS1, RS2, RD) and byte counters (bytes left to read, to write), loaded
+--     in INIT and updated row by row in EXEC; SIM and SEARCH count rows and classes instead;
 --   * read requests to the scratchpad, one row per port per cycle, and the read strobes that
---     tell each functional unit a row has arrived (two cycles later);
+--     tell each functional unit a row has arrived (two cycles later); SIM and SEARCH rows carry
+--     their tags with the strobe (last row of a vector or class, last row of the instruction,
+--     class index);
+--   * PERM: k mod R and the wrap of the destination;
 --   * writes: a row is written when the functional unit raises its strobe; the lane mask, the
 --     address and the data (the FU result, or for PERM the row just read);
 --   * the end of the instruction (next state, busy).
@@ -15,8 +18,7 @@
 -- hdc_issue, which shows the registers while the core is idle and the operands captured at
 -- issue while it runs, and the banks are latched from the decode of the issue cycle; the "halt/
 -- recover" path of v1 (a write due while RD decodes to no bank, reachable only by rewriting RD
--- during an instruction) cannot fire any more and is removed in P4.2.10. Still as v1: the SEARCH
--- state is not cleared, PERM does not reduce k modulo the rows. Origin of the logic:
+-- during an instruction) cannot fire any more and is removed in P4.2.10. Origin of the logic:
 --   Controllers/exec_ctrl.vhd:85-397 (registers; without the opcode latch, now in hdc_issue),
 --   Controllers/exception_ctrl.vhd:221-489 (EXEC branch),
 --   Controllers/pipeline_ctrl.vhd:167-203 (grant delay, read strobes, PERM strobes, halt latch),
@@ -95,9 +97,11 @@ entity hdc_sequencer is
     clip_sel_o     : out std_logic;
     stall_o        : out std_logic;                                 -- v1 halt_hdc_lat
     replay_o       : out std_logic;                                 -- v1 recover_state_wires
-    rd_done_o      : out std_logic;                                 -- v1 HVSIZE_READ_lat = 0
-    class_end_o    : out std_logic;                                 -- v1 AMSIZE_READ_lat = 0
-    class_index_o  : out std_logic_vector(31 downto 0);
+    -- tags of the SIM/SEARCH row on the read data (with sim_valid_o): the row closes a vector
+    -- or class, it is the last of the instruction, its class index
+    tag_last_o     : out std_logic;
+    tag_final_o    : out std_logic;
+    tag_index_o    : out std_logic_vector(31 downto 0);
     -- functional units: results and write strobes
     bundle_res_i   : in  std_logic_vector(32*SIMD-1 downto 0);
     bind_res_i     : in  std_logic_vector(32*SIMD-1 downto 0);
@@ -108,8 +112,7 @@ entity hdc_sequencer is
     bind_wr_i      : in  std_logic;
     sim_wr_i       : in  std_logic;
     clip_wr_i      : in  std_logic;
-    search_wr_i    : in  std_logic;
-    search_step_i  : in  std_logic                                  -- v1 as_stage_3_en_reg
+    search_wr_i    : in  std_logic
   );
 end entity;
 
@@ -123,11 +126,8 @@ architecture rtl of hdc_sequencer is
   -- pointers and counters (v1 exec_ctrl)
   signal AXI_RS1_lat, AXI_RS2_lat         : std_logic_vector(C_S_AXI_DATA_WIDTH-1 downto 0) := (others => '0');
   signal AXI_RD_lat                       : std_logic_vector(ADDR_WIDTH-1 downto 0)        := (others => '0');
-  signal HVSIZE_READ, HVSIZE_READ_lat     : std_logic_vector(C_S_AXI_DATA_WIDTH-1 downto 0) := (others => '0');
+  signal HVSIZE_READ                      : std_logic_vector(C_S_AXI_DATA_WIDTH-1 downto 0) := (others => '0');
   signal HVSIZE_WRITE                     : std_logic_vector(C_S_AXI_DATA_WIDTH-1 downto 0) := (others => '0');
-  signal AMSIZE_READ, AMSIZE_READ_lat     : std_logic_vector(C_S_AXI_DATA_WIDTH-1 downto 0) := (others => '0');
-  signal head_ptr                         : std_logic_vector(31 downto 0) := (others => '0');
-  signal class_index                      : integer := 0;
   signal recover_state                    : std_logic := '0';
   signal saved_wdata                      : std_logic_vector(SIMD*DATA_WIDTH-1 downto 0) := (others => '0');
   signal rs1_sc, rs2_sc, rd_sc            : std_logic_vector(SPM_NUM-1 downto 0) := (others => '0');
@@ -144,6 +144,17 @@ architecture rtl of hdc_sequencer is
   signal perm_dst     : unsigned(ROWS_W-1 downto 0) := (others => '0');
   -- BUNDLE: counter rows read for the current hypervector row (0 .. CB-1)
   signal bundle_sub   : natural range 0 to COUNTER_BITS-1 := 0;
+  -- SIM and SEARCH (P4.2.2): row of the class being read, rows per class R, class being read,
+  -- classes C (1 for SIM), the query address; reads go on while s_class /= s_classes
+  signal s_row, s_rows        : unsigned(ROWS_W-1 downto 0) := (others => '0');
+  signal s_class, s_classes   : unsigned(31 downto 0) := (others => '0');
+  signal s_head               : std_logic_vector(31 downto 0) := (others => '0');
+  signal s_more, s_simsearch  : std_logic;
+  signal t_last, t_final      : std_logic;
+  -- the tags, delayed like the read data (SPM_READ_LATENCY cycles)
+  type tag_index_t is array (1 to SPM_READ_LATENCY) of unsigned(31 downto 0);
+  signal tag_last_d, tag_final_d : std_logic_vector(1 to SPM_READ_LATENCY) := (others => '0');
+  signal tag_index_d          : tag_index_t := (others => (others => '0'));
 
   -- read strobes and latches (v1 pipeline_ctrl)
   signal gnt                             : std_logic := '0';
@@ -282,7 +293,7 @@ begin
       end if;
 
       if opcode_i(HVSIM_bit_position) = '1' then
-        if unsigned(HVSIZE_READ) > 0 then
+        if s_more = '1' then
           read_both;
           v_next := HDC_EXEC; v_busy := '1';
         elsif unsigned(HVSIZE_WRITE) = 0 then
@@ -306,7 +317,7 @@ begin
       end if;
 
       if opcode_i(HVSEARCH_bit_position) = '1' then
-        if unsigned(HVSIZE_READ) > 0 then
+        if s_more = '1' then
           read_both;
         end if;
         if unsigned(HVSIZE_WRITE) > 0 then
@@ -359,6 +370,10 @@ begin
   end process;
 
   gnt         <= or sci_req;
+  s_simsearch <= opcode_i(HVSIM_bit_position) or opcode_i(HVSEARCH_bit_position);
+  s_more      <= '1' when s_class /= s_classes else '0';
+  t_last      <= '1' when s_row = s_rows - 1 else '0';
+  t_final     <= '1' when s_row = s_rows - 1 and s_class = s_classes - 1 else '0';
   v_rows      <= resize(unsigned(hvsize_i(31 downto ROW_LSB)), ROWS_W);   -- whole rows (checked)
   spm_req_o   <= sci_req;
   spm_we_o    <= sci_we;
@@ -378,13 +393,13 @@ begin
       AXI_RS2_lat     <= (others => '0');
       AXI_RD_lat      <= (others => '0');
       HVSIZE_READ     <= (others => '0');
-      HVSIZE_READ_lat <= (others => '0');
       HVSIZE_WRITE    <= (others => '0');
-      AMSIZE_READ     <= (others => '0');
-      AMSIZE_READ_lat <= (others => '0');
-      head_ptr        <= (others => '0');
-      class_index     <= 0;
       saved_wdata     <= (others => '0');
+      s_row           <= (others => '0');
+      s_rows          <= (others => '0');
+      s_class         <= (others => '0');
+      s_classes       <= (others => '0');
+      s_head          <= (others => '0');
       perm_rows       <= (others => '0');
       perm_k          <= (others => '0');
       perm_rem        <= (others => '0');
@@ -393,8 +408,6 @@ begin
       perm_dst        <= (others => '0');
       bundle_sub      <= 0;
     elsif rising_edge(clk_i) then
-      HVSIZE_READ_lat <= HVSIZE_READ;
-
       case state_i is
         when HDC_INIT =>
           -- RD; for PERM shifted by k' = k mod R rows when k < R (otherwise once k mod R is known)
@@ -423,9 +436,7 @@ begin
           elsif instr_rep_i(HVSIM_bit_position) = '1' then
             HVSIZE_WRITE <= std_logic_vector(to_unsigned(4, HVSIZE_WRITE'length));
           elsif instr_rep_i(HVSEARCH_bit_position) = '1' then
-            HVSIZE_WRITE    <= std_logic_vector(to_unsigned(4, HVSIZE_WRITE'length));
-            AMSIZE_READ     <= std_logic_vector(resize(unsigned(hvsize_i), AMSIZE_READ'length));
-            AMSIZE_READ_lat <= std_logic_vector(resize(unsigned(hvsize_i), AMSIZE_READ_lat'length));
+            HVSIZE_WRITE <= std_logic_vector(to_unsigned(4, HVSIZE_WRITE'length));
           else
             HVSIZE_WRITE <= hvsize_i;
           end if;
@@ -435,11 +446,20 @@ begin
           AXI_RS2_lat <= rs2_i;
           if instr_rep_i(HVBUNDLE_bit_position) = '1' or instr_rep_i(HVCLIP_bit_position) = '1' then
             HVSIZE_READ <= std_logic_vector(resize(unsigned(hvsize_i) * DATA_WIDTH/COUNTERS_NUMBER, HVSIZE_READ'length));
-          elsif instr_rep_i(HVSEARCH_bit_position) = '1' then
-            HVSIZE_READ <= std_logic_vector(resize(unsigned(hvclass_i), HVSIZE_READ'length));
-            head_ptr    <= rs1_i;
           else
             HVSIZE_READ <= hvsize_i;
+          end if;
+          -- SIM and SEARCH: R rows per class, C classes (HVCLASS for SEARCH, 1 for SIM)
+          s_row     <= (others => '0');
+          s_rows    <= v_rows;
+          s_class   <= (others => '0');
+          s_head    <= rs1_i;
+          if instr_rep_i(HVSEARCH_bit_position) = '1' then
+            s_classes <= unsigned(hvclass_i);
+          elsif instr_rep_i(HVSIM_bit_position) = '1' then
+            s_classes <= to_unsigned(1, s_classes'length);
+          else
+            s_classes <= (others => '0');
           end if;
 
         when HDC_EXEC =>
@@ -494,33 +514,21 @@ begin
               end if;
             end if;
 
-            -- SEARCH: next class
-            if instr_rep_i(HVSEARCH_bit_position) = '1' and
-               to_integer(unsigned(AMSIZE_READ_lat)) = 0 and search_step_i = '0' then
-              if to_integer(unsigned(AMSIZE_READ)) = 0 then
-                class_index <= class_index;
+            -- read pointers: SIM and SEARCH step row by row and class by class (the query
+            -- pointer goes back to its first row after the last row of every class)
+            if s_simsearch = '1' and gnt = '1' then
+              AXI_RS2_lat <= std_logic_vector(unsigned(AXI_RS2_lat) + SIMD_RD_BYTES);
+              if t_last = '1' then
+                s_row       <= (others => '0');
+                s_class     <= s_class + 1;
+                AXI_RS1_lat <= s_head;
               else
-                class_index <= class_index + 1;
-              end if;
-            end if;
-
-            -- read pointers
-            if to_integer(unsigned(HVSIZE_READ)) >= SIMD_RD_BYTES and gnt = '1' then
-              if instr_rep_i(HVSEARCH_bit_position) = '1' then
-                -- SEARCH: the query pointer goes back to the head at the end of each class
-                if (to_integer(unsigned(AMSIZE_READ_lat)) = 2*SIMD_RD_BYTES and
-                    to_integer(unsigned(HVSIZE_READ_lat)) > to_integer(unsigned(hvsize_i))) or
-                    to_integer(unsigned(hvsize_i)) = SIMD_RD_BYTES then
-                  AXI_RS1_lat <= head_ptr;
-                elsif to_integer(unsigned(hvsize_i) - SIMD_RD_BYTES) = SIMD_RD_BYTES and
-                      to_integer(unsigned(AMSIZE_READ_lat)) = 0 then
-                  AXI_RS1_lat <= head_ptr;
-                else
-                  AXI_RS1_lat <= std_logic_vector(unsigned(AXI_RS1_lat) + SIMD_RD_BYTES);
-                end if;
-              else
+                s_row       <= s_row + 1;
                 AXI_RS1_lat <= std_logic_vector(unsigned(AXI_RS1_lat) + SIMD_RD_BYTES);
               end if;
+            end if;
+            if s_simsearch = '0' and to_integer(unsigned(HVSIZE_READ)) >= SIMD_RD_BYTES and gnt = '1' then
+              AXI_RS1_lat <= std_logic_vector(unsigned(AXI_RS1_lat) + SIMD_RD_BYTES);
 
               if instr_rep_i(HVBUNDLE_bit_position) = '1' then
                 -- BUNDLE: the hypervector row serves CB counter rows (counted on the reads)
@@ -536,26 +544,12 @@ begin
 
             end if;
 
-            AMSIZE_READ_lat <= AMSIZE_READ;
-
-            -- bytes left to read
-            if gnt = '1' then
+            -- bytes left to read (BIND, BUNDLE, CLIP, PERM)
+            if gnt = '1' and s_simsearch = '0' then
               if to_integer(unsigned(HVSIZE_READ)) >= SIMD_RD_BYTES then
                 HVSIZE_READ <= std_logic_vector(unsigned(HVSIZE_READ) - SIMD_RD_BYTES);
-                if instr_rep_i(HVSEARCH_bit_position) = '1' then
-                  if to_integer(unsigned(AMSIZE_READ)) >= SIMD_RD_BYTES then
-                    AMSIZE_READ <= std_logic_vector(unsigned(AMSIZE_READ) - SIMD_RD_BYTES);
-                  else
-                    AMSIZE_READ <= std_logic_vector(resize(unsigned(hvsize_i) - SIMD_RD_BYTES, AMSIZE_READ'length));
-                  end if;
-                end if;
               else
-                if instr_rep_i(HVSEARCH_bit_position) = '1' then
-                  HVSIZE_READ <= std_logic_vector(unsigned(HVSIZE_READ) - unsigned(hvsize_i));
-                  AMSIZE_READ <= (others => '0');
-                else
-                  HVSIZE_READ <= (others => '0');
-                end if;
+                HVSIZE_READ <= (others => '0');
               end if;
             end if;
           end if;
@@ -573,7 +567,10 @@ begin
   strobes : process (clk_i, rst_ni)
   begin
     if rst_ni = '0' then
-      gnt_dly   <= (others => '0');
+      gnt_dly     <= (others => '0');
+      tag_last_d  <= (others => '0');
+      tag_final_d <= (others => '0');
+      tag_index_d <= (others => (others => '0'));
       bundle_s1 <= '0';
       bind_s1   <= '0';
       sim_s1    <= '0';
@@ -583,6 +580,15 @@ begin
       halt_lat  <= '0';
     elsif rising_edge(clk_i) then
       gnt_dly   <= gnt & gnt_dly(1 to SPM_READ_LATENCY-2);
+      -- the tags of the row read in this cycle, delayed like its data
+      tag_last_d(1)  <= gnt and t_last;
+      tag_final_d(1) <= gnt and t_final;
+      tag_index_d(1) <= s_class;
+      for k in 2 to SPM_READ_LATENCY loop
+        tag_last_d(k)  <= tag_last_d(k-1);
+        tag_final_d(k) <= tag_final_d(k-1);
+        tag_index_d(k) <= tag_index_d(k-1);
+      end loop;
       bundle_s1 <= gnt_lat and bundle_en_i;
       bind_s1   <= gnt_lat and bind_en_i;
       sim_s1    <= gnt_lat and sim_en_i;
@@ -601,9 +607,9 @@ begin
   clip_valid_o   <= clip_s1;
   stall_o        <= halt_lat;
   replay_o       <= recover_wires;
-  rd_done_o      <= '1' when unsigned(HVSIZE_READ_lat) = 0 else '0';
-  class_end_o    <= '1' when unsigned(AMSIZE_READ_lat) = 0 else '0';
-  class_index_o  <= std_logic_vector(to_unsigned(class_index, 32));
+  tag_last_o     <= tag_last_d(SPM_READ_LATENCY);
+  tag_final_o    <= tag_final_d(SPM_READ_LATENCY);
+  tag_index_o    <= std_logic_vector(tag_index_d(SPM_READ_LATENCY));
 
   ---------------------------------------------------------------------------------------------
   -- Operand gates of the functional units: open in EXEC for the latched opcode (v1 mappings).

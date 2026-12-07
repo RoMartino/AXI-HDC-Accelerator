@@ -55,6 +55,11 @@ BSC_EXPECTED_FAILURES: Dict[str, Set[str]] = {
         # P4.2.4: PERM rotates by k mod R rows, also with one row
         "test_bsc_permute_mod_d",
         "test_bsc_permute_single_row",
+        # P4.2.2: SEARCH finds the nearest class with one row per class, right after another
+        # instruction, and for D > 8192
+        "test_bsc_search_single_row",
+        "test_bsc_search_class0_back_to_back",
+        "test_bsc_search_large_d",
     },
 }
 

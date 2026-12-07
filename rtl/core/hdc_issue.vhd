@@ -111,6 +111,9 @@ architecture rtl of hdc_issue is
 
   constant SPM_STRT_ADDR : std_logic_vector(31 downto 0) := x"00000000";
   constant ROW_LSB       : natural := log2(4*SIMD);              -- byte-offset bits of a row
+  -- a SEARCH reads at most one class per row of a bank: HVCLASS above that is an overflow
+  constant MAX_CLASSES   : natural := 2**(ADDR_WIDTH - ROW_LSB);
+  constant CLASS_W       : natural := ADDR_WIDTH - ROW_LSB + 1;
 
   signal state      : std_logic_vector(1 downto 0) := HDC_INIT;
   signal next_state : std_logic_vector(1 downto 0);
@@ -276,7 +279,11 @@ begin
       case r is
         when HV       => return resize(unsigned(v_hvsize), 40);
         when COUNTERS => return resize(unsigned(v_hvsize) * to_unsigned(COUNTER_BITS, 8), 40);
-        when CLASSES  => return resize(unsigned(v_hvclass), 40);       -- v1: bytes (P4.2.2)
+        when CLASSES  =>                                               -- HVCLASS * HVSIZE
+          if unsigned(v_hvclass) > MAX_CLASSES then
+            return BANK_BYTES + 1;                 -- more classes than rows in a bank: overflow
+          end if;
+          return resize(unsigned(v_hvclass(CLASS_W-1 downto 0)) * unsigned(v_hvsize(ADDR_WIDTH downto 0)), 40);
         when WORD     => return to_unsigned(4, 40);
         when BUFFER_W => return resize(unsigned(wsize_i), 40);
         when BUFFER_R => return resize(unsigned(rsize_i), 40);

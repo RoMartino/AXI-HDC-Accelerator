@@ -16,6 +16,9 @@ exception until STATUS.error is cleared; ILLEGAL_INSTRUCTION leaves INSTR unchan
 
 P4.2.4: sizes of whole rows up to a bank and row-aligned addresses (the exceptions of the other
 cases), footprints of a whole bank, PERM with any 32-bit k (k mod R) and with one row.
+
+P4.2.2: HVCLASS counts classes; SEARCH_DIST and SEARCH_IDX hold the result of the last SEARCH
+that ended with done (not changed by one that raises); SEARCH right after any instruction.
 """
 
 from __future__ import annotations
@@ -429,3 +432,64 @@ async def test_contract_perm_any_k(dut):
             assert flags(word)["done"] == 1 and flags(word)["error"] == 0, f"k={k}: {flags(word)}"
             got = await env.store_region(addr(env, 2), d // 8)
             assert np.array_equal(got, ops.permute(x, k, cfg.simd)), f"R={rows}, k={k}"
+
+
+# --- P4.2.2 -----------------------------------------------------------------------------------
+
+async def run_search(env: HdcEnv, rd: int, q: int, c: int, n: int, d: int) -> int:
+    """SEARCH issued by hand (no store before it), waited on STATUS; returns STATUS."""
+    await env.write_operands(rd, q, c, d=d)
+    await env.write_reg(rm.HVCLASS, n)                        # v2: the number of classes
+    await env.issue("search")
+    return await wait_not_busy(env)
+
+
+@cocotb.test()
+async def test_contract_search_registers(dut):
+    """SEARCH over HVCLASS classes: RD, SEARCH_IDX and SEARCH_DIST = hdcref.search; a SEARCH that
+    raises leaves both registers unchanged; SEARCH right after each other instruction."""
+    env = await setup(dut)
+    cfg = env.cfg
+    for rows, n in ((1, 5), (2, 3), (3, 7)):
+        d = rows * cfg.row_bits
+        q = env.random_words(d // 32)
+        classes = np.stack([env.random_words(d // 32) for _ in range(n)])
+        best = env.rng.randrange(n)
+        classes[best] = q
+        classes[best][0] ^= np.uint32(0x10010)                # distance 2
+        await env.load_region(addr(env, 0), q)
+        await env.load_region(addr(env, 1), classes.reshape(-1))
+        want = ops.search(q, classes)
+        word = await run_search(env, addr(env, 2), addr(env, 0), addr(env, 1), n, d)
+        assert flags(word)["done"] == 1 and flags(word)["error"] == 0, f"{flags(word)}"
+        got = (await env.read_reg(rm.SEARCH_IDX), await env.read_reg(rm.SEARCH_DIST))
+        assert got == want, f"R={rows}, {n} classes: SEARCH_IDX/DIST {got}, hdcref {want}"
+        rd_word = int((await env.store_region(addr(env, 2), cfg.row_bytes))[0])
+        assert rd_word == want[0], f"RD {rd_word}"
+        # a SEARCH that raises (no class) changes neither register
+        await clear_flags(env)
+        word = await run_search(env, addr(env, 2), addr(env, 0), addr(env, 1), 0, d)
+        assert flags(word)["error"] == 1
+        assert (await env.read_reg(rm.SEARCH_IDX), await env.read_reg(rm.SEARCH_DIST)) == want
+        await clear_flags(env)
+    # right after each other instruction, with no reset in between: class 0 is the answer
+    d = 2 * cfg.row_bits
+    q = env.random_words(d // 32)
+    classes = np.stack([q.copy()] + [env.random_words(d // 32) for _ in range(3)])
+    acc = ops.counters_from_list(env.np_rng.integers(0, 3, size=d).astype(np.int64), cfg.cb)
+    await env.load_region(addr(env, 0), q)
+    await env.load_region(addr(env, 1), classes.reshape(-1))
+    await env.load_region(addr(env, 3), acc)
+    for before, rd, rs1, rs2 in (("bundle", addr(env, 3), addr(env, 3), addr(env, 0)),
+                                 ("clip", addr(env, 2, 64), addr(env, 3), 3),
+                                 ("search", addr(env, 2, 32), addr(env, 0), addr(env, 1, 64)),
+                                 ("sim", addr(env, 2, 16), addr(env, 0), addr(env, 1)),
+                                 ("permute", addr(env, 2, 8), addr(env, 0), 1),
+                                 ("bind", addr(env, 2, 128), addr(env, 0), addr(env, 1))):
+        await env.write_operands(rd, rs1, rs2, d=d)
+        await env.write_reg(rm.HVCLASS, 1)
+        await env.issue(before)
+        await wait_not_busy(env)
+        word = await run_search(env, addr(env, 2), addr(env, 0), addr(env, 1), 4, d)
+        got = (await env.read_reg(rm.SEARCH_IDX), await env.read_reg(rm.SEARCH_DIST))
+        assert got == (0, 0), f"SEARCH right after {before.upper()}: {got}"

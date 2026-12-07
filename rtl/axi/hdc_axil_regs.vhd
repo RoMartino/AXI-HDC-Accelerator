@@ -20,7 +20,8 @@
 --   0x60 EXC_CODE, 0x6C EXC_INFO: the first exception since STATUS.error was cleared (captured
 --                when error goes to 1, or when an exception comes in the cycle of the write
 --                that clears it), cleared with error: EXC_CODE /= 0 if and only if error = 1
---   0x64 SEARCH_DIST, 0x68 SEARCH_IDX: read only (P4.2.2)
+--   0x64 SEARCH_DIST, 0x68 SEARCH_IDX: distance and index found by the last SEARCH that ended
+--                with done (written when it writes its result)
 --   other words (HVTYPE 0x04, HDC_REQ 0x1C, INTERRUPT 0x28, 0x70-0x78): reserved, read 0
 --
 -- Writes to read-only or reserved words are ignored. The AXI4-Lite channels are the v1 ones,
@@ -83,6 +84,9 @@ entity hdc_axil_regs is
     exc_set_i       : in  std_logic;                        -- an instruction raised (pulse)
     exc_code_i      : in  std_logic_vector(15 downto 0);    -- its EXC_CODE
     exc_info_i      : in  std_logic_vector(11 downto 0);    -- its EXC_INFO (operand & opcode)
+    search_set_i    : in  std_logic;                        -- a SEARCH ends (pulse)
+    search_dist_i   : in  std_logic_vector(31 downto 0);    -- its distance and index
+    search_idx_i    : in  std_logic_vector(31 downto 0);
     done_o          : out std_logic;                        -- STATUS.done
     -- performance counters from the core
     perf_bundle_i   : in  std_logic_vector(31 downto 0);
@@ -129,6 +133,7 @@ architecture rtl of hdc_axil_regs is
   signal st_done, st_rejected, st_error : std_logic;
   signal exc_code : std_logic_vector(EXC_CODE_WIDTH-1 downto 0);
   signal exc_info : std_logic_vector(EXC_INFO_OPERAND_MSB downto 0);
+  signal search_dist, search_idx : word_t;
   signal perf        : perf_t;
 
   constant ZERO_WORD : word_t := (others => '0');
@@ -237,7 +242,13 @@ begin
         st_error    <= '0';
         exc_code    <= (others => '0');
         exc_info    <= (others => '0');
+        search_dist <= REG_SEARCH_DIST_RESET;
+        search_idx  <= REG_SEARCH_IDX_RESET;
       else
+        if search_set_i = '1' then
+          search_dist <= search_dist_i;
+          search_idx  <= search_idx_i;
+        end if;
         instr_write    := false;
         clear_done     := false;
         clear_rejected := false;
@@ -394,6 +405,8 @@ begin
       when REG_CONFIG_INDEX  => reg_out <= CONFIG_WORD;
       when REG_STATUS_INDEX  => reg_out <= status;
       when REG_CONTROL_INDEX => reg_out <= control;
+      when REG_SEARCH_DIST_INDEX => reg_out <= search_dist;
+      when REG_SEARCH_IDX_INDEX  => reg_out <= search_idx;
       when REG_EXC_CODE_INDEX =>
         reg_out <= (others => '0');
         reg_out(EXC_CODE_CODE_MSB downto EXC_CODE_CODE_LSB) <= exc_code;

@@ -72,6 +72,8 @@ architecture rtl of hdc_accel_top is
   signal status_busy, running, done_set, exc_set : std_logic;
   signal exc_code : std_logic_vector(15 downto 0);
   signal exc_info : std_logic_vector(11 downto 0);
+  signal search_set : std_logic;
+  signal search_dist, search_idx : std_logic_vector(31 downto 0);
   signal perf_bundle, perf_bind, perf_sim, perf_clip, perf_perm, perf_search
     : std_logic_vector(31 downto 0);
 
@@ -122,6 +124,9 @@ begin
       exc_set_i       => exc_set,
       exc_code_i      => exc_code,
       exc_info_i      => exc_info,
+      search_set_i    => search_set,
+      search_dist_i   => search_dist,
+      search_idx_i    => search_idx,
       done_o          => done_hdc_o,
       perf_bundle_i   => perf_bundle,
       perf_bind_i     => perf_bind,
@@ -163,6 +168,9 @@ begin
       exc_set_o         => exc_set,
       exc_code_o        => exc_code,
       exc_info_o        => exc_info,
+      search_set_o      => search_set,
+      search_dist_o     => search_dist,
+      search_idx_o      => search_idx,
       load_store_busy_o => load_store_busy_o,
       s_axis_tdata_i    => s_axis_tdata,
       s_axis_tvalid_i   => s_axis_tvalid,

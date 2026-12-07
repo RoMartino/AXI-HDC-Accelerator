@@ -40,18 +40,18 @@ EXPECTED_TESTS = {
     # P3: lockstep harness (sim/lockstep) and the functional units of rtl/fu/ (suites fu_*,
     # named apart from the v1 unit suites: unit_search exists for both). The FU module
     # registers every test for every unit and skips those of the other units, so each unit
-    # run lists all of them (8, or 9 on the SIM unit, which adds the AS3 bug test).
+    # run lists all of them (9, or 10 on the SIM unit, which adds the AS3 bug test).
     "fuzz": 2,
     "fuzzself": 1,
-    "fu_bind": 8,
-    "fu_bundle": 8,
-    "fu_clip": 8,
-    "fu_sim": 9,
-    "fu_search": 8,
+    "fu_bind": 9,
+    "fu_bundle": 9,
+    "fu_clip": 9,
+    "fu_sim": 10,
+    "fu_search": 9,
     # P4.2: BSC algebra on the top level; checks of the results-only lockstep harness (the
     # module has one test for the normal build and one for the SELF_TEST build).
     "bsc": 20,
-    "contract": 11,
+    "contract": 12,
     "regs": 4,
     "lockres_self": 2,
     "lockres_fault": 2,

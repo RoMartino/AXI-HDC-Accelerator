@@ -24,6 +24,8 @@
 --   simulation stops there (a red run). checked_rows_o counts the rows compared (the self-test
 --   of sim/lockstep/test_lockstep_results.py requires it to grow).
 -- * SELF_TEST inverts bit 0 of every beat given to rtl/: the checker must report it.
+-- * HVCLASS: v1 takes the bytes of the classes of a SEARCH, rtl/ (from P4.2.2) the number of
+--   classes. The harness gives rtl/ the value written divided by the HVSIZE of v1.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -112,6 +114,8 @@ architecture sim of hdc_lockstep_results is
   signal d_s_tdata  : std_logic_vector(ROW-1 downto 0) := (others => '0');
   signal in_empty   : boolean := true;
 
+  signal d_wdata_in : std_logic_vector(C_S00_AXI_DATA_WIDTH-1 downto 0);  -- AXI data to rtl/
+  signal v1_hvsize  : std_logic_vector(31 downto 0) := (others => '0');
   signal mismatch_mem, mismatch_strm : std_logic := '0';          -- one driver per checker
   signal checked_rows, stream_beats  : unsigned(31 downto 0) := (others => '0');
 
@@ -168,7 +172,7 @@ begin
       s00_axi_aclk => s00_axi_aclk, s00_axi_aresetn => s00_axi_aresetn,
       s00_axi_awaddr => s00_axi_awaddr, s00_axi_awprot => s00_axi_awprot,
       s00_axi_awvalid => s00_axi_awvalid, s00_axi_awready => d_awready,
-      s00_axi_wdata => s00_axi_wdata, s00_axi_wstrb => s00_axi_wstrb,
+      s00_axi_wdata => d_wdata_in, s00_axi_wstrb => s00_axi_wstrb,
       s00_axi_wvalid => s00_axi_wvalid, s00_axi_wready => d_wready,
       s00_axi_bresp => d_bresp, s00_axi_bvalid => d_bvalid, s00_axi_bready => s00_axi_bready,
       s00_axi_araddr => s00_axi_araddr, s00_axi_arprot => s00_axi_arprot,
@@ -195,6 +199,29 @@ begin
   mismatch_o        <= mismatch_mem or mismatch_strm;
   checked_rows_o    <= std_logic_vector(checked_rows);
   stream_beats_o    <= std_logic_vector(stream_beats);
+
+  ---------------------------------------------------------------------------------------------
+  -- AXI write data of rtl/: HVCLASS in classes (bytes / HVSIZE of v1), the rest unchanged.
+  ---------------------------------------------------------------------------------------------
+  v1_hvsize_copy : process (s00_axi_aclk)
+    alias r_hvsize is <<signal .hdc_lockstep_results.u_ref.hdc_inst.HDC_HW_Accelerator_v1_0_S00_AXI_inst.AXI_HVSIZE
+                        : std_logic_vector>>;
+  begin
+    if rising_edge(s00_axi_aclk) then
+      v1_hvsize <= r_hvsize;                  -- HVSIZE is written before HVCLASS
+    end if;
+  end process;
+
+  hvclass_xlate : process (all)
+    constant HVCLASS_WORD : natural := 6;                         -- offset 0x18
+  begin
+    d_wdata_in <= s00_axi_wdata;
+    if to_integer(unsigned(s00_axi_awaddr(6 downto 2))) = HVCLASS_WORD and
+       unsigned(v1_hvsize) /= 0 then
+      d_wdata_in <= std_logic_vector(resize(unsigned(s00_axi_wdata) / unsigned(v1_hvsize),
+                                            C_S00_AXI_DATA_WIDTH));
+    end if;
+  end process;
 
   ---------------------------------------------------------------------------------------------
   -- Input stream of rtl/: FIFO of the beats v1 accepted (registered outputs).

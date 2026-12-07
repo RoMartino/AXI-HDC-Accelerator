@@ -918,3 +918,42 @@ P4.2.10 (the reason is in the P4.2 report).
 * **Timing.** PERM: the last write is now inside busy, and k >= R adds the 33 cycles of the
   division. The other instructions: unchanged. (The measured cycles of every instruction after
   P4.2 are in section 12.)
+
+### 11.4 P4.2.2: SEARCH and SIM state per instruction, rows and classes counted
+
+```
+ sequencer (SIM, SEARCH)                         read data + tags (SPM_READ_LATENCY later)
+   s_row 0..R-1, s_class 0..C-1  ── read ──►  rdata0/1, valid, last, final, class index
+   RS1: query row s_row (back to RS1 after the last row of a class)       │
+   RS2: class rows in order                                                ▼
+                                       hdc_fu_sim  S1 ─► S2 lane sums ─► S3 distance + tags
+                                         sums restart after "last" and at start_i
+                                                                           │
+                                       hdc_fu_search: at "last": dist < best ? update (strict)
+                                         at "final": write the index one cycle later
+                                         start_i: best = all ones, index 0
+```
+
+* **Counting.** The sequencer counts the rows of the current class (R = HVSIZE / row) and the
+  classes (C = HVCLASS for SEARCH, 1 for SIM) instead of decrementing byte counts and rebuilding
+  the class boundaries from delayed copies of them (v1 `AMSIZE_READ`, `AMSIZE_READ_lat`,
+  `HVSIZE_READ_lat` and its two special cases for two-row classes). Those delayed copies were
+  loaded in every idle cycle from whatever instruction came before: after a SEARCH, a BUNDLE or
+  a CLIP they held stale values and the first class of the next SEARCH was scored against a
+  misaligned query (N1, N3); with one row per class the class index never advanced (N2).
+* **Tags with the row.** Every SIM/SEARCH read carries, delayed exactly like its data, the tags
+  `last` (it closes a vector or class), `final` (the last row of the instruction) and the class
+  index; `hdc_fu_sim` carries them through its three stages, `hdc_fu_search` uses only them
+  (the `v1_rd_done_i`, `v1_class_end_i`, `v1_search_i`, `v1_last_s2_*` and `v1_class_step_o`
+  ports are gone).
+* **State per instruction.** The accept pulse (`start_i`) resets the best distance to all ones
+  and the best index to 0 (v1: 8192 and the previous index, kept until a reset: A.2, also wrong
+  for D > 8192) and clears the lane sums. A pause between rows no longer clears them (AS3).
+* **HVCLASS** is the number of classes (v1: their bytes). The footprint check multiplies it by
+  HVSIZE (HVCLASS above the rows of a bank is an overflow without multiplying).
+* **SEARCH_DIST, SEARCH_IDX.** `hdc_fu_search` outputs its best distance and index; the register
+  file stores them when the SEARCH writes its result (a SEARCH that raises does not run, so it
+  changes neither).
+* **Timing.** SIM and SEARCH read R x C rows back to back, as before; SEARCH writes its result
+  one cycle after the compare of the last class (v1 raised a two-cycle write pulse and relied
+  on the byte counter to drop the second one).
