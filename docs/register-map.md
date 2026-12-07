@@ -142,8 +142,8 @@ value reports `EXC_INFO.opcode` = 0 and leaves the read value of `INSTR` unchang
 
 ## Recovery and diagnostics
 
-* An instruction that stays busy much longer than its cycle count (the formulas will be in
-  `docs/microarchitecture.md`, added with the v2 RTL) is recovered by writing 1 to
+* An instruction that stays busy much longer than its cycle count (the formulas are in
+  `docs/microarchitecture.md`, section 12) is recovered by writing 1 to
   `CONTROL.soft_reset`; the core needs no other reset. `INSTR` (read) tells which
   instruction was running and the performance counter of its type tells for how long.
 * A MEMLD waits for its data: if the DMA was never started it stays busy until a soft reset.

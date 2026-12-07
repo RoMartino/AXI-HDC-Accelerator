@@ -801,7 +801,10 @@ already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isola
   (docs/verification.md section 10.4) up to the removal of π (P4.2.6); after that it has no
   reference and is not run; it is deleted with `hdl/` in P9.3.
 * The out-of-context synthesis does not see the block design; one implementation run through the
-  P5 flow on `rtl/` remains to be done (P5.5).
+  P5 flow on `rtl/` remains to be done (P5.5). Since P4.2.9 the top has one clock
+  (`s00_axi_aclk`, no `clk_i`) and the outputs `irq_o`, `busy_o`: `fpga/zybo-z7-20/bd.tcl`,
+  which still requires `clk_i` and uses `done_hdc_o` as the interrupt, is adapted in P5.5
+  (noted in docs/hardware-build.md).
 
 ## 11. P4.2: the fixes, one by one
 
@@ -1055,7 +1058,8 @@ P4.2.10 (the reason is in the P4.2 report).
 
 ### 11.9 P4.2.9: one clock, reset synchronisers, generic checks, performance counters
 
-* **Ports of `hdc_accel_top`.** One clock, `s00_axi_aclk`, for the register file, the core and
+* **Ports of `hdc_accel_top`** (the FPGA flow follows in P5.5: `bd.tcl` still expects `clk_i`
+  and `done_hdc_o`, see section 10). One clock, `s00_axi_aclk`, for the register file, the core and
   the stream engines (v1 also had `clk_i`, with no synchronisation between the two: audit A.9;
   with the AXI clock three times faster the one-cycle opcode pulse was missed). Outputs
   `irq_o` (was `done_hdc_o`), `busy_o` (was `busy_hdc_o`, now STATUS.busy, which also covers the
@@ -1162,7 +1166,8 @@ STATUS.busy cycles of every compute instruction (the cycles with `busy_o` high, 
 cycle t0 included; they are also what PERF_* adds per instruction), measured by the
 characterisation suite (`make -C sim char RTL=v2`, `build/sim/cycles/char_v2_*.json`) on the
 final P4.2 RTL. R = rows of the vector (`HVSIZE / (4·SIMD)`), CB = COUNTER_BITS, C = classes
-(HVCLASS). Every measured point lies on the formula, at both configurations:
+(HVCLASS). Points are the distinct R (distinct (R, C) pairs for SEARCH) the suite measured.
+Every measured point lies on the formula, at both configurations:
 
 | Instruction | Busy cycles | SIMD 4 / CB 4: points, range | SIMD 16 / CB 16: points, range |
 |---|---|---|---|
@@ -1172,7 +1177,7 @@ final P4.2 RTL. R = rows of the vector (`HVSIZE / (4·SIMD)`), CB = COUNTER_BITS
 | PERM, k < R | R + 4 | 32, R = 2..128 | 9, R = 2..32 |
 | PERM, k >= R | R + 4 + 33 (the division of section 11.3; by construction, not in the suite) | — | — |
 | SIM | R + 7 | 34, R = 1..128 | 10, R = 1..32 |
-| SEARCH | R·C + 8 | 70, R·C = 2..390 | 39, R·C = 2..112 |
+| SEARCH | R·C + 8 | 102 (R, C) pairs, R·C = 2..390 | 49 (R, C) pairs, R·C = 2..112 |
 | an instruction that raises at issue | 1 (t0) | contract suite | contract suite |
 
 One row is read per cycle (BUNDLE and CLIP read CB counter rows per hypervector row); the
