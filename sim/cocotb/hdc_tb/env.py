@@ -59,6 +59,8 @@ PORTS: Dict[str, Ports] = {
     # replaces this entry. The lockstep harness of P3 exposes the same names.
     "v2": Ports(),
     "lockstep": Ports(),
+    # P4.2: the results-only lockstep harness has the port names of the v1 wrapper too.
+    "lockres": Ports(),
 }
 """Port names of each RTL under test, selected by HDC_RTL (sim/Makefile ``RTL=``)."""
 
@@ -140,6 +142,10 @@ class HdcEnv:
         if self._started:
             return
         self._started = True
+        harness_rows = _handle(self.dut, "checked_rows_o")
+        if harness_rows is not None:      # results-only lockstep harness: show its progress
+            self.dut._log.info("results harness: %d rows and %d output beats compared so far",
+                               int(harness_rows.value), int(self.dut.stream_beats_o.value))
         cocotb.start_soon(Clock(self.clk, self.period_ns, units="ns").start())
         if self.axi_clk is not None:
             self._axi_clock_task = cocotb.start_soon(

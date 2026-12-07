@@ -11,6 +11,8 @@
 #   make -C sim ci                     CI-reduced suite (< 10 minutes)
 #   make -C sim -j4 full               every suite on every configuration of the matrix
 #   make -C sim report                 summary of every JUnit file in build/sim/results
+#   make -C sim bsc                    BSC algebra of the operations (sim/unit/v2/test_bsc_algebra.py)
+#   make -C sim -j2 gate-p4            P4.2 gate: results-only lockstep against v1 (RTL=lockres)
 #
 # Parameters: SIMD CB AW SPM_NUM SEED CASES RTL (v1 = hdl/) PERF (performance counters),
 # TESTCASE (one test), HDC_RUN_FATAL=1 (also run the bug tests that stop the simulator on v1).
@@ -29,6 +31,8 @@ SEED    ?= 1
 CASES   ?= 200
 RTL     ?= v1
 PERF    ?= true
+# The two configurations of every gate (a small one and the Zybo one).
+GATE_MATRIX ?= s4_cb4_aw16 s16_cb16_aw16
 
 PYTHON  ?= python3
 CHECK   := $(PYTHON) $(SIM_DIR)/scripts/check_results.py
@@ -80,8 +84,19 @@ TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM
 EXTRA_LIBS   := VHDL_SOURCES_hdc_v1="$(V1_SOURCES)"
 PROTOCOL     ?= v1safe
 LAYOUT       ?= v1
+else ifeq ($(RTL),lockres)
+# lockres = hdl/ (library hdc_v1) and rtl/ compared on their results only, at the end of every
+# instruction (sim/lockstep/hdc_lockstep_results.vhd, docs/verification.md section 10.4): the
+# reference of the P4.2 fixes up to the removal of pi. The harness outputs are those of v1.
+TOP_SOURCES  := $(RTL_SOURCES) $(SIM_DIR)/lockstep/hdc_lockstep_results.vhd
+TOP_LEVEL    := hdc_lockstep_results
+TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
+                -gPERFORMANCE_COUNTER=$(PERF)
+EXTRA_LIBS   := VHDL_SOURCES_hdc_v1="$(V1_SOURCES)"
+PROTOCOL     ?= v1safe
+LAYOUT       ?= v1
 else
-$(error RTL=$(RTL) is not defined; use v1 (hdl/), v2 (rtl/) or lockstep (both))
+$(error RTL=$(RTL) is not defined; use v1 (hdl/), v2 (rtl/), lockstep or lockres (both))
 endif
 
 CFG := s$(SIMD)_cb$(CB)_aw$(AW)
@@ -100,7 +115,7 @@ define cocotb_run
 	  HDC_SIMD=$(SIMD) HDC_CB=$(CB) HDC_AW=$(AW) HDC_SPM_NUM=$(SPM_NUM) HDC_RTL=$(RTL) \
 	  HDC_PROTOCOL=$(PROTOCOL) HDC_LAYOUT=$(LAYOUT) HDC_CASES=$(CASES) HDC_SUITE=$(1) HDC_PERF=$(PERF) \
 	  RANDOM_SEED=$(SEED) TESTCASE=$(TESTCASE) HDC_FUZZ_ACTIONS=$(FUZZ_ACTIONS) \
-	  HDC_LOCKSTEP_SELFTEST=$(if $(filter fuzzself,$(1)),1,0) \
+	  HDC_LOCKSTEP_SELFTEST=$(if $(filter fuzzself lockres_fault,$(1)),1,0) \
 	  > $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log 2>&1; \
 	rc=$$?; end=$$(date +%s); \
 	echo "    $$((end - start)) s, log $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log"; \
@@ -108,11 +123,12 @@ define cocotb_run
 	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
 endef
 
-.PHONY: help smoke char bugs golden unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate lint lockstep-full hdl-unchanged fuzz-batch mutants \
+.PHONY: help smoke char bugs golden bsc unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate lint lockstep-full hdl-unchanged fuzz-batch mutants \
+        lockres lockres-selftest gate-p4 \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
 help:
-	@sed -n '4,18p' $(SIM_DIR)/Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '4,20p' $(SIM_DIR)/Makefile | sed 's/^# \{0,1\}//'
 
 smoke:
 	$(call cocotb_run,smoke,$(TOP_LEVEL),test_smoke,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
@@ -126,6 +142,37 @@ bugs:
 
 golden:
 	$(call cocotb_run,golden,$(TOP_LEVEL),test_golden,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
+
+# BSC algebra of the accelerator (sim/unit/v2/test_bsc_algebra.py): the HDC rules every
+# operation must obey, checked through AXI on the top level and bit-exact against hdcref.
+bsc:
+	$(call cocotb_run,bsc,$(TOP_LEVEL),test_bsc_algebra,$(SIM_DIR)/unit/v2,$(TOP_SOURCES),$(TOP_GENERICS))
+
+# --- results-only lockstep (P4.2, docs/verification.md section 10.4) --------------------------
+#   lockres            characterisation on the results-only harness (hdl/ and rtl/ compared at
+#                      the end of every instruction)
+#   lockres-selftest   the results checker must catch a fault injected on the rtl/ side
+#   gate-p4            the check of every P4.2 commit up to the removal of pi
+lockres:
+ifneq ($(RTL),lockres)
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile lockres RTL=lockres
+else
+	$(call cocotb_run,lockres_self,$(TOP_LEVEL),test_lockstep_results,$(SIM_DIR)/lockstep,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=true)
+	$(call cocotb_run,char,$(TOP_LEVEL),test_characterization,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=true)
+endif
+
+lockres@%:
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile lockres $(call cfg_args,$*)
+
+lockres-selftest:
+ifneq ($(RTL),lockres)
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile lockres-selftest RTL=lockres
+else
+	$(call cocotb_run,lockres_fault,$(TOP_LEVEL),test_lockstep_results,$(SIM_DIR)/lockstep,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=false -gSELF_TEST=true)
+endif
+
+gate-p4: hdl-unchanged lockres-selftest $(addprefix lockres@,$(GATE_MATRIX))
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
 
 # --- lockstep (P3): hdl/ and rtl/ side by side ----------------------------------------------
 #   fuzz               register fuzzer on the harness (always built with RTL=lockstep)
@@ -160,7 +207,6 @@ fuzz-selftest:
 
 # Gate of every P3 integration step: checker self-test, then fuzzer, characterisation and bug
 # reproductions on the harness, on a small and on the Zybo configuration.
-GATE_MATRIX ?= s4_cb4_aw16 s16_cb16_aw16
 gate: hdl-unchanged lockstep-selftest $(addprefix lockstep@,$(GATE_MATRIX))
 	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
 
@@ -192,7 +238,7 @@ ifeq ($(RTL),v2)
 unit: unit-v2-bind unit-v2-bundle unit-v2-clip unit-v2-sim unit-v2-search
 unit-v2-%: EXTRA_ENV = HDC_FU=$*
 unit-v2-%:
-	$(call cocotb_run,unit_$*,hdc_fu_$*,test_fu_v2,$(SIM_DIR)/unit/v2,$(REPO)/rtl/hdc_pkg.vhd $(REPO)/rtl/fu/hdc_fu_$*.vhd,$(UNIT_GENERICS))
+	$(call cocotb_run,fu_$*,hdc_fu_$*,test_fu_v2,$(SIM_DIR)/unit/v2,$(REPO)/rtl/hdc_pkg.vhd $(REPO)/rtl/fu/hdc_fu_$*.vhd,$(UNIT_GENERICS))
 else
 unit: unit-binding unit-bundling unit-clipping unit-similarity unit-search
 endif
