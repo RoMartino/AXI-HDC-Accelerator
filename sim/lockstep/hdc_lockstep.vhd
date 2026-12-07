@@ -76,7 +76,7 @@ entity hdc_lockstep is
     -- checker status
     mismatch_o        : out std_logic;
     halt_cycles_o     : out std_logic_vector(31 downto 0);
-    cov_o             : out std_logic_vector(32*28-1 downto 0)    -- 28 coverage counters
+    cov_o             : out std_logic_vector(32*30-1 downto 0)    -- 30 coverage counters
   );
 end entity;
 
@@ -120,7 +120,12 @@ architecture sim of hdc_lockstep is
   --   25    [core] cycles with the v1 halt
   --   26    [core] MEMLD started
   --   27    [core] MEMSTR started
-  type cov_t is array (0 to 27) of unsigned(31 downto 0);
+  --   28    [core] cycles with recover while the v1 search compare is enabled (halt/recover
+  --         during SEARCH: halt_hdc_lat = 0, as_en_reg_2 = 1, recover_state_wires = 1)
+  --   29    [core] class compares enabled by recover alone (no new distance) that change the
+  --         best class: the only cycles where the "or v1_replay_i" of hdc_fu_search matters
+  constant NCOV : positive := cov_o'length / 32;
+  type cov_t is array (0 to NCOV-1) of unsigned(31 downto 0);
   signal cov_core : cov_t := (others => (others => '0'));
   signal cov_axi  : cov_t := (others => (others => '0'));
   signal halt_cycles : unsigned(31 downto 0) := (others => '0');
@@ -207,7 +212,7 @@ begin
   s00_axi_rvalid    <= r_rvalid;
   mismatch_o        <= mismatch_core or mismatch_axi or mismatch_state;
   halt_cycles_o     <= std_logic_vector(halt_cycles);
-  gen_cov : for k in 0 to 27 generate
+  gen_cov : for k in 0 to NCOV-1 generate
     cov_o(32*k+31 downto 32*k) <= std_logic_vector(cov_core(k) + cov_axi(k));
   end generate;
 
@@ -582,6 +587,13 @@ begin
         compares := compares + 1;
         if v_bestd = to_integer(unsigned(v_hamr)) then
           bump(15);
+        end if;
+      end if;
+      -- halt/recover during SEARCH, and the compare condition that only recover decides
+      if v_hlat = '0' and v_ase2 = '1' and v_rec = '1' then
+        bump(28);
+        if v_as13 = '0' and unsigned(v_aml3) = 0 and v_bestd > to_integer(unsigned(v_hamr)) then
+          bump(29);
         end if;
       end if;
       -- opcode pulse refused by the checks

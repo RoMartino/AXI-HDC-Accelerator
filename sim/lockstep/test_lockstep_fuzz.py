@@ -50,7 +50,7 @@ from hdc_tb.stream import StreamPort
 ACTIONS = int(os.environ.get("HDC_FUZZ_ACTIONS", "400"))
 SELFTEST = os.environ.get("HDC_LOCKSTEP_SELFTEST", "0") not in ("", "0")
 OPS = ["bind", "bundle", "clip", "permute", "sim", "search"]
-NCOV = 28
+NCOV = 30
 COV_NAMES = [
     "exec BIND", "exec BUNDLE", "exec CLIP", "exec PERM", "exec SIM", "exec SEARCH",
     "exec multi-bit", "done BIND", "done BUNDLE", "done CLIP", "done PERM", "done SIM",
@@ -59,6 +59,7 @@ COV_NAMES = [
     "reset during an instruction", "BVALID waiting for BREADY", "RVALID waiting for RREADY",
     "AWVALID != WVALID", "partial write strobes", "read address while RVALID",
     "halt cycles (v1)", "MEMLD started", "MEMSTR started",
+    "recover during SEARCH", "SEARCH compare by recover alone",
 ]
 CLK_NS = 11.0
 
@@ -383,6 +384,53 @@ class Fuzzer:
         await self.wait(self.rng.randrange(0, 12))
         await self.reset(self.rng.choice([1, 3, 8]))
 
+    def coverage(self, k: int) -> int:
+        """Coverage counter k of the harness (cov_o), now."""
+        return (int(self.dut.cov_o.value) >> (32 * k)) & 0xFFFFFFFF
+
+    async def stale_recover_search(self) -> None:
+        """Halt/recover during SEARCH: a SEARCH armed while v1 still holds a stale recover.
+
+        v1 halts when the core wants to write and RD decodes to no bank (the write grant is the
+        OR of the write enables). If RD is rewritten to a bank that does not exist so that its
+        decode turns empty exactly at the last write-back cycle of an instruction, v1 latches
+        recover = 1 and goes back to INIT, where recover stays set. A SEARCH refused by the
+        bank check (RS2 in bank 8) then arms the search enables while v1 stays in INIT with
+        recover still 1, and the search unit compares the distance left in its input register
+        (cleared to 0 by the reset) with the best one (8192): the only case where the
+        "or v1_replay_i" of hdc_fu_search matters (coverage 29). Two conditions: the class-end
+        counter (AMSIZE) must be 0, so the opcode register must not hold SEARCH across the reset
+        (v1 reloads AMSIZE from HVSIZE every idle cycle while it does, finding N1): INSTR = 0 is
+        written first; and the window is one cycle, so the delay of the RD write is swept until
+        the counter moves.
+        """
+        start29 = self.coverage(29)
+        rows = self.rng.choice([2, 3, 4])
+        for delay in range(0, rows + 12):
+            await self.write(regs.INSTR, 0, plain=True)
+            await self.reset()
+            await self.write(regs.HVSIZE, rows * self.row, plain=True)
+            await self.write(regs.RS1, 1 * self.bank, plain=True)
+            await self.write(regs.RS2, 1, plain=True)
+            await self.write(regs.RD, 2 * self.bank + 32 * self.row, plain=True)
+            await self.write(regs.INSTR, regs.OP_PERM, plain=True)
+            await self.wait(delay)
+            await self.write(regs.RD, 10 * self.bank + 37 * self.row, plain=True)   # no such bank
+            if not await self.wait_idle(40):                 # halted for good: unblock it
+                await self.write(regs.RD, 2 * self.bank + 32 * self.row, plain=True)
+                await self.wait_idle(200)
+            await self.write(regs.HVCLASS, 2 * self.row, plain=True)
+            await self.write(regs.HVSIZE, self.row, plain=True)
+            await self.write(regs.RS1, 0, plain=True)
+            # RS2 in bank 8: the bank check refuses the SEARCH, v1 stays in INIT
+            await self.write(regs.RS2, 8 * self.bank, plain=True)
+            await self.write(regs.RD, 3 * self.bank, plain=True)
+            await self.write(regs.INSTR, regs.OP_SEARCH, plain=True)
+            await self.wait(30)
+            if self.coverage(29) > start29:
+                break
+        await self.reset()
+
     async def axi_reset(self) -> None:
         """AXI4-Lite reset, only with the core idle; HVSIZE is rewritten at once."""
         if not await self.wait_idle(400):
@@ -423,8 +471,10 @@ class Fuzzer:
             await self.transfer_with_instruction()
         elif r < 0.77:
             await self.reset_during_instruction()
-        elif r < 0.80:
+        elif r < 0.795:
             await self.reset()
+        elif r < 0.80:
+            await self.stale_recover_search()
         elif r < 0.81:
             await self.axi_reset()
         elif r < 0.95:
@@ -465,6 +515,7 @@ async def test_lockstep_fuzz(dut):
     await fz.write(regs.HVSIZE, 2 * fz.row, plain=True)
     for bank in range(4):                       # random data in the first rows of every bank
         await fz.load(bank * fz.bank, fz.words(64 * fz.cfg.simd))
+    await fz.stale_recover_search()             # once in every run (coverage 28-29)
     for i in range(ACTIONS):
         await fz.step()
         if i % 50 == 49:

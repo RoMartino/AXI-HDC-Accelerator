@@ -76,6 +76,8 @@ MUTATIONS: Dict[str, Tuple[str, str, str, str]] = {
             "= COUNTER_BITS - 2 - SPM_READ_LATENCY then", "bundle RS2 step one phase early"),
     "M15": ("rtl/fu/hdc_fu_search.vhd", "v1_class_step_o <= valid_i and v1_last_s2_i;",
             "v1_class_step_o <= valid_i and v1_rd_done_i;", "SEARCH class step one stage late"),
+    "M16": ("rtl/fu/hdc_fu_search.vhd", "(valid_i = '1' or v1_replay_i = '1') then",
+            "(valid_i = '1') then", "SEARCH compare ignores the replay after a halt"),
 }
 
 EQUIVALENT: Dict[str, str] = {}
