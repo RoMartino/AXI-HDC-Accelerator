@@ -2,9 +2,9 @@
 <!-- Copyright (c) 2025-2026 Rocco Martino -->
 # Microarchitecture
 
-**Status: P3 done (3 December 2026).** `rtl/` is the restructured RTL: one entity per file
-(section 2.2), with exactly the behaviour of the v1 RTL in `hdl/`, cycle by cycle, defects
-included (section 6). This page describes v1 as measured in simulation (section 3), where every
+**Status: P3 done (3 December 2026), review fixes 7 December 2026.** `rtl/` is the
+restructured RTL: one entity per file (section 2.2), with exactly the behaviour of the v1 RTL
+in `hdl/`, cycle by cycle, defects included (section 6). This page describes v1 as measured in simulation (section 3), where every
 piece of v1 went (section 4), the interface of the functional units (section 5), how the
 restructuring was done and checked (sections 6 and 7), and the timing work ahead (section 8).
 P4 corrects the defects; from then on the page becomes the reference for the v2 timing: cycles
@@ -516,7 +516,7 @@ where a group ends).
 | bundle | counter row (CB-bit fields) | hypervector row | — | 1 → 1; the same b_i row serves CB counter rows | counter row | 1 | step counter (A.6) |
 | clip | counter row | — | N (CB bits used, `⌊N/2⌋` truncated, A.10) | CB → 1 | hypervector row (`32·SIMD/CB` bits per counter row) | 1 after the CB-th row | none |
 | sim | rs1 row | rs2 row | — | R → 1 word | distance in word 0 | 3 (input register, accumulate, lane sum + register) | none |
-| search | distance from `hdc_fu_sim.result_o` (word 0) | — | class index | C distances → 1 word | best index in word 0 | 1 after the compare (4 after the class's last row reaches sim) | best distance, best index (A.2) |
+| search | distance from `hdc_fu_sim.result_o` (word 0), with its tags | — | class index (tag from sim) | C distances → 1 word | best index in word 0 | 1 after the compare (4 after the class's last row reaches sim) | best distance, best index (A.2) |
 
 Width formulas (generics: SIMD, CB, AW = ADDR_WIDTH):
 
@@ -541,12 +541,27 @@ start with `v1_`, so that P4 can delete them one by one:
 | Port | FUs | v1 signal | Removed in |
 |---|---|---|---|
 | `v1_stall_i`, `v1_replay_i` | all | `halt_hdc_lat`, `recover_state_wires` | P4.2.10 (the halt path becomes unreachable after P4.2.1) |
-| `v1_rd_done_i` | sim, search | `HVSIZE_READ_lat = 0`, which gates their final strobe | P4: replaced by `last_i` carried with the row |
-| `v1_class_end_i` | sim, search | `AMSIZE_READ_lat = 0` (end of a SEARCH class) | P4: `last_i` |
+| `v1_rd_done_i` | sim | `HVSIZE_READ_lat = 0`, which gates the final strobe; search gets the same flag as a tag from sim (`dist_last_o`) | P4: replaced by `last_i` carried with the row |
+| `v1_class_end_i` | sim | `AMSIZE_READ_lat = 0` (end of a SEARCH class); sim forwards it to search as the tag `dist_end_o` | P4: `last_i` |
+| `v1_last_s2_o` → `v1_last_s2_i` | sim → search | the `dist_last` tag one stage earlier: v1 steps the class counter from it | P4.2.2, with `v1_class_step_o` |
 | `v1_search_i` | sim | latched opcode is SEARCH (clears the lane sums at each class end) | P4 |
 | `v1_hvsize_i` | sim | live HVSIZE, for the partial-row mask of SEARCH | P4.2.4 (whole rows only) |
 | `v1_phase_o` | bundle | `bundle_processed_bytes`: the sequencer steps RS2 when it equals CB−3 | P4.2.4 (`start_i` clears it, the sequencer counts rows) |
 | `v1_class_step_o` | search | `as_stage_3_en_reg`: the sequencer uses it to count classes | P4.2.2 |
+
+**SIM to SEARCH (review I3).** `hdc_fu_search` sees nothing of the sequencer: it takes the
+distance (`hdc_fu_sim.result_o`) and the tags sim carries with it through its three stages,
+`dist_valid_o` (a row reached the distance), `dist_end_o` (that row closed a class),
+`dist_index_o` (its class index) and `dist_last_o` (all rows of the instruction read). In v1
+the search unit read delayed copies of the sequencer counters instead; the tags are those
+copies, register for register, so the timing is unchanged (checked by the lockstep harness,
+which compares every search register). In P4 the tags become the `last_i` and `scalar_i` of a
+row stream.
+
+The read latency of the scratchpad (request to read register, 2 cycles) is the constant
+`SPM_READ_LATENCY` of `hdc_pkg`; the grant delay and the read strobes of the sequencer and the
+step of the bundle RS2 pointer derive from it. Changing it changes the timing of v1, so in P3
+it only names the number.
 
 `start_i` exists from P3 on but FUs ignore it where v1 keeps state; P4.2.2 (search) and P4.2.4
 (bundle phase) connect it. `scalar_i` is permanent, but in P3 the core wires the CLIP threshold
@@ -568,7 +583,8 @@ docs/verification.md section 10).
 * No FU reads another entity's registers except through its ports (no live register reads
   inside FUs after P4).
 * SEARCH does not duplicate the popcount: the core feeds `hdc_fu_sim.result_o` into
-  `hdc_fu_search.a_i`, as v1 feeds the similarity distance into the search unit.
+  `hdc_fu_search.a_i`, as v1 feeds the similarity distance into the search unit, and SEARCH
+  depends only on the outputs of SIM (distance, valid and the tags above).
 
 ## 6. What "same behaviour" means in P3
 
@@ -594,24 +610,36 @@ only changes are exact by construction:
 * the v1 combinational process that read back its own outputs (`exception_ctrl`) is computed
   in the order it settles to.
 
-Evidence (3 December 2026, seed 1; numbers in the P3 report):
+Evidence (3 December 2026, extended 7 December 2026 after the review; numbers in the P3
+report):
 
 1. **Lockstep simulation** (`sim/lockstep/hdc_lockstep.vhd`, `RTL=lockstep`): `hdl/`, compiled
    into library `hdc_v1`, and `rtl/` run side by side; at every rising edge of either clock a
-   checker compares every output of the two tops and the write port of every lane RAM (through
-   VHDL-2008 external names). Since both scratchpads start at zero, equal write ports mean equal
-   scratchpad contents at all times. The harness outputs are those of v1, so every P2 test runs
-   on it unchanged. A self-test injects a fault into `rtl/` only and requires the checker to see
-   it.
-2. **Register fuzzer** on the harness (`sim/lockstep/test_lockstep_fuzz.py`): random register
-   writes at random times, also during execution, multi-bit opcodes, back-to-back instructions,
-   transfers with wrong packet lengths, stream bubbles and backpressure, GPIO and AXI resets,
-   register reads. v1 is the reference, so no model is needed. It reaches the v1 halt/recover
-   logic (about 40 cycles of halt per run). Limits: see docs/verification.md section 10.
-3. **The P2 suites on `rtl/`** (`RTL=v2`) in all 15 configurations: smoke, characterisation,
+   checker compares, through VHDL-2008 external names, every output of the two tops, the write
+   port of every lane RAM, the read side (read address of every lane RAM, which port reads each
+   bank, the read data registers) and the internal state register by register, following the
+   map of section 4 (including the computed exception code). Since both scratchpads start at
+   zero, equal write ports mean equal scratchpad contents at all times. The harness outputs are
+   those of v1, so every P2 test runs on it unchanged. A self-test injects a fault into `rtl/`
+   only and requires the checker to see it. The gate checks that `hdl/` is identical to the
+   tag `v1.0.0`.
+2. **Register fuzzer** on the harness (`sim/lockstep/test_lockstep_fuzz.py`), with its own
+   AXI4-Lite driver: random register writes at random times, also during execution, address
+   and data skewed, partial strobes, BREADY and RREADY held low, a read address while a
+   response waits; multi-bit opcodes with legal operands, SEARCH with tied classes, addresses
+   with high bits set, transfers with wrong packet lengths, bubbles and backpressure, a
+   transfer and an instruction on one bank, resets during an instruction, AXI resets, a
+   different AXI clock, runs with `PERFORMANCE_COUNTER=false`. v1 is the reference, so no model
+   is needed. A batch of 50 seeds × 2000 actions on the two gate configurations must see each of
+   28 coverage items (including the v1 halt/recover logic). Limits: docs/verification.md
+   section 10.1.
+3. **Mutation test** (`sim/lockstep/mutate.py`): 12 mutations of `rtl/` (the nine of the review,
+   among them the BIND/BUNDLE priority, the A.8 and AS3 fixes, a bank check on 8 bits only; and
+   three on the code moved in the review fixes) are each caught by the suite.
+4. **The P2 suites on `rtl/`** (`RTL=v2`) in all 15 configurations: smoke, characterisation,
    golden vectors, bug reproductions (same strict expected failures), and the unit tests of the
    new functional units against `hdcref` (`sim/unit/v2/`).
-4. **GHDL `-Wall`** without warnings (`make -C sim lint`) and **out-of-context synthesis** within
+5. **GHDL `-Wall`** without warnings (`make -C sim lint`) and **out-of-context synthesis** within
    5 % of `hdl/` (P3 report).
 
 ## 7. Incremental integration, as done
@@ -635,6 +663,12 @@ because the one combinational process of `exception_ctrl` feeds all three and an
 state would have needed temporary glue. The lockstep checker pointed to the first differing
 cycle and signal, which made a larger step safe; in the event, step 4 matched v1 on its first
 run.
+
+The review of P3 led to four more commits, each passed through the same gate: SEARCH driven
+only by the outputs of SIM, with the tags of section 5.3, and the constant `SPM_READ_LATENCY`;
+the harness extended to the internal state and the read side; the fuzzer with its own AXI
+driver, coverage and the mutation test; the minor fixes (`hdc_pkg` without the unused v1
+types, comments, the commit in the synthesis summary).
 
 ## 8. Timing: paths that will limit 100 MHz and where the pipeline stages go
 
@@ -739,10 +773,25 @@ already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isola
 * The `v1_*` ports and the live register reads go away as P4 fixes the defects (section 5.3).
 * `done_o` of BIND, BUNDLE and CLIP needs the last-row tag (P4 sequencer, section 8.4).
 * `hdc_accel_top` keeps the v1 wrapper ports and the two clocks until P4.2.9.
-* The exception code (`exc_code_o` of `hdc_issue`) is computed but not stored, as in v1; P4.2.3
-  stores it in `EXC_CODE`.
+* The exception code (`exc_code_o` of `hdc_issue`) is computed but not stored, as in v1. The
+  first P3 report assumed it could not be checked against v1; since the review fixes the
+  lockstep harness compares it with the v1 value at every cycle. P4.2.3 stores it in
+  `EXC_CODE` and tests it from scratch (the stored register and its read-out are new).
 * The SEARCH with classes shorter than a row stops GHDL in v1; its bug test stays skipped on
-  `rtl/` in P3, because the reference cannot be simulated there (P4.2.4 turns it into an
-  exception).
+  `rtl/` in P3, because the reference cannot be simulated there. In P4.2.4 the code that
+  handles partial rows in SEARCH (the partial-row mask of `hdc_fu_sim`, `v1_hvsize_i`, and the
+  byte-count arithmetic of the sequencer for them) is **removed**, not corrected: a SEARCH with
+  a partial row becomes an exception.
+* Deferred to P4.2.9 (no change in P3, where every v1 value had to stay): assertions on the
+  generics (SIMD a power of two from 4 to 32, CB dividing 32, SPM_NUM at most 4, rows per bank
+  at least 1) and names for the magic constants that remain (the initial best distance 8192 of
+  SEARCH, the 32-bit widths of section 5.2, the AXI address bits).
+* `RTL=v2` in `sim/` selects `rtl/` (the name P2 gave it); the FPGA flow of P5 calls the same
+  sources `RTL=rtl`. One name should be chosen when P4 touches both.
+* The lockstep harness (`sim/lockstep/`) is not in the final layout of the plan (K1). Proposal:
+  it stays, with `RTL=v1`, `RTL=lockstep` and the fuzzer, while `hdl/` stays; it is used cycle
+  by cycle up to the first P4.2 commit, then in the mode "end of instruction, results only"
+  (docs/verification.md section 10.4) up to the removal of π (P4.2.6); after that it has no
+  reference and is not run; it is deleted with `hdl/` in P9.3.
 * The out-of-context synthesis does not see the block design; one implementation run through the
   P5 flow on `rtl/` remains to be done (P5.5).
