@@ -679,7 +679,9 @@ registers:
         reset: 0
         soft_reset: clear
         doc: >-
-          INSTR was written while busy. That write was discarded; the running instruction is not
+          INSTR was written while busy, or while the core was held in reset (rst_ni low, the
+          two cycles of its release, the cycle after a soft reset). That write was discarded and
+          the instruction not accepted (no done or error follows); a running instruction is not
           affected.
 
   - name: CONTROL
@@ -845,7 +847,9 @@ notes:
       the next read sees `busy` = 0 and the flags cleared.
 
       Every accepted instruction ends with exactly one of `done` or `error`. A write to `INSTR`
-      while `busy` = 1 sets `rejected` and is otherwise ignored; a correct driver never does it.
+      while `busy` = 1, or while the core is held in reset (`rst_ni` low, the two cycles of its
+      release, the cycle after a soft reset), sets `rejected` and is otherwise ignored: the
+      instruction is not accepted; a correct driver never does it.
 
   - title: Exceptions
     text: |

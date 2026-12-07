@@ -6,8 +6,10 @@
 --
 --   0x00 HVSIZE  0x08 RS1  0x0C RS2  0x10 RD  0x18 HVCLASS  0x20 RSIZE  0x24 WSIZE  0x7C TEST
 --                read/write operand registers
---   0x14 INSTR   writing it issues an instruction: if the core is running one, the write is
---                rejected (nothing changes except STATUS.rejected); otherwise, if the value is
+--   0x14 INSTR   writing it issues an instruction: if the core is running one, or is held in
+--                reset (rst_ni, the cycles of its release, the cycle after a soft reset), the
+--                write is rejected (nothing changes except STATUS.rejected: the instruction is
+--                not accepted, so no done or error will follow); otherwise, if the value is
 --                one of the eight opcodes it is passed to the core as a one-cycle pulse
 --                (instr_o) and becomes the value INSTR reads (the last accepted opcode), and
 --                any other value raises ILLEGAL_INSTRUCTION here (INSTR keeps its value)
@@ -90,6 +92,7 @@ entity hdc_axil_regs is
     -- core status
     busy_i          : in  std_logic;                        -- STATUS.busy
     running_i       : in  std_logic;                        -- an accepted instruction runs
+    core_reset_i    : in  std_logic;                        -- the core is held in reset
     done_set_i      : in  std_logic;                        -- an instruction ended (pulse)
     exc_set_i       : in  std_logic;                        -- an instruction raised (pulse)
     exc_code_i      : in  std_logic_vector(15 downto 0);    -- its EXC_CODE
@@ -319,8 +322,8 @@ begin
         new_info     := exc_info_i;
         if instr_write then
           value := s_axi_wdata_i;
-          if running_i = '1' or unsigned(instr_pulse) /= 0 then
-            set_rejected := true;
+          if running_i = '1' or core_reset_i = '1' or unsigned(instr_pulse) /= 0 then
+            set_rejected := true;                                  -- the pulse would be lost
           elsif not legal_opcode(value) then
             set_error := true;
             new_code  := EXC_CODE_ILLEGAL_INSTRUCTION;

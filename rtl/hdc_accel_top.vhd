@@ -92,6 +92,7 @@ architecture rtl of hdc_accel_top is
   signal core_rst_async_n : std_logic;
   signal axi_sync, core_sync : std_logic_vector(1 downto 0) := (others => '0');
   signal axi_rst_n, core_rst_n : std_logic := '0';
+  signal core_in_reset         : std_logic;
 
   function is_power_of_two(x : natural) return boolean is
   begin
@@ -140,6 +141,9 @@ begin
     end if;
   end process;
 
+  -- An INSTR written while the core is in reset would be lost: the register file rejects it.
+  core_in_reset <= not core_rst_n;
+
   -- Register file.
   u_regs : entity work.hdc_axil_regs
     generic map (
@@ -181,6 +185,7 @@ begin
       wsize_o         => wsize,
       busy_i          => status_busy,
       running_i       => running,
+      core_reset_i    => core_in_reset,
       done_set_i      => done_set,
       exc_set_i       => exc_set,
       exc_code_i      => exc_code,

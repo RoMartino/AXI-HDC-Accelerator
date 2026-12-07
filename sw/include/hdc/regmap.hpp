@@ -566,8 +566,9 @@ inline constexpr Field kError{2u, 1u};
 /// [3] w1c: A BUNDLE wrapped at least one counter (the wrap modulo 2^COUNTER_BITS is the defined
 /// result).
 inline constexpr Field kOverflow{3u, 1u};
-/// [4] w1c: INSTR was written while busy. That write was discarded; the running instruction is not
-/// affected.
+/// [4] w1c: INSTR was written while busy, or while the core was held in reset (rst_ni low, the two
+/// cycles of its release, the cycle after a soft reset). That write was discarded and the
+/// instruction not accepted (no done or error follows); a running instruction is not affected.
 inline constexpr Field kRejected{4u, 1u};
 }  // namespace status
 

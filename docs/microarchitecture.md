@@ -1066,7 +1066,11 @@ P4.2.10 (the reason is in the P4.2 report).
   stream engines and keeps the register file and the performance counters. Each is asserted at
   once and released two cycles after its input rises (a two-stage synchroniser per reset); the
   core reset flop also takes the soft reset, so a soft reset resets the core in the cycle after
-  the CONTROL write, and the register file ignores the core's status pulses until then.
+  the CONTROL write, and the register file ignores the core's status pulses until then. An
+  INSTR written while the core is held in reset (`rst_ni` low, the cycles of its release, the
+  cycle after a soft reset) is rejected (STATUS.rejected): its pulse would be lost in the reset
+  core, and an instruction that is not accepted must not leave software waiting for a done or
+  an error (review of P4.2).
 
 ```
  s00_axi_aresetn ──►[sync]──────────────────────────► register file (sync. reset)

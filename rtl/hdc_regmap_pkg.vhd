@@ -542,7 +542,8 @@ package hdc_regmap_pkg is
   constant STATUS_OVERFLOW_MSB : natural := 3;
   constant STATUS_OVERFLOW_WIDTH : natural := 1;
   constant STATUS_OVERFLOW_BIT : natural := 3;
-  -- rejected [4] w1c: INSTR was written while busy.
+  -- rejected [4] w1c: INSTR was written while busy, or while the core was held in reset (rst_ni
+  -- low, the two cycles of its release, the cycle after a soft reset).
   constant STATUS_REJECTED_LSB : natural := 4;
   constant STATUS_REJECTED_MSB : natural := 4;
   constant STATUS_REJECTED_WIDTH : natural := 1;

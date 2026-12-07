@@ -26,8 +26,9 @@ PERF = os.environ.get("HDC_PERF") == "true"
 class Regs:
     """Clock, reset, core-side inputs and a cycle-exact AXI4-Lite driver."""
 
-    CORE_INPUTS = ("busy_i", "running_i", "done_set_i", "exc_set_i", "exc_code_i", "exc_info_i",
-                   "overflow_set_i", "search_set_i", "search_dist_i", "search_idx_i")
+    CORE_INPUTS = ("busy_i", "running_i", "core_reset_i", "done_set_i", "exc_set_i",
+                   "exc_code_i", "exc_info_i", "overflow_set_i", "search_set_i",
+                   "search_dist_i", "search_idx_i")
 
     def __init__(self, dut) -> None:
         self.dut = dut
@@ -433,3 +434,30 @@ async def test_regs_soft_reset_ignores_core_pulses(dut):
         assert await regs.read(offset) == 0, f"{offset:#x}"
     await regs.pulse("done_set_i")
     assert rm.STATUS_DONE.get(await regs.read(rm.STATUS)) == 1, "pulses count again"
+
+
+@cocotb.test()
+async def test_regs_instr_rejected_during_core_reset(dut):
+    """INSTR written while core_reset_i is high: STATUS.rejected, no instr_o pulse, INSTR read
+    unchanged, no exception (review of P4.2: the pulse would be lost in the reset core)."""
+    regs = await setup(dut)
+    await regs.write(rm.INSTR, rm.Opcode.SIM)
+    pulses = []
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.s_axi_aclk_i)
+            await ReadOnly()
+            pulses.append(int(dut.instr_o.value))
+
+    dut.core_reset_i.value = 1
+    task = cocotb.start_soon(watch())
+    await regs.write(rm.INSTR, rm.Opcode.BIND)
+    await regs.write(rm.INSTR, 0x03)                            # not an opcode: rejected too
+    task.kill()
+    dut.core_reset_i.value = 0
+    assert sum(pulses) == 0, f"no pulse while the core is in reset: {pulses}"
+    word = await regs.read(rm.STATUS)
+    assert rm.STATUS_REJECTED.get(word) == 1 and rm.STATUS_ERROR.get(word) == 0, f"{word:#x}"
+    assert await regs.read(rm.INSTR) == rm.Opcode.SIM, "INSTR read unchanged"
+    assert await regs.read(rm.EXC_CODE) == 0

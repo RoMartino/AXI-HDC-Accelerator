@@ -33,7 +33,8 @@ instruction and a waiting MEMLD.
 
 P4.2.9: the two resets (rst_ni resets the core only, s00_axi_aresetn everything) and the
 performance counters (busy cycles per type, cumulative, exceptions included, kept by rst_ni and
-by a soft reset, cleared by CONTROL.perf_clear).
+by a soft reset, cleared by CONTROL.perf_clear). An INSTR written while the core is held in
+reset is rejected (review of P4.2).
 """
 
 from __future__ import annotations
@@ -897,3 +898,33 @@ async def test_contract_perf_counters(dut):
     await env.write_reg(rm.CONTROL, rm.CONTROL_PERF_CLEAR.mask())
     assert await counters() == dict.fromkeys(offsets, 0), "perf_clear"
     dut._log.info("performance counters (%s): %s", "on" if perf_on else "off", got)
+
+
+@cocotb.test()
+async def test_contract_instr_during_core_reset(dut):
+    """INSTR written while rst_ni holds the core in reset: rejected (STATUS.rejected, INSTR read
+    unchanged, no done, no error), nothing runs, not even after the reset; then it runs."""
+    env = await setup(dut)
+    cfg = env.cfg
+    d = 2 * cfg.row_bits
+    await env.load_region(addr(env, 0), env.random_words(d // 32))
+    await env.load_region(addr(env, 1), env.random_words(d // 32))
+    canary = env.random_words(d // 32)
+    await env.load_region(addr(env, 2), canary)
+    await clear_flags(env)
+    before = await env.read_reg(rm.INSTR)
+    env.rst_n.value = 0
+    await env.clocks(4)
+    await env.issue_raw("bind", addr(env, 2), addr(env, 0), addr(env, 1), d=d)
+    word = await status(env)
+    assert flags(word) == {"busy": 0, "done": 0, "error": 0, "overflow": 0, "rejected": 1}, \
+        f"INSTR during the core reset: {flags(word)}"
+    assert await env.read_reg(rm.INSTR) == before, "INSTR read unchanged"
+    assert await env.read_reg(rm.EXC_CODE) == 0
+    env.rst_n.value = 1
+    await env.clocks(16)
+    word = await status(env)
+    assert flags(word)["done"] == 0 and flags(word)["busy"] == 0, f"after the reset: {flags(word)}"
+    assert np.array_equal(await env.store_region(addr(env, 2), d // 8), canary), "RD untouched"
+    await env.bind(addr(env, 2), addr(env, 0), addr(env, 1), d)
+    await env.check(addr(env, 2), d // 8, "BIND after the reset")
