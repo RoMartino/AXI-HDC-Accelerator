@@ -100,16 +100,26 @@ architecture sim of hdc_lockstep is
   signal d_wdata_in  : std_logic_vector(C_S00_AXI_DATA_WIDTH-1 downto 0);
   signal mismatch_core, mismatch_axi, mismatch_state : std_logic := '0';   -- one driver per checker
 
-  -- Coverage counters. Core clock: 0-5 instructions entering EXEC with a one-bit opcode
-  -- (BIND, BUNDLE, CLIP, PERM, SIM, SEARCH), 6 with a multi-bit opcode, 7-12 and 13 the same
-  -- for instructions completing (EXEC to INIT), 14 SEARCH with at least two classes compared,
-  -- 15 class compares with a distance equal to the best one (ties), 16 opcode pulses refused
-  -- by the issue checks, 17 MEMLD beats with TLAST before the declared size, 18 cycles in which
-  -- the core and a stream engine use the same bank, 19 accelerator resets during an
-  -- instruction, 25 cycles with the v1 halt, 26 MEMLD started, 27 MEMSTR started.
-  -- AXI clock: 20 cycles with BVALID waiting for BREADY, 21 RVALID waiting for RREADY,
-  -- 22 AWVALID and WVALID different, 23 writes with partial strobes, 24 read addresses
-  -- accepted while RVALID is high (audit A.8).
+  -- Coverage counters, by index (clock domain in brackets; sim/lockstep/test_lockstep_fuzz.py
+  -- COV_NAMES has the same order):
+  --   0-5   [core] instructions entering EXEC with a one-bit opcode (BIND, BUNDLE, CLIP, PERM,
+  --         SIM, SEARCH)
+  --   6     [core] instructions entering EXEC with a multi-bit opcode
+  --   7-13  [core] the same, for instructions completing (EXEC to INIT)
+  --   14    [core] SEARCH with at least two classes compared
+  --   15    [core] class compares with a distance equal to the best one (ties)
+  --   16    [core] opcode pulses refused by the issue checks
+  --   17    [core] MEMLD beats with TLAST before the declared size
+  --   18    [core] cycles in which the core and a stream engine use the same bank
+  --   19    [core] accelerator resets during an instruction
+  --   20    [AXI]  cycles with BVALID waiting for BREADY
+  --   21    [AXI]  cycles with RVALID waiting for RREADY
+  --   22    [AXI]  cycles with AWVALID and WVALID different
+  --   23    [AXI]  writes with partial strobes
+  --   24    [AXI]  read addresses accepted while RVALID is high (audit A.8)
+  --   25    [core] cycles with the v1 halt
+  --   26    [core] MEMLD started
+  --   27    [core] MEMSTR started
   type cov_t is array (0 to 27) of unsigned(31 downto 0);
   signal cov_core : cov_t := (others => (others => '0'));
   signal cov_axi  : cov_t := (others => (others => '0'));
