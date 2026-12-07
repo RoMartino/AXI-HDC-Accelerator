@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# ruff settings of the cocotb test bench: the rules of python/ (hdcref), with these exceptions.
+extend = "../python/pyproject.toml"
+
+[lint]
+extend-ignore = [
+  "C408",   # dict(port=value) keeps the port names of the unit tests readable
+  "D102",   # short test-bench methods (bind, read, write, ...) are named after what they do
+  "D103",
+  "D105",
+  "D107",
+  "D401",   # docstrings of properties and predicates describe a value
+]
+
+[lint.per-file-ignores]
+"top/*" = ["D"]       # cocotb tests: the docstring of each test is its report text
+"unit/*" = ["D"]
+
+[lint.isort]
+known-third-party = ["cocotb"]   # the cocotb library, not the sim/cocotb/ folder next to this file

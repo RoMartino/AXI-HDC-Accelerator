@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# cocotb + GHDL regression of the AXI-HDC-Accelerator.
+#
+#   make -C sim smoke                  AXI-Lite smoke test (register 0x2C reads SIMD)
+#   make -C sim char                   characterisation suite on one configuration
+#   make -C sim bugs                   audit bug reproductions (strict expected failures on v1)
+#   make -C sim unit                   unit tests of the v1 functional units (through wrappers)
+#   make -C sim golden                 hdcref golden vectors (tests/vectors) through the RTL
+#   make -C sim ci                     CI-reduced suite (< 10 minutes)
+#   make -C sim -j4 full               every suite on every configuration of the matrix
+#   make -C sim report                 summary of every JUnit file in build/sim/results
+#
+# Parameters: SIMD CB AW SPM_NUM SEED CASES RTL (v1 = hdl/) PERF (performance counters),
+# TESTCASE (one test), HDC_RUN_FATAL=1 (also run the bug tests that stop the simulator on v1).
+# Results: JUnit XML in build/sim/results/, cycle counts in build/sim/cycles_<RTL>.json.
+# Requires `source ~/opt/hdl-tools.env` (GHDL 4.1 mcode, cocotb 1.9.2, cocotbext-axi 0.1.28).
+
+SIM_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+REPO    := $(abspath $(SIM_DIR)/..)
+BUILD   ?= $(REPO)/build/sim
+
+SIMD    ?= 16
+CB      ?= 16
+AW      ?= 16
+SPM_NUM ?= 4
+SEED    ?= 1
+CASES   ?= 200
+RTL     ?= v1
+PERF    ?= true
+
+PYTHON  ?= python3
+CHECK   := $(PYTHON) $(SIM_DIR)/scripts/check_results.py
+
+# --- RTL under test ---------------------------------------------------------------------------
+# v1 = the legacy RTL in hdl/ (characterisation baseline). The restructured RTL of P3 adds its
+# own block here (sources, top level, protocol) and is selected with RTL=v2.
+ifeq ($(RTL),v1)
+V1_HDL := $(REPO)/hdl
+TOP_SOURCES := $(addprefix $(V1_HDL)/, Packages/HDC_PKG.vhd \
+  Controllers/mappings.vhd Controllers/axi_regs.vhd Controllers/exec_ctrl.vhd \
+  Controllers/exception_ctrl.vhd Controllers/pipeline_ctrl.vhd \
+  FUs/binding_unit.vhd FUs/bundling_unit.vhd FUs/clipping_unit.vhd \
+  FUs/similarity_unit.vhd FUs/search_unit.vhd \
+  HDC_Scratchpad_Memory.vhd HDC_Scratchpad_Memory_Interface.vhd \
+  HDC_HW_Accelerator_v1_0_S00_AXI.vhd HDC_HW_Accelerator_v1_0.vhd \
+  HDC_HW_Accelerator_v1_0_wrapper.vhd)
+TOP_LEVEL    := hdc_hw_accelerator_v1_0_wrapper
+TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
+                -gPERFORMANCE_COUNTER=$(PERF)
+PROTOCOL     ?= v1safe
+LAYOUT       ?= v1
+else
+$(error RTL=$(RTL) is not defined yet; only RTL=v1 (hdl/) exists)
+endif
+
+CFG := s$(SIMD)_cb$(CB)_aw$(AW)
+
+# One cocotb run: $(call cocotb_run,<suite>,<toplevel>,<module>,<test dir>,<sources>,<generics>)
+# Every run gets its own GHDL work directory, so runs of different configurations can go in
+# parallel (make -j). The JUnit file is checked afterwards: cocotb itself always exits 0.
+define cocotb_run
+	@mkdir -p $(BUILD)/results $(BUILD)/cycles $(BUILD)/logs
+	@echo "=== $(1) [$(RTL) $(CFG) seed=$(SEED)]"
+	@start=$$(date +%s); \
+	$(MAKE) --no-print-directory -f $(SIM_DIR)/cocotb.mk \
+	  SIM_DIR=$(SIM_DIR) REPO=$(REPO) BUILD=$(BUILD) \
+	  RUN_NAME=$(1)_$(RTL)_$(CFG) TOPLEVEL=$(2) MODULE=$(3) TEST_DIR=$(4) \
+	  VHDL_SOURCES="$(5)" GENERICS="$(6)" \
+	  HDC_SIMD=$(SIMD) HDC_CB=$(CB) HDC_AW=$(AW) HDC_SPM_NUM=$(SPM_NUM) HDC_RTL=$(RTL) \
+	  HDC_PROTOCOL=$(PROTOCOL) HDC_LAYOUT=$(LAYOUT) HDC_CASES=$(CASES) HDC_SUITE=$(1) HDC_PERF=$(PERF) \
+	  RANDOM_SEED=$(SEED) TESTCASE=$(TESTCASE) \
+	  > $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log 2>&1; \
+	rc=$$?; end=$$(date +%s); \
+	echo "    $$((end - start)) s, log $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log"; \
+	if [ $$rc -ne 0 ]; then tail -n 40 $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log; exit $$rc; fi; \
+	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
+endef
+
+.PHONY: help smoke char bugs golden unit ci full report cycles clean \
+        unit-binding unit-bundling unit-clipping unit-similarity unit-search
+
+help:
+	@sed -n '4,18p' $(SIM_DIR)/Makefile | sed 's/^# \{0,1\}//'
+
+smoke:
+	$(call cocotb_run,smoke,$(TOP_LEVEL),test_smoke,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
+
+char:
+	$(call cocotb_run,char,$(TOP_LEVEL),test_characterization,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
+	@$(PYTHON) $(SIM_DIR)/scripts/merge_cycles.py $(BUILD)/cycles $(BUILD)/cycles_$(RTL).json
+
+bugs:
+	$(call cocotb_run,bugs,$(TOP_LEVEL),test_bugs,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
+
+golden:
+	$(call cocotb_run,golden,$(TOP_LEVEL),test_golden,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
+
+# --- unit tests of the v1 functional units (P2.5) ----------------------------------------------
+V1_PKG := $(REPO)/hdl/Packages/HDC_PKG.vhd
+UNIT_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB)
+
+unit: unit-binding unit-bundling unit-clipping unit-similarity unit-search
+
+unit-binding:
+	$(call cocotb_run,unit_binding,hdc_v1_binding_wrap,test_binding_v1,$(SIM_DIR)/unit/binding,$(V1_PKG) $(REPO)/hdl/FUs/binding_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_binding_wrap.vhd,$(UNIT_GENERICS))
+unit-bundling:
+	$(call cocotb_run,unit_bundling,hdc_v1_bundling_wrap,test_bundling_v1,$(SIM_DIR)/unit/bundling,$(V1_PKG) $(REPO)/hdl/FUs/bundling_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_bundling_wrap.vhd,$(UNIT_GENERICS))
+unit-clipping:
+	$(call cocotb_run,unit_clipping,hdc_v1_clipping_wrap,test_clipping_v1,$(SIM_DIR)/unit/clipping,$(V1_PKG) $(REPO)/hdl/FUs/clipping_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_clipping_wrap.vhd,$(UNIT_GENERICS))
+unit-similarity:
+	$(call cocotb_run,unit_similarity,hdc_v1_similarity_wrap,test_similarity_v1,$(SIM_DIR)/unit/similarity,$(V1_PKG) $(REPO)/hdl/FUs/similarity_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_similarity_wrap.vhd,$(UNIT_GENERICS))
+unit-search:
+	$(call cocotb_run,unit_search,hdc_v1_search_wrap,test_search_v1,$(SIM_DIR)/unit/search,$(V1_PKG) $(REPO)/hdl/FUs/search_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_search_wrap.vhd,$(UNIT_GENERICS))
+
+# --- configuration matrix --------------------------------------------------------------------
+# P2.3: SIMD {4, 8, 16, 32} x CB {4, 8, 16} x AW 16, plus AW 20 on SIMD 16.
+MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16,s$(s)_cb$(c)_aw16)) \
+          s16_cb4_aw20 s16_cb8_aw20 s16_cb16_aw20
+cfg_word = $(patsubst $(2)%,%,$(word $(3),$(subst _, ,$(1))))
+cfg_args = SIMD=$(call cfg_word,$(1),s,1) CB=$(call cfg_word,$(1),cb,2) AW=$(call cfg_word,$(1),aw,3)
+
+char@%:
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile char $(call cfg_args,$*)
+bugs@%:
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile bugs $(call cfg_args,$*)
+unit@%:
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile unit $(call cfg_args,$*)
+golden@%:
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile golden $(call cfg_args,$*)
+smoke@%:
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile smoke $(call cfg_args,$*)
+
+# The functional units do not depend on ADDR_WIDTH: AW 16 only.
+UNIT_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16,s$(s)_cb$(c)_aw16))
+
+# Every suite on every configuration. The cycle file is rebuilt at the end because parallel
+# char runs may each have merged a partial view.
+full: $(addprefix smoke@,$(MATRIX)) $(addprefix char@,$(MATRIX)) $(addprefix bugs@,$(MATRIX)) \
+      $(addprefix golden@,$(MATRIX)) $(addprefix unit@,$(UNIT_MATRIX))
+	@$(PYTHON) $(SIM_DIR)/scripts/merge_cycles.py $(BUILD)/cycles $(BUILD)/cycles_$(RTL).json
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
+
+# CI-reduced suite: the Zybo configuration in full, two corner configurations with fewer
+# random cases, the bug reproductions on the Zybo configuration, the unit tests on one
+# configuration and the golden vectors. Budget: 10 minutes on one core.
+CI_CASES ?= 40
+ci:
+	@start=$$(date +%s); \
+	$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile smoke && \
+	$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile unit SIMD=16 CB=16 && \
+	$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile golden SIMD=16 CB=16 AW=16 && \
+	$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile char SIMD=16 CB=16 AW=16 CASES=$(CI_CASES) && \
+	$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile char SIMD=4 CB=4 AW=16 CASES=$(CI_CASES) && \
+	$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile char SIMD=32 CB=8 AW=16 CASES=$(CI_CASES) && \
+	$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile bugs SIMD=16 CB=16 AW=16 && \
+	end=$$(date +%s) && echo "CI-reduced suite: $$((end - start)) s"
+
+report:
+	@$(PYTHON) $(SIM_DIR)/scripts/check_results.py --summary $(BUILD)/results/*.xml
+
+cycles:
+	@$(PYTHON) $(SIM_DIR)/scripts/merge_cycles.py $(BUILD)/cycles $(BUILD)/cycles_$(RTL).json
+
+clean:
+	rm -rf $(BUILD)
