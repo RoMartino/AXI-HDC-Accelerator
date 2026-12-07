@@ -6,8 +6,8 @@ The units are driven through their uniform interface (docs/microarchitecture.md 
 
 All five FUs have the same ports, so one module drives any of them; ``HDC_FU`` (set by
 ``sim/Makefile``) says which one is the top level and selects its tests. The v1 behaviours not
-fixed yet are checked as such (the v1 counter layout, pi, in BUNDLE; the CLIP threshold
-truncated to CB bits); ``test_bug_AS3_sim_gap_clears_accumulator`` (the SIM sums cleared by a
+fixed yet are checked as such (the CLIP threshold truncated to CB bits);
+``test_bug_AS3_sim_gap_clears_accumulator`` (the SIM sums cleared by a
 pause between rows, fixed in P4.2.2) is a strict expected failure where the RTL still has it.
 """
 
@@ -82,7 +82,7 @@ async def test_bind_vs_hdcref(dut):
 
 @only("bundle")
 async def test_bundle_vs_hdcref(dut):
-    """R hypervector rows over R*CB counter rows equal hdcref bundle in v1 layout (pi)."""
+    """R hypervector rows over R*CB counter rows equal hdcref bundle (natural layout)."""
     rng = np.random.default_rng(cocotb.RANDOM_SEED)
     bench = UnitBench(dut, INPUTS)
     await bench.start()
@@ -99,7 +99,7 @@ async def test_bundle_vs_hdcref(dut):
             assert bench.get("valid_o") == 1, f"counter row {c}: valid_o"
             got += int_to_words(bench.get("result_o"), SIMD)
             await bench.next()
-        expected, _ = ops.bundle(acc, hv, CB, "v1")
+        expected, _ = ops.bundle(acc, hv, CB, "v2")
         assert np.array_equal(np.array(got, dtype=np.uint32), expected), f"trial {trial}"
 
 
@@ -121,7 +121,7 @@ async def test_bundle_phase_restarts_with_start(dut):
         await bench.step(start_i=0, en_i=1, sel_i=1, valid_i=1, a_i=row(acc, c), b_i=row(hv, 0))
         got += int_to_words(bench.get("result_o"), SIMD)
         await bench.next()
-    expected, _ = ops.bundle(acc, hv, CB, "v1")
+    expected, _ = ops.bundle(acc, hv, CB, "v2")
     assert np.array_equal(np.array(got, dtype=np.uint32), expected), "rows from step 0"
 
 

@@ -136,6 +136,8 @@ EXPECTED_FAILURES: Dict[str, Set[str]] = {
         "test_bug_A5_memstr_backpressure",
         "test_bug_AS4_memld_tlast_after_wsize",
         "test_bug_AS4_memld_tlast_before_wsize",
+        # P4.2.6: natural counter layout, the same bit order in BUNDLE and CLIP (pi removed)
+        "test_bug_A13_pi_counter_layout",
     },
     # The lockstep harness (sim/lockstep) has the outputs of v1.
     "lockstep": set(V1_EXPECTED_FAILURES),

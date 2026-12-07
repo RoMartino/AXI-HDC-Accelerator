@@ -60,6 +60,12 @@ BSC_EXPECTED_FAILURES: Dict[str, Set[str]] = {
         "test_bsc_search_single_row",
         "test_bsc_search_class0_back_to_back",
         "test_bsc_search_large_d",
+        # P4.2.6: BUNDLE adds every bit to its own counter (pi removed)
+        "test_bsc_bundle_counters_bitexact",
+        "test_bsc_bundle_clip_same_group_order",
+        "test_bsc_bundle_majority",
+        "test_bsc_bundle_similar_to_addends",
+        "test_bsc_bind_distributes_over_bundle",
     },
 }
 

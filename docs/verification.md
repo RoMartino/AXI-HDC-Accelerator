@@ -49,9 +49,6 @@ make -C sim lint                     # GHDL -Wall on rtl/; any warning fails
 make -C sim bsc                      # BSC algebra on the top level (section 12)
 make -C sim contract RTL=v2          # the v2 control contract on the top level (section 13)
 make -C sim regs RTL=v2              # unit tests of the register file (section 13)
-make -C sim lockres                  # characterisation on the results-only harness (section 10.4)
-make -C sim lockres-selftest         # the results checker must catch an injected fault
-make -C sim -j2 gate-p4              # the check of every P4.2 commit up to the removal of pi
 ```
 
 Parameters: `SIMD` (16), `CB` = COUNTER_BITS (16), `AW` = ADDR_WIDTH (16), `SPM_NUM` (4),
@@ -346,7 +343,11 @@ unchanged, self-test, then `lockres` on the two gate configurations (SIMD 4/CB 4
 CB 16, AW 16).
 
 From P4.2.6 the v1 counter layout differs from v2, so the harness has no reference left; the
-suites against `hdcref` (layout v2, `V2Protocol`) take over.
+suites against `hdcref` (layout v2, `V2Protocol`) take over. Its make targets (`lockres`,
+`lockres-selftest`, `gate-p4`) left the Makefile with P4.2.6 and run at commit `c03edc1`, the
+last commit before it; the files stay in `sim/lockstep/` until P9.3 removes `hdl/`. Over P4.2.1
+to P4.2.5 the gate was green after every commit at SIMD 4/CB 4 and SIMD 16/CB 16 (at SIMD 16
+the characterisation compared 81 065 scratchpad rows and 78 218 output beats).
 
 ## 11. Status on v1 (seed 1)
 

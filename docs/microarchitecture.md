@@ -992,3 +992,21 @@ P4.2.10 (the reason is in the P4.2 report).
   after the last beat (its registered write). MEMSTR: the first beat is valid in t3 (t0 is the
   issue cycle: read in t1, RAM output in t2, FIFO register in t3), then one per cycle while
   TREADY is high.
+
+### 11.6 P4.2.6: natural counter layout (pi removed)
+
+```
+ hypervector row (SIMD words)        counter rows (CB per hypervector row), CN = 32/CB counters/word
+ word i, bits CN*k .. CN*k+CN-1  ──►  step p: counter k of lane i  <-  bit p*CN*SIMD + CN*i + k
+ v1: the CB groups of CN bits of every word reversed first (pi): CLIP(BUNDLE(0, x), 1) = pi(x)
+```
+
+* `hdc_fu_bundle` adds bit `p*CN*SIMD + CN*i + k` of the hypervector row to counter k of lane i
+  in step p, without the reversal: counter `j` of the block is dimension `j` (the layout of
+  design section 4), which is the order in which `hdc_fu_clip` already read them. pi made the
+  prototypes and the queries of a classifier live in two different bit orders (classification
+  at chance level, audit B.C1).
+* From here `hdcref` is used with the v2 layout everywhere (`LAYOUT=v2` for `RTL=v2`). The
+  results-only harness has no reference left (v1 keeps the pi layout) and is retired (its
+  targets run at commit `c03edc1`).
+* **Timing.** Unchanged (the reversal was wiring).

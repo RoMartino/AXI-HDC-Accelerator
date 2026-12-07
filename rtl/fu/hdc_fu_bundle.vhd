@@ -9,8 +9,9 @@
 -- The step counter restarts at 0 with every instruction (start_i, P4.2.4; v1 cleared it only
 -- with the reset, audit A.6); the sequencer counts the counter rows itself to step RS2.
 --
--- v1 layout: before the addition the CB groups of CN bits of every hypervector word are taken
--- in reverse order (the permutation pi, audit A.13). P4.2.6 removes it, here, in one place.
+-- Natural layout (P4.2.6): counter k of word w is dimension CN*w + k, the order in which CLIP
+-- reads the counters. v1 took the CB groups of CN bits of every hypervector word in reverse
+-- order before adding them (the permutation pi, audit A.13), so CLIP(BUNDLE(0, x), 1) = pi(x).
 --
 -- Uniform FU interface (docs/microarchitecture.md section 5). Latency 1.
 -- Port of v1: hdl/FUs/bundling_unit.vhd, the BUNDLE operands of
@@ -51,7 +52,7 @@ architecture rtl of hdc_fu_bundle is
   constant CN : natural := 32 / COUNTER_BITS;                  -- counters per 32-bit word
 
   signal counters      : std_logic_vector(32*SIMD-1 downto 0);  -- counter operand
-  signal hv            : std_logic_vector(32*SIMD-1 downto 0);  -- hypervector operand, pi applied
+  signal hv            : std_logic_vector(32*SIMD-1 downto 0);  -- hypervector operand
   signal counters_reg  : std_logic_vector(SIMD*CN*COUNTER_BITS-1 downto 0) := (others => '0');
   signal counters_next : std_logic_vector(SIMD*CN*COUNTER_BITS-1 downto 0) := (others => '0');
   signal offset        : array_2d_int(SIMD-1 downto 0);        -- = CN*i + CN*SIMD*phase
@@ -61,21 +62,9 @@ architecture rtl of hdc_fu_bundle is
 
 begin
 
-  -- Operand gating and the v1 permutation pi of the hypervector row.
-  operands : process (all)
-  begin
-    counters <= (others => '0');
-    hv       <= (others => '0');
-    if sel_i = '1' then
-      counters <= a_i;
-      for i in 0 to SIMD-1 loop
-        for k in 0 to COUNTER_BITS-1 loop
-          hv(32*i + CN*(k+1) - 1 downto 32*i + CN*k) <=
-            b_i(32*(i+1) - 1 - CN*k downto 32*(i+1) - CN*(k+1));
-        end loop;
-      end loop;
-    end if;
-  end process;
+  -- Operand gating: idle units see zeros.
+  counters <= a_i when sel_i = '1' else (others => '0');
+  hv       <= b_i when sel_i = '1' else (others => '0');
 
   step <= en_i = '1' and v1_stall_i = '0' and (valid_i = '1' or v1_replay_i = '1');
 

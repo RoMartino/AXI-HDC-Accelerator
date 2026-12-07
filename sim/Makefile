@@ -12,7 +12,7 @@
 #   make -C sim -j4 full               every suite on every configuration of the matrix
 #   make -C sim report                 summary of every JUnit file in build/sim/results
 #   make -C sim bsc                    BSC algebra of the operations (sim/unit/v2/test_bsc_algebra.py)
-#   make -C sim -j2 gate-p4            P4.2 gate: results-only lockstep against v1 (RTL=lockres)
+#   make -C sim contract RTL=v2        the v2 control contract (sim/top/test_contract.py)
 #
 # Parameters: SIMD CB AW SPM_NUM SEED CASES RTL (v1 = hdl/) PERF (performance counters),
 # TESTCASE (one test), HDC_RUN_FATAL=1 (also run the bug tests that stop the simulator on v1).
@@ -38,15 +38,7 @@ PYTHON  ?= python3
 CHECK   := $(PYTHON) $(SIM_DIR)/scripts/check_results.py
 
 # --- RTL under test ---------------------------------------------------------------------------
-# Source lists of both generations (the lockstep harness needs both).
-V1_SOURCES  := $(addprefix $(REPO)/hdl/, Packages/HDC_PKG.vhd \
-  Controllers/mappings.vhd Controllers/axi_regs.vhd Controllers/exec_ctrl.vhd \
-  Controllers/exception_ctrl.vhd Controllers/pipeline_ctrl.vhd \
-  FUs/binding_unit.vhd FUs/bundling_unit.vhd FUs/clipping_unit.vhd \
-  FUs/similarity_unit.vhd FUs/search_unit.vhd \
-  HDC_Scratchpad_Memory.vhd HDC_Scratchpad_Memory_Interface.vhd \
-  HDC_HW_Accelerator_v1_0_S00_AXI.vhd HDC_HW_Accelerator_v1_0.vhd \
-  HDC_HW_Accelerator_v1_0_wrapper.vhd)
+# Sources of rtl/, in the order of rtl/sources.f.
 RTL_SOURCES := $(addprefix $(REPO)/rtl/, $(shell grep -E '^[A-Za-z]' $(REPO)/rtl/sources.f))
 # v1 = the legacy RTL in hdl/ (characterisation baseline). The restructured RTL of P3 adds its
 # own block here (sources, top level, protocol) and is selected with RTL=v2 (the name P2 gave
@@ -74,20 +66,9 @@ TOP_LEVEL    := hdc_accel_top
 TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
                 -gPERFORMANCE_COUNTER=$(PERF)
 PROTOCOL     ?= v2
-LAYOUT       ?= v1
-else ifeq ($(RTL),lockres)
-# lockres = hdl/ (library hdc_v1) and rtl/ compared on their results only, at the end of every
-# instruction (sim/lockstep/hdc_lockstep_results.vhd, docs/verification.md section 10.4): the
-# reference of the P4.2 fixes up to the removal of pi. The harness outputs are those of v1.
-TOP_SOURCES  := $(RTL_SOURCES) $(SIM_DIR)/lockstep/hdc_lockstep_results.vhd
-TOP_LEVEL    := hdc_lockstep_results
-TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
-                -gPERFORMANCE_COUNTER=$(PERF)
-EXTRA_LIBS   := VHDL_SOURCES_hdc_v1="$(V1_SOURCES)"
-PROTOCOL     ?= v1safe
-LAYOUT       ?= v1
+LAYOUT       ?= v2
 else
-$(error RTL=$(RTL) is not defined; use v1 (hdl/), v2 (rtl/) or lockres (both))
+$(error RTL=$(RTL) is not defined; use v1 (hdl/) or v2 (rtl/))
 endif
 
 CFG := s$(SIMD)_cb$(CB)_aw$(AW)
@@ -106,7 +87,6 @@ define cocotb_run
 	  HDC_SIMD=$(SIMD) HDC_CB=$(CB) HDC_AW=$(AW) HDC_SPM_NUM=$(SPM_NUM) HDC_RTL=$(RTL) \
 	  HDC_PROTOCOL=$(PROTOCOL) HDC_LAYOUT=$(LAYOUT) HDC_CASES=$(CASES) HDC_SUITE=$(1) HDC_PERF=$(PERF) \
 	  RANDOM_SEED=$(SEED) TESTCASE=$(TESTCASE) HDC_FUZZ_ACTIONS=$(FUZZ_ACTIONS) \
-	  HDC_LOCKSTEP_SELFTEST=$(if $(filter lockres_fault,$(1)),1,0) \
 	  > $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log 2>&1; \
 	rc=$$?; end=$$(date +%s); \
 	echo "    $$((end - start)) s, log $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log"; \
@@ -115,7 +95,7 @@ define cocotb_run
 endef
 
 .PHONY: help smoke char bugs golden bsc unit ci full report cycles clean lint hdl-unchanged \
-        lockres lockres-selftest gate-p4 contract regs \
+        contract regs \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
 help:
@@ -147,31 +127,12 @@ contract:
 regs:
 	$(call cocotb_run,regs,hdc_axil_regs,test_regs_v2,$(SIM_DIR)/unit/v2,$(REPO)/rtl/hdc_regmap_pkg.vhd $(REPO)/rtl/axi/hdc_axil_regs.vhd,-gSIMD=$(SIMD) -gSPM_NUM=$(SPM_NUM) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gPERFORMANCE_COUNTER=$(PERF))
 
-# --- results-only lockstep (P4.2, docs/verification.md section 10.4) --------------------------
-#   lockres            characterisation on the results-only harness (hdl/ and rtl/ compared at
-#                      the end of every instruction)
-#   lockres-selftest   the results checker must catch a fault injected on the rtl/ side
-#   gate-p4            the check of every P4.2 commit up to the removal of pi
-lockres:
-ifneq ($(RTL),lockres)
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile lockres RTL=lockres
-else
-	$(call cocotb_run,lockres_self,$(TOP_LEVEL),test_lockstep_results,$(SIM_DIR)/lockstep,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=true)
-	$(call cocotb_run,char,$(TOP_LEVEL),test_characterization,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=true)
-endif
-
-lockres@%:
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile lockres $(call cfg_args,$*)
-
-lockres-selftest:
-ifneq ($(RTL),lockres)
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile lockres-selftest RTL=lockres
-else
-	$(call cocotb_run,lockres_fault,$(TOP_LEVEL),test_lockstep_results,$(SIM_DIR)/lockstep,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=false -gSELF_TEST=true)
-endif
-
-gate-p4: hdl-unchanged lockres-selftest $(addprefix lockres@,$(GATE_MATRIX))
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
+# --- results-only lockstep of P4.2 (retired) -------------------------------------------------
+# The harness that compared hdl/ and rtl/ on their results (sim/lockstep/hdc_lockstep_results.vhd,
+# RTL=lockres, docs/verification.md section 10.4) was the reference of P4.2.1 to P4.2.5. From
+# P4.2.6 rtl/ keeps its counters in the natural layout and v1 in the pi layout, so the harness
+# has no reference left: its targets (lockres, lockres-selftest, gate-p4) run at commit
+# c03edc1, the last commit before that fix. The files stay until P9.3 removes hdl/.
 
 # --- cycle-by-cycle lockstep of P3 (retired) -----------------------------------------------
 # The harness that compared hdl/ and rtl/ at every clock edge (sim/lockstep/hdc_lockstep.vhd,
