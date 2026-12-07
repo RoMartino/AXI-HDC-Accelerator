@@ -22,7 +22,7 @@ import cocotb
 import numpy as np
 from cocotb.triggers import ReadOnly, RisingEdge
 from hdc_tb import HdcEnv, regs
-from hdc_tb.bugs import bug_test, control, verdict
+from hdc_tb.bugs import bug_test, check_expected_names, control, verdict
 from hdcref import ops
 
 # --- helpers ------------------------------------------------------------------------------------
@@ -153,7 +153,8 @@ async def test_bug_A1_live_operands(dut):
     correct = np.array_equal(got1, expected) and np.array_equal(got2, canary2)
     good, old = rows_equal(got1, expected, cfg.simd), rows_equal(got1, canary1, cfg.simd)
     m = int(np.argmin(good)) if not good.all() else good.size      # length of the good prefix
-    prefix_then_old = 0 < m < good.size and good[:m].all() and old[m:].all()
+    # m depends on when the RD write lands (m = 0: before the first row was written)
+    prefix_then_old = m < good.size and good[:m].all() and old[m:].all()
     rd2_written = not np.array_equal(got2, canary2)
     verdict(dut._log, "A.1 live operands", correct, signature=prefix_then_old and rd2_written,
             observed=f"RD: first {m} of {good.size} counter rows correct, "
@@ -165,9 +166,10 @@ async def test_bug_A1_live_operands(dut):
 async def test_bug_A1_back_to_back_dropped(dut):
     """A.1: an instruction written while busy is rejected and flagged, never lost silently.
 
-    v1 signature (as on the V9 silicon): the BIND written while the BUNDLE runs is not executed,
-    nothing tells software, and the BIND's RD is overwritten by the rest of the BUNDLE (whose
-    operands follow the registers the BIND rewrote, see test_bug_A1_live_operands).
+    v1 signature (as on the V9 silicon): the BIND written while the BUNDLE runs is not executed
+    and nothing tells software. Whether the BIND's RD is also overwritten by the rest of the
+    BUNDLE (whose operands follow the registers the BIND rewrote, test_bug_A1_live_operands)
+    depends on when the RD write lands, so the signature does not require it; the log says.
     """
     env = await setup(dut)
     cfg = env.cfg
@@ -192,7 +194,7 @@ async def test_bug_A1_back_to_back_dropped(dut):
     flagged = st is not None and st.rejected
     correct = flagged and untouched
     verdict(dut._log, "A.1 back-to-back", correct,
-            signature=not executed and not untouched and not flagged,
+            signature=not executed and not flagged,
             observed=f"{status_text(st)}; second instruction "
                      f"{'executed' if executed else 'not executed'}"
                      f"{'' if untouched or executed else ', its RD corrupted'}, "
@@ -819,7 +821,8 @@ async def test_bug_A7_perm_reads_live_rs2(dut):
     PERM with k = 1 on 128 rows; RS2 is rewritten to 0 while it runs (checked on the busy
     port). v1 signature: the wrap of the destination is decided on the live RS2, so the last
     source row is not wrapped to RD row 0: RD row 0 keeps its old contents and that source row
-    lands on the row right after RD.
+    lands on the row right after RD. The wrap is decided at the last row, so the outcome does
+    not depend on when, during the PERM, the RS2 write lands.
     """
     env = await setup(dut)
     cfg = env.cfg
@@ -1477,3 +1480,7 @@ async def test_bug_N5_hvsize_zero_deferred(dut):
 
 
 __all__: List[str] = []
+
+# A name in EXPECTED_FAILURES or SIMULATION_FATAL with no test is an error (a stale name would
+# silently stop expecting a failure): the import of this module fails and the run turns red.
+check_expected_names(globals())

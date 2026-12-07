@@ -145,6 +145,29 @@ def bug_test(func):
     return cocotb.test(expect_fail=expected_to_fail(func.__name__), skip=skip)(strict)
 
 
+OTHER_MODULES: Dict[str, str] = {
+    "test_bug_AS3_sim_gap_clears_accumulator": "sim/unit/similarity/test_similarity_v1.py",
+}
+"""Bug tests listed above that live outside ``sim/top/test_bugs.py``."""
+
+
+def check_expected_names(namespace) -> None:
+    """Raise if a name of EXPECTED_FAILURES or SIMULATION_FATAL has no test (stale entry).
+
+    ``namespace`` is the ``globals()`` of ``sim/top/test_bugs.py``.
+    """
+    listed: Set[str] = set()
+    for names in EXPECTED_FAILURES.values():
+        listed |= set(names)
+    for names in SIMULATION_FATAL.values():
+        listed |= set(names)
+    defined = {name for name in namespace if name.startswith("test_bug_")} | set(OTHER_MODULES)
+    stale = sorted(listed - defined)
+    if stale:
+        raise TestbenchError(f"EXPECTED_FAILURES/SIMULATION_FATAL list tests that do not exist: "
+                             f"{stale}")
+
+
 def control(condition: bool, message: str) -> None:
     """Set-up check of a reproduction: a failure here is a test-bench error, never expected."""
     if not condition:
