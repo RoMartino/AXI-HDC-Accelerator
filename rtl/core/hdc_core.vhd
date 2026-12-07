@@ -67,7 +67,7 @@ architecture rtl of hdc_core is
 
   -- issue
   signal state                                     : std_logic_vector(1 downto 0);
-  signal exec, busy, busy_lat                      : std_logic;
+  signal exec, busy                                : std_logic;
   signal opcode                                    : std_logic_vector(7 downto 0);
   signal rs1_bank, rs2_bank, rd_bank               : std_logic_vector(SPM_NUM-1 downto 0);
   signal rs1_dec, rs2_dec, rd_dec                  : std_logic_vector(SPM_NUM-1 downto 0);
@@ -90,7 +90,7 @@ architecture rtl of hdc_core is
   -- sequencer <-> functional units
   signal bundle_valid, bind_valid, sim_valid, clip_valid : std_logic;
   signal bundle_sel, bind_sel, sim_sel, clip_sel   : std_logic;
-  signal stall, replay, tag_last, tag_final        : std_logic;
+  signal tag_last, tag_final                       : std_logic;
   signal tag_index                                 : std_logic_vector(31 downto 0);
   signal bundle_res, bind_res, sim_res, clip_res, search_res : std_logic_vector(ROW-1 downto 0);
   signal bundle_wr, bind_wr, sim_wr, clip_wr, search_wr : std_logic;
@@ -115,7 +115,7 @@ begin
       hvsize_o => c_hvsize, rs1_o => c_rs1, rs2_o => c_rs2, rd_o => c_rd, hvclass_o => c_hvclass,
       instr_rep_o => c_instr_rep,
       seq_next_i => seq_next, seq_busy_i => seq_busy,
-      state_o => state, exec_o => exec, busy_o => busy, busy_lat_o => busy_lat,
+      state_o => state, exec_o => exec, busy_o => busy, 
       status_busy_o => status_busy_o, running_o => running_o, done_set_o => done_set_o,
       start_o => start,
       opcode_o => opcode, exc_set_o => exc_set_o, exc_code_o => exc_code_o,
@@ -138,7 +138,7 @@ begin
       clk_i => clk_i, rst_ni => rst_ni,
       hvsize_i => c_hvsize, hvclass_i => c_hvclass, rs1_i => c_rs1, rs2_i => c_rs2, rd_i => c_rd,
       instr_rep_i => c_instr_rep,
-      state_i => state, exec_i => exec, busy_lat_i => busy_lat, opcode_i => opcode,
+      state_i => state, exec_i => exec, opcode_i => opcode,
       rs1_bank_i => rs1_bank, rs2_bank_i => rs2_bank, rd_bank_i => rd_bank,
       rs1_dec_i => rs1_dec, rs2_dec_i => rs2_dec, rd_dec_i => rd_dec,
       bundle_en_i => bundle_en, bind_en_i => bind_en, sim_en_i => sim_en,
@@ -151,7 +151,6 @@ begin
       clip_valid_o => clip_valid,
       bundle_sel_o => bundle_sel, bind_sel_o => bind_sel, sim_sel_o => sim_sel,
       clip_sel_o => clip_sel,
-      stall_o => stall, replay_o => replay,
       tag_last_o => tag_last, tag_final_o => tag_final, tag_index_o => tag_index,
       bundle_res_i => bundle_res, bind_res_i => bind_res, sim_res_i => sim_res,
       clip_res_i => clip_res, search_res_i => search_res,
@@ -163,8 +162,7 @@ begin
     port map (
       clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => bind_en, sel_i => bind_sel,
       valid_i => bind_valid, last_i => '0', scalar_i => (others => '0'),
-      a_i => rdata0, b_i => rdata1, result_o => bind_res, valid_o => bind_wr, done_o => open,
-      v1_stall_i => stall, v1_replay_i => replay);
+      a_i => rdata0, b_i => rdata1, result_o => bind_res, valid_o => bind_wr, done_o => open);
 
   u_fu_bundle : entity work.hdc_fu_bundle
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
@@ -172,15 +170,14 @@ begin
       clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => bundle_en, sel_i => bundle_sel,
       valid_i => bundle_valid, last_i => '0', scalar_i => (others => '0'),
       a_i => rdata0, b_i => rdata1, result_o => bundle_res, valid_o => bundle_wr, done_o => open,
-      overflow_o => overflow_set_o, v1_stall_i => stall, v1_replay_i => replay);
+      overflow_o => overflow_set_o);
 
   u_fu_clip : entity work.hdc_fu_clip
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
       clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => clip_en, sel_i => clip_sel,
       valid_i => clip_valid, last_i => '0', scalar_i => c_rs2,      -- N: RS2 captured at issue
-      a_i => rdata0, b_i => rdata1, result_o => clip_res, valid_o => clip_wr, done_o => open,
-      v1_stall_i => stall, v1_replay_i => replay);
+      a_i => rdata0, b_i => rdata1, result_o => clip_res, valid_o => clip_wr, done_o => open);
 
   u_fu_sim : entity work.hdc_fu_sim
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
@@ -188,7 +185,6 @@ begin
       clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => sim_en, sel_i => sim_sel,
       valid_i => sim_valid, last_i => tag_last, final_i => tag_final, scalar_i => tag_index,
       a_i => rdata0, b_i => rdata1, result_o => sim_res, valid_o => sim_wr, done_o => open,
-      v1_stall_i => stall, v1_replay_i => replay,
       dist_valid_o => dist_valid, dist_end_o => dist_end, dist_final_o => dist_final,
       dist_index_o => dist_index);
 
@@ -199,8 +195,7 @@ begin
       clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => search_en, sel_i => '0',
       valid_i => dist_valid, last_i => dist_end, final_i => dist_final, scalar_i => dist_index,
       a_i => sim_res, b_i => (others => '0'), result_o => search_res, valid_o => search_wr,
-      done_o => open, dist_o => search_dist_o, index_o => search_idx_o,
-      v1_stall_i => stall, v1_replay_i => replay);
+      done_o => open, dist_o => search_dist_o, index_o => search_idx_o);
 
   search_set_o <= search_wr;
 

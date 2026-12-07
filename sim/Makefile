@@ -94,7 +94,7 @@ define cocotb_run
 	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
 endef
 
-.PHONY: help smoke char bugs golden bsc unit ci full report cycles clean lint generics hdl-unchanged \
+.PHONY: help smoke char bugs golden bsc unit ci full report cycles clean lint generics structure hdl-unchanged \
         contract regs \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
@@ -184,6 +184,10 @@ lint:
 	    -gADDR_WIDTH=$(AW) hdc_accel_top 2>&1); \
 	if [ -n "$$out" ]; then echo "$$out"; echo "lint: FAIL (GHDL -Wall output above)"; exit 1; \
 	else echo "lint: GHDL -Wall clean on $(words $(RTL_SOURCES)) files (SIMD=$(SIMD) CB=$(CB) AW=$(AW))"; fi
+
+# --- structure: no v1 leftovers in rtl/ (P4.2.10) ------------------------------------------------
+structure:
+	@python3 $(SIM_DIR)/scripts/check_structure.py $(REPO)
 
 # --- generics: the elaboration checks of hdc_accel_top (P4.2.9) ---------------------------------
 generics:

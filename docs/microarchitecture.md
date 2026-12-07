@@ -539,7 +539,9 @@ that v1 never resets would change behaviour once it wraps (risk 5 in §9), so it
 ### 5.3 Compatibility ports in P3 only
 
 To be cycle-exact with v1, some FUs need signals that v2 will not have. They have names that
-start with `v1_`, so that P4 can delete them one by one:
+start with `v1_`, so that P4 can delete them one by one. All of them are gone after P4.2
+(the last two, `v1_stall_i` and `v1_replay_i`, in P4.2.10; `make -C sim structure` checks that
+no `v1_` identifier is left in `rtl/`):
 
 | Port | FUs | v1 signal | Removed in |
 |---|---|---|---|
@@ -1088,3 +1090,53 @@ P4.2.10 (the reason is in the P4.2 report).
   the last instruction (and the counters lived in the core clock domain).
 * **Timing.** Six 32-bit incrementers moved from the core to the register file; three reset
   flops. No change on the datapath.
+
+### 11.10 P4.2.10: dead code removed
+
+Removed only after the regression showed it unreachable or equivalent: before the removal, the
+suites (contract, bugs, BSC, golden, char, smoke at SIMD 4/CB 4 and SIMD 16/CB 16) ran with
+temporary assertions, severity failure, that (a) the halt/recover path never fires, (b) the v1
+guard "opcode pulse or busy in the previous cycle" is true in every EXEC cycle, (c) the write
+data gated by "write strobe or busy in the previous cycle" equal the data gated by EXEC alone.
+None fired. Then:
+
+* `hdc_sequencer`: the halt/recover path of v1 (a write due while RD decodes to no bank; RD is
+  checked at issue since P4.2.3 and captured since P4.2.1), with `recover_state`, the saved
+  write data, `halt`/`halt_lat` and the outputs `stall_o`, `replay_o`; the operand gate of the
+  FUs and the write-data mux are gated by EXEC alone.
+* `hdc_issue`: `busy_lat` (the EXEC branch no longer needs it, `exec_o` = EXEC).
+* the five FUs: the inputs `v1_stall_i`, `v1_replay_i` (a step is `en_i and valid_i`).
+* `hdc_pkg`: the v1 exception constants (`*_EXCEPT_CODE`, replaced by `hdc_regmap_pkg` in
+  P4.2.3), the unused state `HDC_HALT_HART` and `HDC_UNIT_INSTR_SET_SIZE`.
+* `hdc_axil_regs`: the byte-strobe merge (a write with WSTRB /= 0b1111 has no effect since
+  P4.2.8).
+* `make -C sim structure` (`sim/scripts/check_structure.py`): one unit per file named as the
+  file, SPDX header, and none of the identifiers above (nor the 8192 of v1 SEARCH) in the code.
+* **Timing.** Unchanged, cycle for cycle (same simulated times in every suite).
+
+## 12. Cycles per instruction after P4.2 (measured)
+
+STATUS.busy cycles of every compute instruction (the cycles with `busy_o` high, the issue
+cycle t0 included; they are also what PERF_* adds per instruction), measured by the
+characterisation suite (`make -C sim char RTL=v2`, `build/sim/cycles/char_v2_*.json`) on the
+final P4.2 RTL. R = rows of the vector (`HVSIZE / (4·SIMD)`), CB = COUNTER_BITS, C = classes
+(HVCLASS). Every measured point lies on the formula, at both configurations:
+
+| Instruction | Busy cycles | SIMD 4 / CB 4: points, range | SIMD 16 / CB 16: points, range |
+|---|---|---|---|
+| BIND | R + 5 | 34, R = 1..128 | 10, R = 1..32 |
+| BUNDLE | R·CB + 5 | 34, R·CB = 4..512 | 9, R·CB = 16..256 |
+| CLIP | R·CB + 5 | 33, R·CB = 4..512 | 9, R·CB = 16..256 |
+| PERM, k < R | R + 4 | 32, R = 2..128 | 9, R = 2..32 |
+| PERM, k >= R | R + 4 + 33 (the division of section 11.3; by construction, not in the suite) | — | — |
+| SIM | R + 7 | 34, R = 1..128 | 10, R = 1..32 |
+| SEARCH | R·C + 8 | 70, R·C = 2..390 | 39, R·C = 2..112 |
+| an instruction that raises at issue | 1 (t0) | contract suite | contract suite |
+
+One row is read per cycle (BUNDLE and CLIP read CB counter rows per hypervector row); the
+constant is the issue cycle, the read latency (2), the FU stages and the last write. SIM and
+SEARCH write one word after the three stages of `hdc_fu_sim` (and the compare stage of
+`hdc_fu_search`). MEMLD and MEMSTR last one cycle per beat when the stream never stalls, plus
+the start and the last write (MEMLD) or the FIFO fill (MEMSTR); they are not in the table
+because their time depends on the stream. P4.3 turns this table into checks on every
+configuration of the matrix.

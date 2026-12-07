@@ -68,9 +68,8 @@ entity hdc_issue is
     seq_busy_i     : in  std_logic;
     -- state of the core
     state_o        : out std_logic_vector(1 downto 0);              -- HDC_INIT or HDC_EXEC
-    exec_o         : out std_logic;                                 -- EXEC and (pulse or busy_lat)
+    exec_o         : out std_logic;                                 -- state = EXEC
     busy_o         : out std_logic;                                 -- combinational busy
-    busy_lat_o     : out std_logic;                                 -- busy of the previous cycle
     status_busy_o  : out std_logic;                                 -- busy or EXEC (STATUS.busy)
     running_o      : out std_logic;                                 -- EXEC: reject INSTR writes
     start_o        : out std_logic;                                 -- an instruction is accepted
@@ -121,7 +120,6 @@ architecture rtl of hdc_issue is
   signal state      : std_logic_vector(1 downto 0) := HDC_INIT;
   signal next_state : std_logic_vector(1 downto 0);
   signal busy       : std_logic;
-  signal busy_lat   : std_logic := '0';
   signal opcode     : std_logic_vector(7 downto 0) := (others => '0');
 
   -- bank decode: combinational (id_*) and registered (*_bank)
@@ -188,9 +186,8 @@ begin
 
   state_o     <= state;
   busy_o      <= busy;
-  busy_lat_o  <= busy_lat;
   opcode_o    <= opcode;
-  exec_o      <= '1' when (unsigned(instr_i) /= 0 or busy_lat = '1') and state = HDC_EXEC else '0';
+  exec_o      <= '1' when state = HDC_EXEC else '0';
   rs1_bank_o  <= rs1_bank;
   rs2_bank_o  <= rs2_bank;
   rd_bank_o   <= rd_bank;
@@ -414,10 +411,11 @@ begin
           end if;
         end if;
       when HDC_EXEC =>
-        if unsigned(instr_i) /= 0 or busy_lat = '1' then
-          next_state <= seq_next_i;
-          busy       <= seq_busy_i;
-        end if;
+        -- (v1 also required an opcode pulse or busy in the previous cycle: always true in EXEC,
+        -- whose first cycle follows the busy issue cycle and whose other cycles follow busy
+        -- EXEC cycles)
+        next_state <= seq_next_i;
+        busy       <= seq_busy_i;
       when others =>
         null;
     end case;
@@ -440,11 +438,9 @@ begin
   begin
     if rst_ni = '0' then
       state    <= HDC_INIT;
-      busy_lat <= '0';
       opcode   <= (others => '0');
     elsif rising_edge(clk_i) then
       state    <= next_state;
-      busy_lat <= busy;
       if state = HDC_INIT then
         opcode <= instr_rep_i;                                       -- re-latched in every INIT cycle
       end if;

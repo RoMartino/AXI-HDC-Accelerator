@@ -503,13 +503,14 @@ Each test enters with the fix that implements its part:
 | Fix | Tests |
 |---|---|
 | P4.2.1 | `test_contract_status_done_w1c`, `test_contract_busy_visible_after_write_response`, `test_contract_reject_while_busy`, `test_contract_operands_captured`; `test_regs_done_sticky_set_wins`, `test_regs_instr_accept_and_reject` |
-| P4.2.9 | `test_contract_resets` (rst_ni stops a running BUNDLE and keeps the registers, the AXI reset clears them, instructions run after both), `test_contract_perf_counters` (busy cycles per type, an ILLEGAL_ADDRESS BIND counted, transfers not counted, kept by rst_ni and soft reset, perf_clear); `test_smoke_perf_counters_match_busy` (increments); `test_regs_perf_counters`, `test_regs_soft_reset_ignores_core_pulses`; `test_bug_A9_unsynchronised_clocks` (one clock); `make -C sim generics` (the elaboration checks) |
-| P4.2.8 | `test_contract_bus_responses` (OKAY on 0x00-0x7C, SLVERR with data 0 on reads at 0x80-0xFFC, SLVERR and no change for writes there, to read-only and reserved words, with partial WSTRB, INSTR included), `test_contract_interrupt` (the line for every combination of enable and outcome, W1C drops it), `test_contract_soft_reset` (a running BUNDLE and a MEMLD waiting for data aborted: busy 0, flags/INSTR/EXC cleared, TREADY low, operands and enables kept, next instructions correct); `test_regs_bus_responses`, `test_regs_arready_waits_for_rvalid`, `test_regs_interrupt_enables`, `test_regs_soft_reset` |
-| P4.2.7 | `test_contract_overflow_flag` (sticky across a later BUNDLE without wrap, W1C), `test_contract_clip_n_range` (2^CB - 1 runs, 2^CB and 2^32 - 1 raise), `test_contract_random_exceptions` (`CASES` random operand sets of every opcode vs `hdcref.isa`, every outcome covered); `test_regs_overflow_sticky_set_wins`; FU test `test_bundle_overflow_flag` |
-| P4.2.5 | `test_contract_transfers_are_instructions` (MEMLD waiting for data with busy, INSTR rejected meanwhile, bubbles and backpressure, whole-bank transfers), `test_contract_tlast_mismatch` (short and long packets, beats written, leftover beats taken by the next MEMLD) |
-| P4.2.2 | `test_contract_search_registers` (SEARCH_IDX/DIST = hdcref for R = 1, 2, 3; unchanged by a SEARCH that raises; SEARCH right after every other instruction); FU tests of SIM (class tags, `start_i`) and SEARCH (model with `start_i`, first minimum across two instructions) |
-| P4.2.4 | `test_contract_rows_and_alignment` (sizes and alignment per operand vs `hdcref.isa`), `test_contract_whole_bank_footprints`, `test_contract_perm_any_k` (k up to 2^32 - 1, R = 3 and R = 1) |
 | P4.2.3 | `test_contract_exceptions` (25 cases: every code and operand, predicted by `hdcref.isa`; scratchpad and stream untouched, nothing runs later), `test_contract_allowed_aliases_run`, `test_contract_first_exception_kept`, `test_contract_illegal_instruction`; `test_regs_exception_first_wins_and_clears_with_error`, `test_regs_illegal_instruction` |
+| P4.2.4 | `test_contract_rows_and_alignment` (sizes and alignment per operand vs `hdcref.isa`), `test_contract_whole_bank_footprints`, `test_contract_perm_any_k` (k up to 2^32 - 1, R = 3 and R = 1) |
+| P4.2.2 | `test_contract_search_registers` (SEARCH_IDX/DIST = hdcref for R = 1, 2, 3; unchanged by a SEARCH that raises; SEARCH right after every other instruction); FU tests of SIM (class tags, `start_i`) and SEARCH (model with `start_i`, first minimum across two instructions) |
+| P4.2.5 | `test_contract_transfers_are_instructions` (MEMLD waiting for data with busy, INSTR rejected meanwhile, bubbles and backpressure, whole-bank transfers), `test_contract_tlast_mismatch` (short and long packets, beats written, leftover beats taken by the next MEMLD) |
+| P4.2.7 | `test_contract_overflow_flag` (sticky across a later BUNDLE without wrap, W1C), `test_contract_clip_n_range` (2^CB - 1 runs, 2^CB and 2^32 - 1 raise), `test_contract_random_exceptions` (`CASES` random operand sets of every opcode vs `hdcref.isa`, every outcome covered); `test_regs_overflow_sticky_set_wins`; FU test `test_bundle_overflow_flag` |
+| P4.2.8 | `test_contract_bus_responses` (OKAY on 0x00-0x7C, SLVERR with data 0 on reads at 0x80-0xFFC, SLVERR and no change for writes there, to read-only and reserved words, with partial WSTRB, INSTR included), `test_contract_interrupt` (the line for every combination of enable and outcome, W1C drops it), `test_contract_soft_reset` (a running BUNDLE and a MEMLD waiting for data aborted: busy 0, flags/INSTR/EXC cleared, TREADY low, operands and enables kept, next instructions correct); `test_regs_bus_responses`, `test_regs_arready_waits_for_rvalid`, `test_regs_interrupt_enables`, `test_regs_soft_reset` |
+| P4.2.9 | `test_contract_resets` (rst_ni stops a running BUNDLE and keeps the registers, the AXI reset clears them, instructions run after both), `test_contract_perf_counters` (busy cycles per type, an ILLEGAL_ADDRESS BIND counted, transfers not counted, kept by rst_ni and soft reset, perf_clear); `test_smoke_perf_counters_match_busy` (increments); `test_regs_perf_counters`, `test_regs_soft_reset_ignores_core_pulses`; `test_bug_A9_unsynchronised_clocks` (one clock); `make -C sim generics` (the elaboration checks) |
+| P4.2.10 | `make -C sim structure` (no v1 leftovers in `rtl/`); the equivalence of the removed code shown by temporary assertions over the suites (docs/microarchitecture.md section 11.10); every suite unchanged |
 
 The bug reproductions (section 7) and the BSC suite (section 12) also run on v2 hardware with
 `V1SafeProtocol`: it recognises v2 by the ID register, then reads STATUS and the exception and
@@ -520,17 +521,18 @@ INSTR, STATUS read until busy = 0, done or error), no reset after transfers and 
 waits; an instruction that ends with error raises `HdcError` with EXC_CODE and EXC_INFO. The
 busy port is sampled only to measure cycles. `PROTOCOL=v1safe` still runs the v1 sequences on
 `rtl/` (the results-only harness uses them).
-`PENDING_V2` in `sim/cocotb/hdc_tb/bugs.py` lists the parts of the contract `rtl/` does not
+`PENDING_V2` in `sim/cocotb/hdc_tb/bugs.py` listed the parts of the contract `rtl/` did not
 implement yet (BUNDLE overflow, SEARCH distance, HVCLASS counting classes): the golden-vector
-test counts those outputs as not observed, and the protocol writes HVCLASS in bytes, until the
-fix that adds them removes the name.
+test counted those outputs as not observed, and the protocol wrote HVCLASS in bytes, until the
+fix that added them removed the name. It is empty since P4.2.7.
 
 `python/hdcref/isa.py` (P4.2.3) is the executable form of the operand checks (codes, priority,
 operands from `hdcref.regmap`); `python/tests/test_isa.py` pins it with hand-written cases.
 
 ## 14. To be completed
 
-* v2 protocol (`V2Protocol`, STATUS register): P4.
+* The full configuration matrix of v2 with 1000 random cases per operation and the cycle
+  formulas checked against `docs/microarchitecture.md` section 12: P4.3.
 * xsim: the same top-level regression on the Zybo configuration, and the post-synthesis netlist
   on a subset (design spec 10.3).
 * Top-level random valid/ready and backpressure on stores, exceptions with codes and recovery,

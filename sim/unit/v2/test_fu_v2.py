@@ -25,8 +25,7 @@ SIMD, CB = generics()
 FU = os.environ.get("HDC_FU", "bind")
 CN = 32 // CB
 
-COMMON = dict(start_i=0, en_i=0, sel_i=0, valid_i=0, last_i=0, scalar_i=0, a_i=0, b_i=0,
-              v1_stall_i=0, v1_replay_i=0)
+COMMON = dict(start_i=0, en_i=0, sel_i=0, valid_i=0, last_i=0, scalar_i=0, a_i=0, b_i=0)
 EXTRA = {
     "sim": dict(final_i=0),
     "search": dict(final_i=0),
@@ -72,9 +71,6 @@ async def test_bind_vs_hdcref(dut):
     assert np.array_equal(np.array(got, dtype=np.uint32), ops.bind(a, b)), "XOR rows"
     await bench.step(en_i=1, sel_i=0, valid_i=1, a_i=row(a, 0), b_i=row(b, 0))
     assert bench.get("result_o") == 0, "a closed operand gate gives zero operands"
-    await bench.next()
-    await bench.step(en_i=1, sel_i=1, valid_i=1, v1_stall_i=1, a_i=row(a, 1), b_i=row(b, 0))
-    assert bench.get("result_o") == 0, "stall holds the result"
 
 
 # --- BUNDLE ------------------------------------------------------------------------------------

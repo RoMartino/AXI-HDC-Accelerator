@@ -46,9 +46,7 @@ entity hdc_fu_search is
     valid_o     : out std_logic;                               -- write the index now
     done_o      : out std_logic;
     dist_o      : out std_logic_vector(31 downto 0);           -- best distance (SEARCH_DIST)
-    index_o     : out std_logic_vector(31 downto 0);           -- best index (SEARCH_IDX)
-    v1_stall_i  : in  std_logic;
-    v1_replay_i : in  std_logic
+    index_o     : out std_logic_vector(31 downto 0)           -- best index (SEARCH_IDX)
   );
 end entity;
 
@@ -71,7 +69,7 @@ begin
       if start_i = '1' then
         best_dist  <= (others => '1');
         best_index <= (others => '0');
-      elsif v1_stall_i = '0' and en_i = '1' and (valid_i = '1' or v1_replay_i = '1') then
+      elsif en_i = '1' and valid_i = '1' then
         if last_i = '1' and unsigned(a_i(SIMILARITY_BITS-1 downto 0)) < best_dist then
           best_dist  <= unsigned(a_i(SIMILARITY_BITS-1 downto 0));
           best_index <= unsigned(scalar_i);

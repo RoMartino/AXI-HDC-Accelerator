@@ -37,9 +37,7 @@ entity hdc_fu_clip is
     b_i         : in  std_logic_vector(32*SIMD-1 downto 0);    -- unused
     result_o    : out std_logic_vector(32*SIMD-1 downto 0);    -- hypervector row
     valid_o     : out std_logic;
-    done_o      : out std_logic;
-    v1_stall_i  : in  std_logic;
-    v1_replay_i : in  std_logic
+    done_o      : out std_logic
   );
 end entity;
 
@@ -80,8 +78,7 @@ begin
   counters <= a_i      when sel_i = '1' else (others => '0');
   n        <= scalar_i when sel_i = '1' else (others => '0');
 
-  do_step <= '1' when (v1_stall_i = '0' and en_i = '1' and (valid_i = '1' or v1_replay_i = '1'))
-             else '0';
+  do_step <= '1' when en_i = '1' and valid_i = '1' else '0';
 
   compare : process (all)
     variable thr : unsigned(30 downto 0);

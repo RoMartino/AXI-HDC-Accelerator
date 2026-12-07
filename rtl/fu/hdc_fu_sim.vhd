@@ -48,8 +48,6 @@ entity hdc_fu_sim is
     result_o       : out std_logic_vector(32*SIMD-1 downto 0);    -- distance in word 0
     valid_o        : out std_logic;                               -- SIM: write the distance now
     done_o         : out std_logic;
-    v1_stall_i     : in  std_logic;
-    v1_replay_i    : in  std_logic;
     -- tags of the distance in result_o (stage S3), for hdc_fu_search
     dist_valid_o   : out std_logic;                               -- a row reached the distance
     dist_end_o     : out std_logic;                               -- it closed a group
@@ -135,7 +133,7 @@ begin
     end if;
   end process;
 
-  active <= (v1_stall_i = '0') and (en_r = '1') and (valid_r = '1' or v1_replay_i = '1');
+  active <= (en_r = '1') and (valid_r = '1');
 
   accumulate : process (all)
     variable x   : std_logic_vector(31 downto 0);

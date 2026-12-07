@@ -46,9 +46,7 @@ entity hdc_fu_bundle is
     result_o    : out std_logic_vector(32*SIMD-1 downto 0);    -- updated counter row
     valid_o     : out std_logic;
     done_o      : out std_logic;
-    overflow_o  : out std_logic;                               -- a counter of the row wrapped
-    v1_stall_i  : in  std_logic;
-    v1_replay_i : in  std_logic
+    overflow_o  : out std_logic                               -- a counter of the row wrapped
   );
 end entity;
 
@@ -73,7 +71,7 @@ begin
   counters <= a_i when sel_i = '1' else (others => '0');
   hv       <= b_i when sel_i = '1' else (others => '0');
 
-  step <= en_i = '1' and v1_stall_i = '0' and (valid_i = '1' or v1_replay_i = '1');
+  step <= en_i = '1' and valid_i = '1';
 
   -- New counter values: the operand counter, plus one where the hypervector bit is set; a
   -- counter at all ones that adds a 1 wraps.

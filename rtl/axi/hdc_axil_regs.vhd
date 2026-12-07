@@ -144,7 +144,6 @@ architecture rtl of hdc_axil_regs is
   signal search_dist, search_idx : word_t;
   signal perf        : perf_t;
 
-  constant ZERO_WORD : word_t := (others => '0');
 
   -- the value written to INSTR is one of the eight one-hot opcodes
   function legal_opcode(v : std_logic_vector) return boolean is
@@ -178,18 +177,6 @@ architecture rtl of hdc_axil_regs is
            REG_CONTROL_INDEX | REG_TEST_INDEX => return true;
       when others => return false;
     end case;
-  end function;
-
-  -- byte-strobed write of a register
-  function merge(old, data, strb : std_logic_vector) return std_logic_vector is
-    variable v : std_logic_vector(old'range) := old;
-  begin
-    for b in strb'range loop
-      if strb(b) = '1' then
-        v(8*b+7 downto 8*b) := data(8*b+7 downto 8*b);
-      end if;
-    end loop;
-    return v;
   end function;
 
 begin
@@ -298,14 +285,14 @@ begin
         do_soft_reset  := false;
         if reg_wren = '1' and wr_ok then
           case widx is
-            when REG_HVSIZE_INDEX  => hvsize  <= merge(hvsize, s_axi_wdata_i, s_axi_wstrb_i);
-            when REG_RS1_INDEX     => rs1     <= merge(rs1, s_axi_wdata_i, s_axi_wstrb_i);
-            when REG_RS2_INDEX     => rs2     <= merge(rs2, s_axi_wdata_i, s_axi_wstrb_i);
-            when REG_RD_INDEX      => rd      <= merge(rd, s_axi_wdata_i, s_axi_wstrb_i);
-            when REG_HVCLASS_INDEX => hvclass <= merge(hvclass, s_axi_wdata_i, s_axi_wstrb_i);
-            when REG_RSIZE_INDEX   => rsize   <= merge(rsize, s_axi_wdata_i, s_axi_wstrb_i);
-            when REG_WSIZE_INDEX   => wsize   <= merge(wsize, s_axi_wdata_i, s_axi_wstrb_i);
-            when REG_TEST_INDEX    => test    <= merge(test, s_axi_wdata_i, s_axi_wstrb_i);
+            when REG_HVSIZE_INDEX  => hvsize  <= s_axi_wdata_i;
+            when REG_RS1_INDEX     => rs1     <= s_axi_wdata_i;
+            when REG_RS2_INDEX     => rs2     <= s_axi_wdata_i;
+            when REG_RD_INDEX      => rd      <= s_axi_wdata_i;
+            when REG_HVCLASS_INDEX => hvclass <= s_axi_wdata_i;
+            when REG_RSIZE_INDEX   => rsize   <= s_axi_wdata_i;
+            when REG_WSIZE_INDEX   => wsize   <= s_axi_wdata_i;
+            when REG_TEST_INDEX    => test    <= s_axi_wdata_i;
             when REG_CONTROL_INDEX =>
               control <= s_axi_wdata_i and REG_CONTROL_RW_MASK;
               do_soft_reset := s_axi_wdata_i(CONTROL_SOFT_RESET_BIT) = '1';
@@ -315,7 +302,7 @@ begin
             when REG_INSTR_INDEX   =>
               instr_write := true;
             when REG_STATUS_INDEX  =>
-              value := merge(ZERO_WORD, s_axi_wdata_i, s_axi_wstrb_i);
+              value := s_axi_wdata_i;
               clear_done     := value(STATUS_DONE_BIT) = '1';
               clear_rejected := value(STATUS_REJECTED_BIT) = '1';
               clear_error    := value(STATUS_ERROR_BIT) = '1';
@@ -331,7 +318,7 @@ begin
         new_code     := exc_code_i;
         new_info     := exc_info_i;
         if instr_write then
-          value := merge(ZERO_WORD, s_axi_wdata_i, s_axi_wstrb_i);
+          value := s_axi_wdata_i;
           if running_i = '1' or unsigned(instr_pulse) /= 0 then
             set_rejected := true;
           elsif not legal_opcode(value) then
