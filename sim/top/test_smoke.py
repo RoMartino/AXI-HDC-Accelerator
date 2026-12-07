@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025-2026 Rocco Martino
-"""Smoke test of the cocotb environment: the identity registers read back the generics."""
+"""Smoke test of the cocotb environment: the identity registers read back the generics.
+
+The register tests follow the map of the hardware under test: the v1 map (``hdl/``), or the v2
+map of ``rtl/regmap.yaml`` (``hdcref.regmap``) when the ID register says so.
+"""
 
 import os
 
 import cocotb
 import numpy as np
-from hdc_tb import HdcEnv, regs
+from hdc_tb import HdcEnv, is_v2_hardware, regs
 from hdcref import ops
+from hdcref import regmap as rm
 
 
 @cocotb.test()
@@ -20,6 +25,17 @@ async def test_smoke_identity_registers(dut):
     dut._log.info("SIMD register = %d, SPM_NUM register = %d", simd, spm_num)
     assert simd == env.cfg.simd, f"0x2C reads {simd}, expected SIMD = {env.cfg.simd}"
     assert spm_num == env.cfg.spm_num, f"0x30 reads {spm_num}, expected {env.cfg.spm_num}"
+    if await is_v2_hardware(env):
+        cfg = env.cfg
+        version = await env.read_reg(rm.VERSION)
+        config = await env.read_reg(rm.CONFIG)
+        want = rm.pack_config(cfg.simd, cfg.spm_num, cfg.cb, cfg.aw,
+                              os.environ.get("HDC_PERF") == "true")
+        assert (rm.VERSION_MAJOR.get(version), rm.VERSION_MINOR.get(version),
+                rm.VERSION_PATCH.get(version)) == rm.HW_VERSION, f"VERSION {version:#010x}"
+        assert config == want, f"CONFIG reads {config:#010x}, expected {want:#010x}"
+        dut._log.info("v2: ID %#010x, VERSION %#010x, CONFIG %#010x", rm.ID_MAGIC_VALUE,
+                      version, config)
 
 
 @cocotb.test()
@@ -41,16 +57,79 @@ PLAIN = [regs.HVSIZE, regs.HVTYPE, regs.RS1, regs.RS2, regs.RD, regs.HVCLASS, re
 READ_ONLY = [regs.SIMD, regs.SPM_NUM] + sorted(regs.PERF_COUNTERS.values())
 
 
+def v2_words():
+    """(offset, read/write mask, value after reset or None) of the words of the v2 map.
+
+    INSTR (it issues an instruction when written) and STATUS (its W1C flags are checked by the
+    contract tests) are left out.
+    """
+    words = []
+    for reg in rm.REGISTERS:
+        if reg.name in ("INSTR", "STATUS"):
+            continue
+        fixed = None if reg.name.startswith("PERF_") else reg.reset   # PERF: running counters
+        words.append((reg.offset, reg.rw_mask, fixed))
+    return words
+
+
+async def v2_register_readback(dut, env: HdcEnv) -> None:
+    """v2: every word reads its reset value; read/write fields read back what was written.
+
+    The other bits and words keep their value (constants, generics, reserved words reading 0).
+    """
+    cfg = env.cfg
+    generic_value = {rm.SIMD: rm.pack_simd(cfg.simd), rm.SPM_NUM: rm.pack_spm_num(cfg.spm_num),
+                     rm.CONFIG: rm.pack_config(cfg.simd, cfg.spm_num, cfg.cb, cfg.aw,
+                                               os.environ.get("HDC_PERF") == "true")}
+    words = v2_words()
+    after_reset = {}
+    for off, _, fixed in words:
+        got = await env.read_reg(off)
+        want = generic_value.get(off, fixed)
+        if want is not None:
+            assert got == want, f"{off:#04x} reads {got:#010x} after reset, expected {want:#010x}"
+        after_reset[off] = got
+    assert await env.read_reg(rm.INSTR) == 0, "INSTR reads 0 after reset"
+    assert await env.read_reg(rm.STATUS) == 0, "STATUS reads 0 after reset"
+    for pattern in (0xA5A55A5A, 0x5A5AA5A5, 0xFFFFFFFF, 0x00000000):
+        for off, mask, fixed in words:
+            if off == rm.CONTROL:
+                pattern &= ~(rm.CONTROL_SOFT_RESET.mask() | rm.CONTROL_PERF_CLEAR.mask())
+            await env.write_reg(off, pattern)
+            got = await env.read_reg(off)
+            keep = after_reset[off] & ~mask
+            if fixed is not None or mask:
+                assert got == (pattern & mask) | keep, (f"{off:#04x}: wrote {pattern:#010x}, "
+                                                        f"read {got:#010x}")
+    for off, mask, _ in words:
+        if mask:
+            await env.write_reg(off, 0x1000_0000 | (off << 8) | off)
+    for off, mask, _ in words:
+        if mask:
+            want = (0x1000_0000 | (off << 8) | off) & mask
+            got = await env.read_reg(off)
+            assert got == want, f"{off:#04x} aliased: read {got:#010x}, expected {want:#010x}"
+    for off, mask, _ in words:
+        if mask:
+            await env.write_reg(off, 0)
+    dut._log.info("v2 map: %d words checked (%d with read/write fields)", len(words),
+                  sum(1 for _, m, _ in words if m))
+
+
 @cocotb.test()
 async def test_smoke_register_readback(dut):
-    """Every writable v1 register reads back what was written, without aliasing.
+    """Every writable register reads back what was written, without aliasing.
 
-    Not covered: INSTR (0x14) is a one-cycle strobe that reads 0 and starts an instruction when
-    written. Read-only registers (SIMD, SPM_NUM, the performance counters) keep their value when
-    written. All writable registers read 0 after the AXI reset.
+    v1: INSTR (0x14) is a one-cycle strobe that reads 0 and starts an instruction when written.
+    Read-only registers (SIMD, SPM_NUM, the performance counters) keep their value when
+    written. All writable registers read 0 after the AXI reset. v2: the map of
+    ``rtl/regmap.yaml`` (:func:`v2_register_readback`).
     """
     env = HdcEnv(dut)
     await env.start()
+    if await is_v2_hardware(env):
+        await v2_register_readback(dut, env)
+        return
     for off in PLAIN:
         got = await env.read_reg(off)
         assert got == 0, f"{off:#04x} reads {got:#010x} after reset, expected 0"

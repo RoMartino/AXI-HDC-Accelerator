@@ -87,9 +87,15 @@ V1_EXPECTED_FAILURES: Set[str] = {
 
 EXPECTED_FAILURES: Dict[str, Set[str]] = {
     "v1": V1_EXPECTED_FAILURES,
-    # P3 restructures rtl/ without changing behaviour: the v1 set, unchanged. P4 removes one
-    # name per fix, e.g. "v2": V1_EXPECTED_FAILURES - {"test_bug_A4_second_load_dropped"}.
-    "v2": set(V1_EXPECTED_FAILURES),
+    # rtl/: the v1 set minus the defects P4.2 has fixed (each fix removes its names).
+    "v2": V1_EXPECTED_FAILURES - {
+        # P4.2.1: operands captured at issue, STATUS, instructions written while busy rejected
+        "test_bug_A1_no_status_register",
+        "test_bug_A1_live_operands",
+        "test_bug_A1_back_to_back_dropped",
+        "test_bug_A7_perm_reads_live_rs2",
+        "test_bug_AS2_first_instr_after_axi_reset",
+    },
     # The lockstep harness (sim/lockstep) has the outputs of v1.
     "lockstep": set(V1_EXPECTED_FAILURES),
 }
@@ -116,8 +122,21 @@ SIMULATION_FATAL: Dict[str, Dict[str, str]] = {
 }
 
 
+PENDING_V2_OUTPUTS: Dict[str, Set[str]] = {
+    # Outputs of the v2 contract that rtl/ does not drive yet: the fix that adds one removes
+    # its name, and from then on the tests compare it (test_golden.py).
+    "v2": {"bundle overflow", "search distance"},
+}
+"""Status outputs (STATUS.overflow after BUNDLE, SEARCH_DIST) not implemented yet per RTL."""
+
+
 def rtl() -> str:
     return os.environ.get("HDC_RTL") or "v1"
+
+
+def pending_output(name: str) -> bool:
+    """True while the RTL under test does not drive the v2 status output ``name`` yet."""
+    return name in PENDING_V2_OUTPUTS.get(rtl(), set())
 
 
 def expected_to_fail(name: str) -> bool:

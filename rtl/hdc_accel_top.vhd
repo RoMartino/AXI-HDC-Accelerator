@@ -3,10 +3,11 @@
 --
 -- Top level of the accelerator IP: AXI4-Lite slave (register file) and AXI4-Stream in/out.
 --
--- P3 keeps the ports and generics of the v1 wrapper (hdl/HDC_HW_Accelerator_v1_0_wrapper.vhd),
--- including its two clock inputs, so that the design is a drop-in replacement for the v1 IP
--- and the v1 test bench drives it unchanged. Renaming the ports and moving to one clock is
--- P4 work (design section 6). The AXI protection inputs (awprot, arprot) are not used.
+-- The ports and generics are still those of the v1 wrapper (hdl/HDC_HW_Accelerator_v1_0_wrapper.vhd),
+-- including its two clock inputs; renaming the ports and moving to one clock is P4.2.9. The
+-- AXI protection inputs (awprot, arprot) are not used. done_hdc_o is STATUS.done (the interrupt
+-- with its enables comes in P4.2.8); busy_hdc_o is the busy of the core from the issue cycle to
+-- the last read (v1 timing), STATUS.busy also covers the last write of a PERM.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -66,18 +67,22 @@ end entity;
 
 architecture rtl of hdc_accel_top is
 
-  signal hvsize, rs1, rs2, rd, hvclass, rsize, wsize, interrupt : std_logic_vector(31 downto 0);
+  signal hvsize, rs1, rs2, rd, hvclass, rsize, wsize : std_logic_vector(31 downto 0);
   signal instr, instr_rep : std_logic_vector(7 downto 0);
+  signal status_busy, running, done_set : std_logic;
   signal perf_bundle, perf_bind, perf_sim, perf_clip, perf_perm, perf_search
     : std_logic_vector(31 downto 0);
 
 begin
 
-  -- Register file, in the AXI clock domain (P3 keeps the two clocks of v1; P4 unifies them).
+  -- Register file, in the AXI clock domain (two clocks until P4.2.9).
   u_regs : entity work.hdc_axil_regs
     generic map (
-      SIMD               => SIMD,
-      SPM_NUM            => SPM_NUM,
+      SIMD                => SIMD,
+      SPM_NUM             => SPM_NUM,
+      COUNTER_BITS        => COUNTER_BITS,
+      ADDR_WIDTH          => ADDR_WIDTH,
+      PERFORMANCE_COUNTER => PERFORMANCE_COUNTER,
       C_S_AXI_DATA_WIDTH => C_S00_AXI_DATA_WIDTH,
       C_S_AXI_ADDR_WIDTH => C_S00_AXI_ADDR_WIDTH)
     port map (
@@ -109,7 +114,10 @@ begin
       hvclass_o       => hvclass,
       rsize_o         => rsize,
       wsize_o         => wsize,
-      interrupt_o     => interrupt,
+      busy_i          => status_busy,
+      running_i       => running,
+      done_set_i      => done_set,
+      done_o          => done_hdc_o,
       perf_bundle_i   => perf_bundle,
       perf_bind_i     => perf_bind,
       perf_sim_i      => perf_sim,
@@ -137,7 +145,6 @@ begin
       hvclass_i         => hvclass,
       rsize_i           => rsize,
       wsize_i           => wsize,
-      interrupt_i       => interrupt,
       perf_bundle_o     => perf_bundle,
       perf_bind_o       => perf_bind,
       perf_sim_o        => perf_sim,
@@ -145,7 +152,9 @@ begin
       perf_perm_o       => perf_perm,
       perf_search_o     => perf_search,
       busy_o            => busy_hdc_o,
-      done_o            => done_hdc_o,
+      status_busy_o     => status_busy,
+      running_o         => running,
+      done_set_o        => done_set,
       load_store_busy_o => load_store_busy_o,
       s_axis_tdata_i    => s_axis_tdata,
       s_axis_tvalid_i   => s_axis_tvalid,

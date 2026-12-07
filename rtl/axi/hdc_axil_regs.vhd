@@ -1,33 +1,45 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Copyright (c) 2025-2026 Rocco Martino
 --
--- AXI4-Lite slave and register file of the accelerator (32 registers of 32 bits, offsets
--- 0x00-0x7C).
+-- AXI4-Lite slave and register file of the accelerator: the map of rtl/regmap.yaml (constants
+-- in the generated package hdc_regmap_pkg, documentation in docs/register-map.md).
 --
--- Register map of v1 (unchanged in P3; P4 generates it from rtl/regmap.yaml):
---   0x00 HVSIZE   0x04 HVTYPE (unused)   0x08 RS1   0x0C RS2   0x10 RD
---   0x14 INSTR    writing it issues the opcode: instr_o is high for one cycle and instr_rep_o
---                 keeps the value until the next write; reading it returns that pulse
---   0x18 HVCLASS  0x1C HDC_REQ (unused)  0x20 RSIZE  0x24 WSIZE  0x28 INTERRUPT
---   0x2C SIMD (read only)   0x30 SPM_NUM (read only)
---   0x34-0x48 performance counters (read only): bundle, bind, sim, clip, perm, search
---   0x4C-0x78 scratch registers   0x7C TEST (scratch)
+--   0x00 HVSIZE  0x08 RS1  0x0C RS2  0x10 RD  0x18 HVCLASS  0x20 RSIZE  0x24 WSIZE  0x7C TEST
+--                read/write operand registers
+--   0x14 INSTR   writing it issues an instruction: if the core is not running one the value is
+--                passed to the core as a one-cycle pulse (instr_o) and becomes the value INSTR
+--                reads (the last accepted opcode); if it is, the write is rejected: nothing
+--                changes except STATUS.rejected
+--   0x2C SIMD, 0x30 SPM_NUM, 0x4C ID, 0x50 VERSION, 0x54 CONFIG: read-only identity
+--   0x34-0x48 PERF_*: performance counters (read only)
+--   0x58 STATUS  busy (live) and the sticky flags done, error, overflow, rejected: set by the
+--                hardware, cleared by writing 1 (W1C); a flag set in the same cycle as a write
+--                that clears it stays set
+--   0x5C CONTROL irq_en_done, irq_en_error (read/write); soft_reset, perf_clear (P4.2.8/9)
+--   0x60 EXC_CODE, 0x64 SEARCH_DIST, 0x68 SEARCH_IDX, 0x6C EXC_INFO: read only (P4.2.3, P4.2.2)
+--   other words (HVTYPE 0x04, HDC_REQ 0x1C, INTERRUPT 0x28, 0x70-0x78): reserved, read 0
 --
--- Port of hdl/Controllers/axi_regs.vhd with the same behaviour cycle by cycle, including the
--- defects that P4 fixes: ARREADY does not wait for RVALID to be taken (audit A.8), the
--- responses are always OKAY. Removed because it drove nothing: the "test register written"
--- detector. The synchronous reset clears every register.
+-- Writes to read-only or reserved words are ignored. The AXI4-Lite channels are the v1 ones,
+-- defects included until P4.2.8: ARREADY does not wait for RVALID to be taken (audit A.8), the
+-- responses are always OKAY, byte strobes are honoured, and the slave decodes 7 address bits.
+-- The register file runs on the AXI clock; the core signals it reads (busy, done) come from the
+-- core clock, which the Zybo design ties to the same clock (P4.2.9 removes the second clock).
 
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
+use work.hdc_regmap_pkg.all;
+
 entity hdc_axil_regs is
   generic (
-    SIMD               : natural;
-    SPM_NUM            : natural;
-    C_S_AXI_DATA_WIDTH : integer := 32;
-    C_S_AXI_ADDR_WIDTH : integer := 7
+    SIMD                : natural;
+    SPM_NUM             : natural;
+    COUNTER_BITS        : natural;
+    ADDR_WIDTH          : natural;
+    PERFORMANCE_COUNTER : boolean;
+    C_S_AXI_DATA_WIDTH  : integer := 32;
+    C_S_AXI_ADDR_WIDTH  : integer := 7
   );
   port (
     -- AXI4-Lite slave
@@ -50,17 +62,21 @@ entity hdc_axil_regs is
     s_axi_rresp_o   : out std_logic_vector(1 downto 0);
     s_axi_rvalid_o  : out std_logic;
     s_axi_rready_i  : in  std_logic;
-    -- registers to the core (in P3 the core still reads them while it runs, as v1)
+    -- operand registers to the core (the core captures them when it accepts an instruction)
     hvsize_o        : out std_logic_vector(31 downto 0);
     rs1_o           : out std_logic_vector(31 downto 0);
     rs2_o           : out std_logic_vector(31 downto 0);
     rd_o            : out std_logic_vector(31 downto 0);
-    instr_o         : out std_logic_vector(7 downto 0);     -- one-cycle pulse of the opcode
-    instr_rep_o     : out std_logic_vector(7 downto 0);     -- opcode, held until the next write
+    instr_o         : out std_logic_vector(7 downto 0);     -- one-cycle pulse of an accepted opcode
+    instr_rep_o     : out std_logic_vector(7 downto 0);     -- last accepted opcode
     hvclass_o       : out std_logic_vector(31 downto 0);
     rsize_o         : out std_logic_vector(31 downto 0);
     wsize_o         : out std_logic_vector(31 downto 0);
-    interrupt_o     : out std_logic_vector(31 downto 0);
+    -- core status
+    busy_i          : in  std_logic;                        -- STATUS.busy
+    running_i       : in  std_logic;                        -- an accepted instruction runs
+    done_set_i      : in  std_logic;                        -- an instruction ended (pulse)
+    done_o          : out std_logic;                        -- STATUS.done
     -- performance counters from the core
     perf_bundle_i   : in  std_logic_vector(31 downto 0);
     perf_bind_i     : in  std_logic_vector(31 downto 0);
@@ -77,7 +93,10 @@ architecture rtl of hdc_axil_regs is
   constant OPT_MEM_ADDR_BITS : integer := 4;
 
   subtype word_t is std_logic_vector(C_S_AXI_DATA_WIDTH-1 downto 0);
-  type regs_t is array (0 to 31) of word_t;
+  type perf_t is array (REG_PERF_BUNDLE_INDEX to REG_PERF_SEARCH_INDEX) of word_t;
+
+  constant CONFIG_WORD : word_t :=
+    pack_config(SIMD, SPM_NUM, COUNTER_BITS, ADDR_WIDTH, PERFORMANCE_COUNTER);
 
   signal axi_awaddr  : std_logic_vector(C_S_AXI_ADDR_WIDTH-1 downto 0);
   signal axi_awready : std_logic;
@@ -93,18 +112,28 @@ architecture rtl of hdc_axil_regs is
   signal reg_wren    : std_logic;
   signal reg_rden    : std_logic;
   signal reg_out     : word_t;
+  signal widx        : natural range 0 to 2**(OPT_MEM_ADDR_BITS+1) - 1;
 
-  -- Writable registers, indexed by offset/4. Entries 11-18 (SIMD, SPM_NUM, performance
-  -- counters) are not stored here, and entry 5 (INSTR) is the pulse register below.
-  signal regs        : regs_t;
-  signal instr_pulse : word_t;                                -- v1 r_AXI_HDC_INSTR
-  signal instr_rep   : word_t;                                -- v1 r_AXI_HDC_INSTR_replicate
-  type perf_t is array (13 to 18) of word_t;
-  signal perf        : perf_t;                                -- performance counters 0x34-0x48
+  -- storage
+  signal hvsize, rs1, rs2, rd, hvclass, rsize, wsize, test : word_t;
+  signal control     : word_t;                                -- only the rw bits are stored
+  signal instr_pulse : word_t;                                -- accepted opcode, one cycle
+  signal instr_last  : word_t;                                -- last accepted opcode
+  signal st_done, st_rejected : std_logic;
+  signal perf        : perf_t;
 
-  function is_writable(i : natural) return boolean is
+  constant ZERO_WORD : word_t := (others => '0');
+
+  -- byte-strobed write of a register
+  function merge(old, data, strb : std_logic_vector) return std_logic_vector is
+    variable v : std_logic_vector(old'range) := old;
   begin
-    return (i <= 10 and i /= 5) or i >= 19;
+    for b in strb'range loop
+      if strb(b) = '1' then
+        v(8*b+7 downto 8*b) := data(8*b+7 downto 8*b);
+      end if;
+    end loop;
+    return v;
   end function;
 
 begin
@@ -157,33 +186,80 @@ begin
   end process;
 
   reg_wren <= axi_wready and s_axi_wvalid_i and axi_awready and s_axi_awvalid_i;
+  widx     <= to_integer(unsigned(axi_awaddr(ADDR_LSB + OPT_MEM_ADDR_BITS downto ADDR_LSB)));
 
-  -- Register writes (byte strobes honoured). The INSTR pulse register is cleared in every
-  -- cycle, also during reset; its copy keeps the opcode.
+  ---------------------------------------------------------------------------------------------
+  -- Register writes. INSTR: accepted only while the core is idle (and no pulse is in flight).
+  -- STATUS: the hardware sets the flags; a write of 1 clears them, but a set in the same cycle
+  -- wins.
+  ---------------------------------------------------------------------------------------------
   write_regs : process (s_axi_aclk_i)
-    variable idx : integer;
+    variable instr_write, clear_done, clear_rejected, set_rejected : boolean;
+    variable value : word_t;
   begin
     if rising_edge(s_axi_aclk_i) then
       instr_pulse <= (others => '0');
       if s_axi_aresetn_i = '0' then
-        for i in 0 to 31 loop
-          if is_writable(i) then
-            regs(i) <= (others => '0');
+        hvsize      <= REG_HVSIZE_RESET;
+        rs1         <= REG_RS1_RESET;
+        rs2         <= REG_RS2_RESET;
+        rd          <= REG_RD_RESET;
+        hvclass     <= REG_HVCLASS_RESET;
+        rsize       <= REG_RSIZE_RESET;
+        wsize       <= REG_WSIZE_RESET;
+        test        <= REG_TEST_RESET;
+        control     <= REG_CONTROL_RESET;
+        instr_last  <= REG_INSTR_RESET;
+        st_done     <= '0';
+        st_rejected <= '0';
+      else
+        instr_write    := false;
+        clear_done     := false;
+        clear_rejected := false;
+        if reg_wren = '1' then
+          case widx is
+            when REG_HVSIZE_INDEX  => hvsize  <= merge(hvsize, s_axi_wdata_i, s_axi_wstrb_i);
+            when REG_RS1_INDEX     => rs1     <= merge(rs1, s_axi_wdata_i, s_axi_wstrb_i);
+            when REG_RS2_INDEX     => rs2     <= merge(rs2, s_axi_wdata_i, s_axi_wstrb_i);
+            when REG_RD_INDEX      => rd      <= merge(rd, s_axi_wdata_i, s_axi_wstrb_i);
+            when REG_HVCLASS_INDEX => hvclass <= merge(hvclass, s_axi_wdata_i, s_axi_wstrb_i);
+            when REG_RSIZE_INDEX   => rsize   <= merge(rsize, s_axi_wdata_i, s_axi_wstrb_i);
+            when REG_WSIZE_INDEX   => wsize   <= merge(wsize, s_axi_wdata_i, s_axi_wstrb_i);
+            when REG_TEST_INDEX    => test    <= merge(test, s_axi_wdata_i, s_axi_wstrb_i);
+            when REG_CONTROL_INDEX =>
+              control <= merge(control, s_axi_wdata_i, s_axi_wstrb_i) and REG_CONTROL_RW_MASK;
+            when REG_INSTR_INDEX   =>
+              instr_write := true;
+            when REG_STATUS_INDEX  =>
+              value := merge(ZERO_WORD, s_axi_wdata_i, s_axi_wstrb_i);
+              clear_done     := value(STATUS_DONE_BIT) = '1';
+              clear_rejected := value(STATUS_REJECTED_BIT) = '1';
+            when others =>
+              null;                                         -- read-only or reserved
+          end case;
+        end if;
+        -- INSTR: accept or reject (an opcode pulse still in flight counts as running)
+        set_rejected := false;
+        if instr_write then
+          if running_i = '1' or unsigned(instr_pulse) /= 0 then
+            set_rejected := true;
+          else
+            value       := merge(ZERO_WORD, s_axi_wdata_i, s_axi_wstrb_i);
+            instr_pulse <= value;
+            instr_last  <= value;
           end if;
-        end loop;
-        instr_rep <= (others => '0');
-      elsif reg_wren = '1' then
-        idx := to_integer(unsigned(axi_awaddr(ADDR_LSB + OPT_MEM_ADDR_BITS downto ADDR_LSB)));
-        for b in 0 to C_S_AXI_DATA_WIDTH/8 - 1 loop
-          if s_axi_wstrb_i(b) = '1' then
-            if idx = 5 then
-              instr_pulse(8*b+7 downto 8*b) <= s_axi_wdata_i(8*b+7 downto 8*b);
-              instr_rep(8*b+7 downto 8*b)   <= s_axi_wdata_i(8*b+7 downto 8*b);
-            elsif is_writable(idx) then
-              regs(idx)(8*b+7 downto 8*b) <= s_axi_wdata_i(8*b+7 downto 8*b);
-            end if;
-          end if;
-        end loop;
+        end if;
+        -- sticky flags: set wins over clear
+        if done_set_i = '1' then
+          st_done <= '1';
+        elsif clear_done then
+          st_done <= '0';
+        end if;
+        if set_rejected then
+          st_rejected <= '1';
+        elsif clear_rejected then
+          st_rejected <= '0';
+        end if;
       end if;
     end if;
   end process;
@@ -207,7 +283,7 @@ begin
     end if;
   end process;
 
-  -- Read address (ARREADY does not look at RVALID: audit A.8, kept in P3).
+  -- Read address (ARREADY does not look at RVALID: audit A.8, fixed in P4.2.8).
   ar_channel : process (s_axi_aclk_i)
   begin
     if rising_edge(s_axi_aclk_i) then
@@ -244,15 +320,34 @@ begin
 
   -- Read multiplexer.
   read_mux : process (all)
-    variable idx : integer;
+    variable idx    : integer;
+    variable status : word_t;
   begin
+    status := (others => '0');
+    -- a flag set in this cycle reads 1 already: busy falls together with the rise of done
+    status(STATUS_BUSY_BIT)     := busy_i;
+    status(STATUS_DONE_BIT)     := st_done or done_set_i;
+    status(STATUS_REJECTED_BIT) := st_rejected;
     idx := to_integer(unsigned(axi_araddr(ADDR_LSB + OPT_MEM_ADDR_BITS downto ADDR_LSB)));
     case idx is
-      when 5      => reg_out <= instr_pulse;
-      when 11     => reg_out <= std_logic_vector(to_unsigned(SIMD, C_S_AXI_DATA_WIDTH));
-      when 12     => reg_out <= std_logic_vector(to_unsigned(SPM_NUM, C_S_AXI_DATA_WIDTH));
-      when 13 to 18 => reg_out <= perf(idx);
-      when others => reg_out <= regs(idx);
+      when REG_HVSIZE_INDEX  => reg_out <= hvsize;
+      when REG_RS1_INDEX     => reg_out <= rs1;
+      when REG_RS2_INDEX     => reg_out <= rs2;
+      when REG_RD_INDEX      => reg_out <= rd;
+      when REG_INSTR_INDEX   => reg_out <= instr_last;
+      when REG_HVCLASS_INDEX => reg_out <= hvclass;
+      when REG_RSIZE_INDEX   => reg_out <= rsize;
+      when REG_WSIZE_INDEX   => reg_out <= wsize;
+      when REG_SIMD_INDEX    => reg_out <= pack_simd(SIMD);
+      when REG_SPM_NUM_INDEX => reg_out <= pack_spm_num(SPM_NUM);
+      when REG_PERF_BUNDLE_INDEX to REG_PERF_SEARCH_INDEX => reg_out <= perf(idx);
+      when REG_ID_INDEX      => reg_out <= REG_ID_RESET;
+      when REG_VERSION_INDEX => reg_out <= REG_VERSION_RESET;
+      when REG_CONFIG_INDEX  => reg_out <= CONFIG_WORD;
+      when REG_STATUS_INDEX  => reg_out <= status;
+      when REG_CONTROL_INDEX => reg_out <= control;
+      when REG_TEST_INDEX    => reg_out <= test;
+      when others            => reg_out <= (others => '0');      -- reserved, or not yet driven
     end case;
   end process;
 
@@ -274,29 +369,27 @@ begin
   begin
     if rising_edge(s_axi_aclk_i) then
       if s_axi_aresetn_i = '0' then
-        for i in 13 to 18 loop
-          perf(i) <= (others => '0');
-        end loop;
+        perf <= (others => (others => '0'));
       else
-        perf(13) <= perf_bundle_i;
-        perf(14) <= perf_bind_i;
-        perf(15) <= perf_sim_i;
-        perf(16) <= perf_clip_i;
-        perf(17) <= perf_perm_i;
-        perf(18) <= perf_search_i;
+        perf(REG_PERF_BUNDLE_INDEX) <= perf_bundle_i;
+        perf(REG_PERF_BIND_INDEX)   <= perf_bind_i;
+        perf(REG_PERF_SIM_INDEX)    <= perf_sim_i;
+        perf(REG_PERF_CLIP_INDEX)   <= perf_clip_i;
+        perf(REG_PERF_PERM_INDEX)   <= perf_perm_i;
+        perf(REG_PERF_SEARCH_INDEX) <= perf_search_i;
       end if;
     end if;
   end process;
 
-  hvsize_o    <= regs(0);
-  rs1_o       <= regs(2);
-  rs2_o       <= regs(3);
-  rd_o        <= regs(4);
+  hvsize_o    <= hvsize;
+  rs1_o       <= rs1;
+  rs2_o       <= rs2;
+  rd_o        <= rd;
   instr_o     <= instr_pulse(7 downto 0);
-  instr_rep_o <= instr_rep(7 downto 0);
-  hvclass_o   <= regs(6);
-  rsize_o     <= regs(8);
-  wsize_o     <= regs(9);
-  interrupt_o <= regs(10);
+  instr_rep_o <= instr_last(7 downto 0);
+  hvclass_o   <= hvclass;
+  rsize_o     <= rsize;
+  wsize_o     <= wsize;
+  done_o      <= st_done;
 
 end architecture;

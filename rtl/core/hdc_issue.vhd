@@ -2,24 +2,34 @@
 -- Copyright (c) 2025-2026 Rocco Martino
 --
 -- Issue stage of the core: the INIT/EXEC state machine, the checks done when an instruction
--- starts, the bank decode of the operand addresses, the arming of the functional units, the
--- done flag and the command of the stream engines.
+-- starts, the capture of the operands, the bank decode of the operand addresses, the arming of
+-- the functional units, the end-of-instruction pulse and the command of the stream engines.
 --
 -- How an instruction starts (t0 = the cycle of the opcode pulse instr_i):
---   * in INIT the operands are checked combinationally on the live registers; if they pass,
---     the next state is EXEC. busy_o is high in t0 whatever the result;
+--   * in INIT the operands are checked combinationally on the registers; if they pass, the next
+--     state is EXEC and the operands are captured (HVSIZE, RS1, RS2, RD, HVCLASS and the
+--     opcode): from t1 to the end of the instruction the core sees only the captured copies
+--     (the *_o "view" outputs), so later writes to the registers cannot affect it (audit A.1);
+--   * busy_o is high in t0 whatever the result;
 --   * the functional unit of the opcode is armed (its enable is visible from t1);
---   * if a check fails the core stays in INIT with busy high and checks again in every
---     cycle (v1 audit A.3: the exception code exc_code_o is computed but not stored).
--- In EXEC the sequencer (hdc_sequencer) decides when the instruction ends.
+--   * the sequencer latches the banks of the operands from the combinational decode of t0;
+--   * if a check fails the core stays in INIT with busy high and checks again in every cycle
+--     (v1 audit A.3 and N5, fixed in P4.2.3: the exception code exc_code_o is computed but not
+--     stored).
+-- In EXEC the sequencer (hdc_sequencer) decides when the instruction ends. status_busy_o
+-- (STATUS.busy) is busy_o or EXEC, done_set_o pulses when it falls. running_o (EXEC) tells the
+-- register file to reject an INSTR write: an accepted instruction is running. The state where a
+-- failed check keeps the core waiting in INIT (A.3) is not an accepted instruction: as in v1 a
+-- new opcode replaces it, until P4.2.3 removes that state.
 --
--- P3 port, same behaviour as v1 cycle by cycle. Origin of the logic:
---   HDC_HW_Accelerator_v1_0_S00_AXI.vhd:505-629 (bank decode, transfer command, done FSM),
+-- Origin of the logic (v1):
+--   HDC_HW_Accelerator_v1_0_S00_AXI.vhd:505-579 (bank decode, transfer command),
 --   Controllers/exception_ctrl.vhd:139-219 (INIT checks) and :497 (busy),
 --   Controllers/pipeline_ctrl.vhd:203-280 (state and busy registers, FU enables),
 --   Controllers/exec_ctrl.vhd:178 (opcode latch).
 -- Removed because they never had an effect: the always-true guard of the FU enables
--- (pipeline_ctrl.vhd:254-256) and the second, identical busy register.
+-- (pipeline_ctrl.vhd:254-256) and the second, identical busy register. The v1 done flag
+-- (S00_AXI.vhd:593-629, cleared by INTERRUPT bit 1) is now STATUS.done in the register file.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -36,16 +46,23 @@ entity hdc_issue is
   port (
     clk_i          : in  std_logic;
     rst_ni         : in  std_logic;
-    -- register file (read live, as v1)
+    -- register file
     hvsize_i       : in  std_logic_vector(31 downto 0);
     rs1_i          : in  std_logic_vector(31 downto 0);
     rs2_i          : in  std_logic_vector(31 downto 0);
     rd_i           : in  std_logic_vector(31 downto 0);
+    hvclass_i      : in  std_logic_vector(31 downto 0);
     instr_i        : in  std_logic_vector(7 downto 0);              -- opcode pulse
-    instr_rep_i    : in  std_logic_vector(7 downto 0);              -- opcode, held
+    instr_rep_i    : in  std_logic_vector(7 downto 0);              -- last accepted opcode
     rsize_i        : in  std_logic_vector(31 downto 0);
     wsize_i        : in  std_logic_vector(31 downto 0);
-    interrupt_i    : in  std_logic_vector(31 downto 0);
+    -- operands as the core sees them: the registers in INIT, the captured copies in EXEC
+    hvsize_o       : out std_logic_vector(31 downto 0);
+    rs1_o          : out std_logic_vector(31 downto 0);
+    rs2_o          : out std_logic_vector(31 downto 0);
+    rd_o           : out std_logic_vector(31 downto 0);
+    hvclass_o      : out std_logic_vector(31 downto 0);
+    instr_rep_o    : out std_logic_vector(7 downto 0);
     -- from the sequencer: next state and busy while in EXEC
     seq_next_i     : in  std_logic_vector(1 downto 0);
     seq_busy_i     : in  std_logic;
@@ -54,13 +71,19 @@ entity hdc_issue is
     exec_o         : out std_logic;                                 -- EXEC and (pulse or busy_lat)
     busy_o         : out std_logic;                                 -- combinational busy
     busy_lat_o     : out std_logic;                                 -- busy of the previous cycle
+    status_busy_o  : out std_logic;                                 -- busy or EXEC (STATUS.busy)
+    running_o      : out std_logic;                                 -- EXEC: reject INSTR writes
+    done_set_o     : out std_logic;                                 -- status_busy_o fell (pulse)
     opcode_o       : out std_logic_vector(7 downto 0);              -- opcode latched in INIT
-    exc_code_o     : out std_logic_vector(31 downto 0);             -- not stored in v1 (A.3)
-    done_o         : out std_logic;                                 -- set at the end, cleared by INTERRUPT(1)
+    exc_code_o     : out std_logic_vector(31 downto 0);             -- not stored (P4.2.3)
     -- bank of each operand, registered (one-hot, zero when outside the scratchpad)
     rs1_bank_o     : out std_logic_vector(SPM_NUM-1 downto 0);
     rs2_bank_o     : out std_logic_vector(SPM_NUM-1 downto 0);
     rd_bank_o      : out std_logic_vector(SPM_NUM-1 downto 0);
+    -- the same, combinational (the sequencer latches them in the issue cycle)
+    rs1_dec_o      : out std_logic_vector(SPM_NUM-1 downto 0);
+    rs2_dec_o      : out std_logic_vector(SPM_NUM-1 downto 0);
+    rd_dec_o       : out std_logic_vector(SPM_NUM-1 downto 0);
     -- functional-unit enables
     bundle_en_o    : out std_logic;
     bind_en_o      : out std_logic;
@@ -99,12 +122,54 @@ architecture rtl of hdc_issue is
   signal bundle_en, bind_en, sim_en, clip_en, perm_en, search_en : std_logic := '0';
   signal bundle_en_n, bind_en_n, sim_en_n, clip_en_n, perm_en_n, search_en_n : std_logic := '0';
 
-  -- done flag
-  type done_state_t is (IDLE, DONE_ASSERTED);
-  signal done_state      : done_state_t := IDLE;
-  signal done_state_next : done_state_t;
+  -- operand capture (P4.2.1): loaded when an instruction is accepted, seen by the core in EXEC
+  signal accept                                     : std_logic;
+  signal cap_hvsize, cap_rs1, cap_rs2, cap_rd, cap_hvclass : std_logic_vector(31 downto 0);
+  signal cap_opcode                                 : std_logic_vector(7 downto 0);
+  signal v_hvsize, v_rs1, v_rs2, v_rd, v_hvclass    : std_logic_vector(31 downto 0);
+  signal v_instr_rep                                : std_logic_vector(7 downto 0);
+
+  -- end of an instruction
+  signal status_busy, status_busy_lat : std_logic;
 
 begin
+
+  -- What the core sees: the registers while idle (INIT), the captured operands while it runs.
+  v_hvsize    <= hvsize_i    when state = HDC_INIT else cap_hvsize;
+  v_rs1       <= rs1_i       when state = HDC_INIT else cap_rs1;
+  v_rs2       <= rs2_i       when state = HDC_INIT else cap_rs2;
+  v_rd        <= rd_i        when state = HDC_INIT else cap_rd;
+  v_hvclass   <= hvclass_i   when state = HDC_INIT else cap_hvclass;
+  v_instr_rep <= instr_rep_i when state = HDC_INIT else cap_opcode;
+  hvsize_o    <= v_hvsize;
+  rs1_o       <= v_rs1;
+  rs2_o       <= v_rs2;
+  rd_o        <= v_rd;
+  hvclass_o   <= v_hvclass;
+  instr_rep_o <= v_instr_rep;
+
+  accept <= '1' when state = HDC_INIT and next_state = HDC_EXEC else '0';
+
+  capture : process (clk_i, rst_ni)
+  begin
+    if rst_ni = '0' then
+      cap_hvsize  <= (others => '0');
+      cap_rs1     <= (others => '0');
+      cap_rs2     <= (others => '0');
+      cap_rd      <= (others => '0');
+      cap_hvclass <= (others => '0');
+      cap_opcode  <= (others => '0');
+    elsif rising_edge(clk_i) then
+      if accept = '1' then
+        cap_hvsize  <= hvsize_i;
+        cap_rs1     <= rs1_i;
+        cap_rs2     <= rs2_i;
+        cap_rd      <= rd_i;
+        cap_hvclass <= hvclass_i;
+        cap_opcode  <= instr_rep_i;
+      end if;
+    end if;
+  end process;
 
   state_o     <= state;
   busy_o      <= busy;
@@ -114,6 +179,9 @@ begin
   rs1_bank_o  <= rs1_bank;
   rs2_bank_o  <= rs2_bank;
   rd_bank_o   <= rd_bank;
+  rs1_dec_o   <= id_rs1;
+  rs2_dec_o   <= id_rs2;
+  rd_dec_o    <= id_rd;
   bundle_en_o <= bundle_en;
   bind_en_o   <= bind_en;
   sim_en_o    <= sim_en;
@@ -122,27 +190,28 @@ begin
   search_en_o <= search_en;
 
   ---------------------------------------------------------------------------------------------
-  -- Bank decode of RS1, RS2, RD (bank = address >> ADDR_WIDTH). RS2 and RD are not decoded in
-  -- the cycle of a MEMLD/MEMSTR pulse. Everything is zero while the opcode register is zero.
+  -- Bank decode of RS1, RS2, RD (bank = address >> ADDR_WIDTH), on the operands the core sees.
+  -- RS2 and RD are not decoded in the cycle of a MEMLD/MEMSTR pulse. Everything is zero while
+  -- the opcode is zero.
   ---------------------------------------------------------------------------------------------
   decode : process (all)
   begin
     id_rs1 <= (others => '0');
     id_rs2 <= (others => '0');
     id_rd  <= (others => '0');
-    if unsigned(instr_rep_i) /= 0 then
+    if unsigned(v_instr_rep) /= 0 then
       for i in 0 to SPM_NUM-1 loop
-        if rs1_i(31 downto ADDR_WIDTH) >= std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i)) and
-           rs1_i(31 downto ADDR_WIDTH) <  std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i+1)) then
+        if v_rs1(31 downto ADDR_WIDTH) >= std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i)) and
+           v_rs1(31 downto ADDR_WIDTH) <  std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i+1)) then
           id_rs1(i) <= '1';
         end if;
         if instr_i(HVMEMLD_bit_position) /= '1' and instr_i(HVMEMSTR_bit_position) /= '1' then
-          if rs2_i(31 downto ADDR_WIDTH) >= std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i)) and
-             rs2_i(31 downto ADDR_WIDTH) <  std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i+1)) then
+          if v_rs2(31 downto ADDR_WIDTH) >= std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i)) and
+             v_rs2(31 downto ADDR_WIDTH) <  std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i+1)) then
             id_rs2(i) <= '1';
           end if;
-          if rd_i(31 downto ADDR_WIDTH)  >= std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i)) and
-             rd_i(31 downto ADDR_WIDTH)  <  std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i+1)) then
+          if v_rd(31 downto ADDR_WIDTH)  >= std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i)) and
+             v_rd(31 downto ADDR_WIDTH)  <  std_logic_vector(unsigned(SPM_STRT_ADDR(31 downto ADDR_WIDTH)) + (i+1)) then
             id_rd(i) <= '1';
           end if;
         end if;
@@ -157,7 +226,7 @@ begin
       rs2_bank <= (others => '0');
       rd_bank  <= (others => '0');
     elsif rising_edge(clk_i) then
-      if unsigned(instr_rep_i) /= 0 then
+      if unsigned(v_instr_rep) /= 0 then
         rs1_bank <= id_rs1;
         rs2_bank <= id_rs2;
         rd_bank  <= id_rd;
@@ -196,7 +265,7 @@ begin
                 (unsigned(rs2_i(31 downto ADDR_WIDTH)) > SPM_NUM - 1) or
                 (unsigned(rd_i(31 downto ADDR_WIDTH))  > SPM_NUM - 1) then
             code := ILLEGAL_ADDRESS_EXCEPT_CODE;
-          elsif rs1_bank = rs2_bank and unsigned(rs1_bank) /= 0 and unsigned(rs2_bank) /= 0
+          elsif id_rs1 = id_rs2 and unsigned(id_rs1) /= 0 and unsigned(id_rs2) /= 0
                 and unsigned(instr_i) /= 8 then
             code := READ_SAME_SCARTCHPAD_EXCEPT_CODE;
           elsif ovf_rs1(ADDR_WIDTH) = '1' then
@@ -235,17 +304,26 @@ begin
   state_reg : process (clk_i, rst_ni)
   begin
     if rst_ni = '0' then
-      state    <= HDC_INIT;
-      busy_lat <= '0';
-      opcode   <= (others => '0');
+      state           <= HDC_INIT;
+      busy_lat        <= '0';
+      opcode          <= (others => '0');
+      status_busy_lat <= '0';
     elsif rising_edge(clk_i) then
-      state    <= next_state;
-      busy_lat <= busy;
+      state           <= next_state;
+      busy_lat        <= busy;
+      status_busy_lat <= status_busy;
       if state = HDC_INIT then
         opcode <= instr_rep_i;                                       -- re-latched in every INIT cycle
       end if;
     end if;
   end process;
+
+  -- STATUS.busy: from the issue cycle to the last cycle in EXEC (PERM writes its last row
+  -- after busy_o has fallen). The end of an instruction is the falling edge.
+  status_busy   <= '1' when busy = '1' or state = HDC_EXEC else '0';
+  status_busy_o <= status_busy;
+  done_set_o    <= status_busy_lat and not status_busy;
+  running_o     <= '1' when state = HDC_EXEC else '0';
 
   ---------------------------------------------------------------------------------------------
   -- Functional-unit enables: armed in INIT by the opcode pulse, cleared when the core is not
@@ -303,35 +381,6 @@ begin
       search_en <= search_en_n;
     end if;
   end process;
-
-  ---------------------------------------------------------------------------------------------
-  -- Done flag: set when busy falls, cleared by writing bit 1 of INTERRUPT.
-  ---------------------------------------------------------------------------------------------
-  done_next : process (all)
-  begin
-    done_state_next <= done_state;
-    case done_state is
-      when IDLE =>
-        if busy_lat = '1' and busy = '0' then
-          done_state_next <= DONE_ASSERTED;
-        end if;
-      when DONE_ASSERTED =>
-        if interrupt_i(1) = '1' then
-          done_state_next <= IDLE;
-        end if;
-    end case;
-  end process;
-
-  done_reg : process (clk_i, rst_ni)
-  begin
-    if rst_ni = '0' then
-      done_state <= IDLE;
-    elsif rising_edge(clk_i) then
-      done_state <= done_state_next;
-    end if;
-  end process;
-
-  done_o <= '1' when done_state = DONE_ASSERTED else '0';
 
   ---------------------------------------------------------------------------------------------
   -- Stream engine command: bank of RS1 (combinational decode), address, size, direction.

@@ -23,10 +23,12 @@ from .protocol import (
     Status,
     V1SafeProtocol,
     V2Protocol,
+    is_v2_hardware,
     make_protocol,
 )
 
 __all__ = ["CLOCK_PERIOD_NS", "PORTS", "Allocator", "HdcConfig", "HdcEnv", "HdcTimeout",
            "InstrRecord",
            "Mismatch", "Ports", "Protocol", "ProtocolError", "SpmModel", "Status",
-           "V1SafeProtocol", "V2Protocol", "make_protocol", "ports_for_rtl", "regs"]
+           "V1SafeProtocol", "V2Protocol", "is_v2_hardware", "make_protocol", "ports_for_rtl",
+           "regs"]

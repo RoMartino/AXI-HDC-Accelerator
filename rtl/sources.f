@@ -4,6 +4,7 @@
 # VHDL-2008 sources of the accelerator, relative to rtl/, in compilation order.
 # Read by sim/Makefile and by the synthesis scripts. Comment lines start with '#'.
 hdc_pkg.vhd
+hdc_regmap_pkg.vhd
 mem/hdc_spm_bank.vhd
 mem/hdc_spm.vhd
 mem/hdc_stream_if.vhd

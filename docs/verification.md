@@ -45,14 +45,10 @@ make -C sim unit                     # unit tests of the functional units (secti
 make -C sim ci                       # CI-reduced suite (< 10 minutes on one core)
 make -C sim -j4 full                 # every suite on every configuration (section 4)
 make -C sim report                   # one line per JUnit file
-make -C sim fuzz                     # register fuzzer on the lockstep harness (section 10.1)
-make -C sim lockstep                 # fuzzer, characterisation and bugs on the harness
-make -C sim lockstep-selftest        # the lockstep checker must catch an injected fault
-make -C sim -j3 gate                 # the check of every P3 step (self-test + lockstep, 2 configs)
 make -C sim lint                     # GHDL -Wall on rtl/; any warning fails
-make -C sim fuzz-batch               # fuzzer seeds 1-50 on the gate configurations, coverage
-make -C sim mutants                  # mutation test of the verification (section 10.2)
 make -C sim bsc                      # BSC algebra on the top level (section 12)
+make -C sim contract RTL=v2          # the v2 control contract on the top level (section 13)
+make -C sim regs RTL=v2              # unit tests of the register file (section 13)
 make -C sim lockres                  # characterisation on the results-only harness (section 10.4)
 make -C sim lockres-selftest         # the results checker must catch an injected fault
 make -C sim -j2 gate-p4              # the check of every P4.2 commit up to the removal of pi
@@ -235,7 +231,12 @@ turns the run red. A run of a single test (`TESTCASE=...`) is not counted.
 ## 10. The restructured RTL: lockstep harness, fuzzer, mutation test (P3)
 
 P3 rewrote the RTL into `rtl/` (one entity per file, docs/microarchitecture.md) without changing
-its behaviour, cycle by cycle. The evidence:
+its behaviour, cycle by cycle. The cycle-by-cycle harness, the fuzzer and the mutation test of
+this section were retired by the first fix of P4.2 (P4.2.1), which changes `rtl/` on purpose:
+their make targets (`fuzz`, `lockstep`, `lockstep-selftest`, `gate`, `fuzz-batch`, `mutants`,
+`lockstep-full`) run at commit `d9bbd04`, the last commit before that fix; the files stay in
+`sim/lockstep/` until P9.3 removes `hdl/`. From P4.2.1 the reference is the results-only harness
+of section 10.4. The evidence of P3:
 
 * every suite of this page runs on `rtl/` with `RTL=v2`, with the same expected failures as v1;
 * the **lockstep harness** `sim/lockstep/hdc_lockstep.vhd` runs `hdl/` (compiled into library
@@ -486,7 +487,27 @@ ten rules fail: the five BUNDLE rules (π, A.13), PERM with `k >= R` (A.7) and w
 (AS1), SEARCH with one row per class (N2), right after another instruction (N1, N3, A.2) and
 with D > 8192 (A.2). The fix of each defect removes its names in the same commit.
 
-## 13. To be completed
+## 13. The v2 control contract (`sim/top/test_contract.py`, `sim/unit/v2/test_regs_v2.py`)
+
+`make -C sim contract RTL=v2` checks on the top level, through AXI as software would, the parts
+of the contract of `rtl/regmap.yaml` that P4.2 adds; it runs on v2 hardware only (recognised by
+the ID register). `make -C sim regs RTL=v2` runs the register file alone, with an AXI4-Lite
+driver that lines a register write up with a status pulse of the core in the same clock cycle
+(the "set wins over clear" rule of the sticky flags cannot be timed through the AXI master).
+Each test enters with the fix that implements its part:
+
+| Fix | Tests |
+|---|---|
+| P4.2.1 | `test_contract_status_done_w1c`, `test_contract_busy_visible_after_write_response`, `test_contract_reject_while_busy`, `test_contract_operands_captured`; `test_regs_done_sticky_set_wins`, `test_regs_instr_accept_and_reject` |
+
+The bug reproductions (section 7) and the BSC suite (section 12) also run on v2 hardware with
+`V1SafeProtocol`: it recognises v2 by the ID register, then reads STATUS and the exception and
+search registers for `status()` and does not write INTERRUPT (reserved in v2).
+`PENDING_V2_OUTPUTS` in `sim/cocotb/hdc_tb/bugs.py` lists the status outputs `rtl/` does not
+drive yet (BUNDLE overflow, SEARCH distance): the golden-vector test counts them as not
+observed until the fix that adds them removes the name.
+
+## 14. To be completed
 
 * v2 protocol (`V2Protocol`, STATUS register): P4.
 * xsim: the same top-level regression on the Zybo configuration, and the post-synthesis netlist

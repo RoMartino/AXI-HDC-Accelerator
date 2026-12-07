@@ -11,10 +11,12 @@
 --     address and the data (the FU result, or for PERM the row just read);
 --   * the end of the instruction (next state, busy).
 --
--- P3 port, same behaviour as v1 cycle by cycle, including the defects that P4 fixes: some
--- registers are read live (opcode, RS2, RD, HVSIZE), the SEARCH state is not cleared, PERM does
--- not reduce k modulo the rows, and the "halt/recover" path (a write due while RD decodes to no
--- bank, reachable only by rewriting registers during an instruction). Origin of the logic:
+-- P3 port of v1, with the defects that P4 fixes one by one. Since P4.2.1 the operands come from
+-- hdc_issue, which shows the registers while the core is idle and the operands captured at
+-- issue while it runs, and the banks are latched from the decode of the issue cycle; the "halt/
+-- recover" path of v1 (a write due while RD decodes to no bank, reachable only by rewriting RD
+-- during an instruction) cannot fire any more and is removed in P4.2.10. Still as v1: the SEARCH
+-- state is not cleared, PERM does not reduce k modulo the rows. Origin of the logic:
 --   Controllers/exec_ctrl.vhd:85-397 (registers; without the opcode latch, now in hdc_issue),
 --   Controllers/exception_ctrl.vhd:221-489 (EXEC branch),
 --   Controllers/pipeline_ctrl.vhd:167-203 (grant delay, read strobes, PERM strobes, halt latch),
@@ -46,7 +48,7 @@ entity hdc_sequencer is
   port (
     clk_i          : in  std_logic;
     rst_ni         : in  std_logic;
-    -- register file (read live, as v1)
+    -- operands (hdc_issue: the registers in INIT, the captured operands in EXEC)
     hvsize_i       : in  std_logic_vector(31 downto 0);
     hvclass_i      : in  std_logic_vector(31 downto 0);
     rs1_i          : in  std_logic_vector(31 downto 0);
@@ -61,6 +63,9 @@ entity hdc_sequencer is
     rs1_bank_i     : in  std_logic_vector(SPM_NUM-1 downto 0);
     rs2_bank_i     : in  std_logic_vector(SPM_NUM-1 downto 0);
     rd_bank_i      : in  std_logic_vector(SPM_NUM-1 downto 0);
+    rs1_dec_i      : in  std_logic_vector(SPM_NUM-1 downto 0);      -- the same, combinational
+    rs2_dec_i      : in  std_logic_vector(SPM_NUM-1 downto 0);
+    rd_dec_i       : in  std_logic_vector(SPM_NUM-1 downto 0);
     bundle_en_i    : in  std_logic;
     bind_en_i      : in  std_logic;
     sim_en_i       : in  std_logic;
@@ -223,7 +228,7 @@ begin
         v_wb := '1';
       end if;
       if instr_rep_i(HVPERM_bit_position) = '1' and (perm_s1 = '1' or recover_state = '1') then
-        v_wb := '1';                                                -- PERM: the live opcode
+        v_wb := '1';                                                -- PERM: opcode of hdc_issue
       end if;
       if opcode_i(HVSEARCH_bit_position) = '1' and
          ((search_wr_i = '1' and HVSIZE_WRITE(ADDR_WIDTH-1 downto 0) > ZERO_AW) or recover_state = '1') then
@@ -381,9 +386,9 @@ begin
             AXI_RD_lat <= rd_i(ADDR_WIDTH-1 downto 0);
           end if;
 
-          rs1_sc <= rs1_bank_i;
-          rs2_sc <= rs2_bank_i;
-          rd_sc  <= rd_bank_i;
+          rs1_sc <= rs1_dec_i;                                      -- banks of the issue cycle
+          rs2_sc <= rs2_dec_i;
+          rd_sc  <= rd_dec_i;
 
           -- bytes to write
           if instr_rep_i(HVBUNDLE_bit_position) = '1' then
@@ -415,7 +420,7 @@ begin
         when HDC_EXEC =>
           recover_state <= recover_wires;
 
-          rs1_sc <= rs1_bank_i;                                     -- re-latched every cycle (live)
+          rs1_sc <= rs1_bank_i;                                     -- re-latched (constant in EXEC)
           rs2_sc <= rs2_bank_i;
           rd_sc  <= rd_bank_i;
 
@@ -427,7 +432,7 @@ begin
             -- write side
             if wb_ready = '1' then
               if instr_rep_i(HVPERM_bit_position) = '1' then
-                -- PERM: back to RD after the row that ends at the wrap point (live RS2)
+                -- PERM: back to RD after the row that ends at the wrap point (RS2 = k)
                 if HVSIZE_READ_lat = std_logic_vector(resize((SIMD_RD_BYTES) * (unsigned(rs2_i)), HVSIZE_READ_lat'length)) then
                   AXI_RD_lat <= rd_i(ADDR_WIDTH-1 downto 0);
                 else

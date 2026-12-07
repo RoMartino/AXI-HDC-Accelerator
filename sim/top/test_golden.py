@@ -33,6 +33,8 @@ from typing import Dict, Iterator, List, Tuple
 import cocotb
 import numpy as np
 from hdc_tb import Allocator, HdcEnv, Mismatch
+from hdc_tb.bugs import pending_output
+from hdcref import regmap as rm
 from hdcref import vectors
 
 REPO = Path(os.environ.get("HDC_REPO") or Path(__file__).resolve().parents[2])
@@ -161,6 +163,11 @@ async def check_status_outputs(env: HdcEnv, where: str, op: str, expected,
     st = await env.status()
     if st is None:
         key = f"{op.upper()} {names[op]} (no status register on v1)"
+        unobserved[key] = unobserved.get(key, 0) + 1
+        return
+    await env.write_reg(rm.STATUS, rm.BY_NAME["STATUS"].w1c_mask)     # sticky flags
+    if pending_output(f"{op} {names[op]}"):
+        key = f"{op.upper()} {names[op]} (not in this RTL yet)"
         unobserved[key] = unobserved.get(key, 0) + 1
         return
     if op == "bundle" and bool(st.overflow) != bool(expected["overflow"]):

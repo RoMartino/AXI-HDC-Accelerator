@@ -29,6 +29,11 @@ The test bench samples the ``busy_hdc_o`` port during the wait only to *measure*
 each instruction (``cycles_v1.json``) and to check that the computed wait was long enough; the
 protocol never uses it to decide anything.
 
+On v2 hardware (recognised, as software does, by the ID register; P4.2.1 on) the same sequences
+run, except that INTERRUPT is not written (a reserved word in v2) and :meth:`status` reads
+STATUS, EXC_CODE, EXC_INFO, SEARCH_DIST and SEARCH_IDX. This is how the bug reproductions and
+the characterisation keep running unchanged on ``rtl/`` while P4.2 fixes the defects one by one.
+
 :class:`V2Protocol` is the STATUS-register protocol of v2. Its register fields are decided in
 P4.1 (``rtl/regmap.yaml`` -> ``hdcref.regmap``); P4 completes it.
 """
@@ -71,6 +76,35 @@ class Status:
     rejected: bool
     exception_code: int = 0
     distance: Optional[int] = None
+    exception_info: int = 0
+    search_index: Optional[int] = None
+
+    @classmethod
+    async def read(cls, env: HdcEnv) -> Status:
+        """Read the v2 status registers.
+
+        STATUS first, then EXC_CODE and EXC_INFO (which a later W1C of STATUS.error would
+        clear), SEARCH_DIST and SEARCH_IDX.
+        """
+        from hdcref import regmap as rm
+        word = await env.read_reg(rm.STATUS)
+        return cls(busy=bool(rm.STATUS_BUSY.get(word)), done=bool(rm.STATUS_DONE.get(word)),
+                   error=bool(rm.STATUS_ERROR.get(word)),
+                   overflow=bool(rm.STATUS_OVERFLOW.get(word)),
+                   rejected=bool(rm.STATUS_REJECTED.get(word)),
+                   exception_code=await env.read_reg(rm.EXC_CODE),
+                   exception_info=await env.read_reg(rm.EXC_INFO),
+                   distance=await env.read_reg(rm.SEARCH_DIST),
+                   search_index=await env.read_reg(rm.SEARCH_IDX))
+
+
+async def is_v2_hardware(env: HdcEnv) -> bool:
+    """Recognise a v2 accelerator the way software does: by the magic number in ID.
+
+    On v1 the word is a scratch register that reads 0 after the AXI reset.
+    """
+    from hdcref import regmap as rm
+    return await env.read_reg(rm.ID) == rm.ID_MAGIC_VALUE
 
 
 @dataclass
@@ -118,6 +152,9 @@ class Protocol:
         """Wait, the protocol's way, for an instruction issued by hand to finish."""
         raise NotImplementedError
 
+    async def clear_done(self, env: HdcEnv) -> None:
+        """What the driver writes after an instruction to acknowledge it (nothing by default)."""
+
 
 class V1SafeProtocol(Protocol):
     """The v1 driver sequences, under the conditions in which v1 works (see module doc)."""
@@ -133,12 +170,30 @@ class V1SafeProtocol(Protocol):
         self.wait_margin = wait_margin
         self.reset_cycles = reset_cycles
         self.record_perf = record_perf
+        self.v2_hw = False
 
     async def init(self, env: HdcEnv) -> None:
-        """Refuse a top level without a busy port: the computed waits are checked against it."""
+        """Refuse a top level without a busy port: the computed waits are checked against it.
+
+        Then recognise v2 hardware (ID register): it has STATUS and no INTERRUPT register.
+        """
         if env.busy is None:
             raise ProtocolError("V1SafeProtocol needs the busy port of the top level: without it "
                                 "a wait that is too short, or a stuck core, would go unnoticed")
+        self.v2_hw = await is_v2_hardware(env)
+
+    async def status(self, env: HdcEnv) -> Optional[Status]:
+        """STATUS and the exception registers on v2 hardware, None on v1."""
+        return await Status.read(env) if self.v2_hw else None
+
+    async def clear_done(self, env: HdcEnv) -> None:
+        """What the v1 driver writes after every instruction: INTERRUPT = 0x2, then 0x1.
+
+        INTERRUPT is reserved in v2, so nothing is written there.
+        """
+        if not self.v2_hw:
+            await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_CLEAR_DONE)
+            await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_ENABLE)
 
     # --- computed waits ------------------------------------------------------------------------
     def wait_cycles(self, cfg, op: str, d: int, classes: int = 0) -> int:
@@ -192,8 +247,7 @@ class V1SafeProtocol(Protocol):
             env.stream.push(words)
         drained = await env.stream.wait_input_idle(
             env.cycles_to_ns(self.transfer_cycles(cfg, nbytes, env.stream.valid_gaps)))
-        await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_CLEAR_DONE)
-        await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_ENABLE)
+        await self.clear_done(env)
         if self.reset_after_transfer:
             await env.reset()
         if not drained:
@@ -237,8 +291,7 @@ class V1SafeProtocol(Protocol):
         if still_busy:
             raise HdcTimeout(f"{op.upper()} (D={d}, rd={rd:#x}, rs1={rs1:#x}, rs2={rs2:#x}) "
                              f"still busy after the computed wait of {wait} cycles")
-        await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_CLEAR_DONE)
-        await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_ENABLE)
+        await self.clear_done(env)
         if self.record_perf and op in regs.PERF_COUNTERS:
             record.perf_cycles = await env.read_reg(regs.PERF_COUNTERS[op])
         return record
@@ -292,4 +345,4 @@ def make_protocol(name: str, **kwargs) -> Protocol:
 
 
 __all__: List[str] = ["HdcTimeout", "InstrRecord", "Protocol", "ProtocolError", "Status",
-                      "V1SafeProtocol", "V2Protocol", "make_protocol", "rows_of"]
+                      "V1SafeProtocol", "V2Protocol", "is_v2_hardware", "make_protocol", "rows_of"]

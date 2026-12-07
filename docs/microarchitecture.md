@@ -2,9 +2,10 @@
 <!-- Copyright (c) 2025-2026 Rocco Martino -->
 # Microarchitecture
 
-**Status: P3 done (3 December 2026), review fixes 7 December 2026.** `rtl/` is the
-restructured RTL: one entity per file (section 2.2), with exactly the behaviour of the v1 RTL
-in `hdl/`, cycle by cycle, defects included (section 6). This page describes v1 as measured in simulation (section 3), where every
+**Status: P3 done (3 December 2026), review fixes 7 December 2026; P4.2 in progress (section
+11 lists the fixes so far, each with what it changed in the structure and the timing).** Up to
+P3 `rtl/` was the restructured RTL: one entity per file (section 2.2), with exactly the
+behaviour of the v1 RTL in `hdl/`, cycle by cycle, defects included (section 6). This page describes v1 as measured in simulation (section 3), where every
 piece of v1 went (section 4), the interface of the functional units (section 5), how the
 restructuring was done and checked (sections 6 and 7), and the timing work ahead (section 8).
 P4 corrects the defects; from then on the page becomes the reference for the v2 timing: cycles
@@ -22,6 +23,7 @@ Contents:
 8. [Timing: paths that will limit 100 MHz and where the pipeline stages go](#8-timing-paths-that-will-limit-100-mhz-and-where-the-pipeline-stages-go)
 9. [Risks](#9-risks)
 10. [Open points for P4](#10-open-points-for-p4)
+11. [P4.2: the fixes, one by one](#11-p42-the-fixes-one-by-one)
 
 ## 1. Terms
 
@@ -796,3 +798,52 @@ already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isola
   reference and is not run; it is deleted with `hdl/` in P9.3.
 * The out-of-context synthesis does not see the block design; one implementation run through the
   P5 flow on `rtl/` remains to be done (P5.5).
+
+## 11. P4.2: the fixes, one by one
+
+Each P4.2 commit fixes one defect of the audit (list and order in the P4.2 report). This section
+says, per fix, what changed in the structure and in the timing; the sections above describe the
+v1 behaviour that P3 ported. Order of the commits: P4.2.1, P4.2.3, P4.2.4, P4.2.2, then P4.2.5 to
+P4.2.10 (the reason is in the P4.2 report).
+
+### 11.1 P4.2.1: operands captured at issue, STATUS, instructions rejected while busy
+
+```
+ hdc_axil_regs ── HVSIZE RS1 RS2 RD HVCLASS (registers) ─────────────┐
+   │  INSTR write: running? ── yes ──> STATUS.rejected (sticky)       │ live
+   │                └─ no ───> instr pulse + INSTR read value         ▼
+   │                                                     hdc_issue: view = INIT ? live : captured
+   │  STATUS.busy  <── status_busy (busy or EXEC)           │ capture at accept (INIT -> EXEC)
+   │  STATUS.done  <── done_set (status_busy falls)         ▼
+   └──────────────────────────────────────────────── sequencer, FUs, decode see only the view
+```
+
+* **Capture.** `hdc_issue` loads HVSIZE, RS1, RS2, RD, HVCLASS and the opcode into capture
+  registers in the cycle it accepts an instruction (INIT with the next state EXEC). From the
+  next cycle to the end of the instruction every consumer (bank decode, sequencer, the CLIP
+  threshold, the SIM partial-row mask) sees the captured copies; in INIT it sees the registers,
+  as v1 (that keeps every v1 behaviour that depends on what the idle core loads, for example N1
+  and N3, until their own fix).
+* **Banks of the issue cycle.** The sequencer latches the banks of RS1, RS2, RD from the
+  combinational decode of the issue cycle instead of the decode registered one cycle earlier;
+  the READ_SAME_SCRATCHPAD check uses the same decode. Before, the first instruction after an AXI
+  reset (the registered decode still zero) read its first row from no bank (AS2) and skipped the
+  READ_SAME check.
+* **STATUS.** `busy` = the core busy of v1 or the state EXEC (it also covers the last write of a
+  PERM, which v1 makes after its busy has fallen); `done` is set when it falls and shows in the
+  same cycle, so a read never sees `busy` = 0 and `done` = 0 for an instruction that ended;
+  `rejected` is set by an INSTR write while an accepted instruction runs (EXEC). The flags are
+  sticky and W1C, a set in the cycle of the clearing write wins (unit test
+  `sim/unit/v2/test_regs_v2.py`). The v1 done flag of `hdc_issue` (cleared by INTERRUPT bit 1)
+  is gone: `done_hdc_o` is STATUS.done until P4.2.8 adds the interrupt enables.
+* **Register map.** `hdc_axil_regs` now decodes the map of `rtl/regmap.yaml` through the
+  generated `hdc_regmap_pkg`: ID, VERSION, CONFIG, STATUS, CONTROL (enable bits stored), INSTR
+  reads the last accepted opcode; HVTYPE, HDC_REQ, INTERRUPT and 0x70-0x78 are reserved (read 0,
+  writes ignored); EXC_CODE, EXC_INFO, SEARCH_DIST and SEARCH_IDX read 0 until P4.2.3 and
+  P4.2.2. The AXI channels are still those of v1 (A.8, fixed in P4.2.8).
+* **The A.3 waiting state is not "running".** When a check fails, v1 keeps the core in INIT with
+  busy high and re-checks the registers in every cycle (A.3, N5). An INSTR write in that state is
+  accepted and replaces the waiting instruction, as in v1: rejection applies to accepted
+  instructions only. P4.2.3 removes the waiting state.
+* **Timing.** No change to the cycles of any instruction; the halt/recover path of v1 (§3.12
+  point 5) needs RD rewritten during an instruction and can no longer fire (removed in P4.2.10).

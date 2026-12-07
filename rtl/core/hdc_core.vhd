@@ -7,8 +7,8 @@
 -- SEARCH chains two functional units: hdc_fu_sim computes the distance of each class and
 -- hdc_fu_search keeps the nearest one, so the popcount is not duplicated.
 --
--- P3: the core still reads the register file while an instruction runs (v1 behaviour); P4
--- captures the operands at issue.
+-- hdc_issue captures the operands when it accepts an instruction (P4.2.1): while the
+-- instruction runs, nothing else in the core reads the register file.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -37,7 +37,6 @@ entity hdc_core is
     hvclass_i         : in  std_logic_vector(31 downto 0);
     rsize_i           : in  std_logic_vector(31 downto 0);
     wsize_i           : in  std_logic_vector(31 downto 0);
-    interrupt_i       : in  std_logic_vector(31 downto 0);
     perf_bundle_o     : out std_logic_vector(31 downto 0);
     perf_bind_o       : out std_logic_vector(31 downto 0);
     perf_sim_o        : out std_logic_vector(31 downto 0);
@@ -45,8 +44,10 @@ entity hdc_core is
     perf_perm_o       : out std_logic_vector(31 downto 0);
     perf_search_o     : out std_logic_vector(31 downto 0);
     -- status
-    busy_o            : out std_logic;
-    done_o            : out std_logic;
+    busy_o            : out std_logic;                  -- v1 busy (issue cycle to last read)
+    status_busy_o     : out std_logic;                  -- STATUS.busy
+    running_o         : out std_logic;                  -- an accepted instruction runs
+    done_set_o        : out std_logic;                  -- an instruction ended (pulse)
     load_store_busy_o : out std_logic;
     -- AXI4-Stream
     s_axis_tdata_i    : in  std_logic_vector(32*SIMD-1 downto 0);
@@ -70,6 +71,9 @@ architecture rtl of hdc_core is
   signal opcode                                    : std_logic_vector(7 downto 0);
   signal exc_code                                  : std_logic_vector(31 downto 0);  -- not stored (v1); P4.2.3
   signal rs1_bank, rs2_bank, rd_bank               : std_logic_vector(SPM_NUM-1 downto 0);
+  signal rs1_dec, rs2_dec, rd_dec                  : std_logic_vector(SPM_NUM-1 downto 0);
+  signal c_hvsize, c_rs1, c_rs2, c_rd, c_hvclass   : std_logic_vector(31 downto 0);
+  signal c_instr_rep                               : std_logic_vector(7 downto 0);
   signal bundle_en, bind_en, sim_en, clip_en, perm_en, search_en : std_logic;
   signal seq_next                                  : std_logic_vector(1 downto 0);
   signal seq_busy                                  : std_logic;
@@ -106,13 +110,16 @@ begin
     generic map (SPM_NUM => SPM_NUM, ADDR_WIDTH => ADDR_WIDTH, SIMD => SIMD)
     port map (
       clk_i => clk_i, rst_ni => rst_ni,
-      hvsize_i => hvsize_i, rs1_i => rs1_i, rs2_i => rs2_i, rd_i => rd_i,
+      hvsize_i => hvsize_i, rs1_i => rs1_i, rs2_i => rs2_i, rd_i => rd_i, hvclass_i => hvclass_i,
       instr_i => instr_i, instr_rep_i => instr_rep_i, rsize_i => rsize_i, wsize_i => wsize_i,
-      interrupt_i => interrupt_i,
+      hvsize_o => c_hvsize, rs1_o => c_rs1, rs2_o => c_rs2, rd_o => c_rd, hvclass_o => c_hvclass,
+      instr_rep_o => c_instr_rep,
       seq_next_i => seq_next, seq_busy_i => seq_busy,
       state_o => state, exec_o => exec, busy_o => busy, busy_lat_o => busy_lat,
-      opcode_o => opcode, exc_code_o => exc_code, done_o => done_o,
+      status_busy_o => status_busy_o, running_o => running_o, done_set_o => done_set_o,
+      opcode_o => opcode, exc_code_o => exc_code,
       rs1_bank_o => rs1_bank, rs2_bank_o => rs2_bank, rd_bank_o => rd_bank,
+      rs1_dec_o => rs1_dec, rs2_dec_o => rs2_dec, rd_dec_o => rd_dec,
       bundle_en_o => bundle_en, bind_en_o => bind_en, sim_en_o => sim_en,
       clip_en_o => clip_en, perm_en_o => perm_en, search_en_o => search_en,
       strm_start_o => strm_start,
@@ -126,10 +133,11 @@ begin
                  COUNTER_BITS => COUNTER_BITS)
     port map (
       clk_i => clk_i, rst_ni => rst_ni,
-      hvsize_i => hvsize_i, hvclass_i => hvclass_i, rs1_i => rs1_i, rs2_i => rs2_i, rd_i => rd_i,
-      instr_rep_i => instr_rep_i,
+      hvsize_i => c_hvsize, hvclass_i => c_hvclass, rs1_i => c_rs1, rs2_i => c_rs2, rd_i => c_rd,
+      instr_rep_i => c_instr_rep,
       state_i => state, exec_i => exec, busy_lat_i => busy_lat, opcode_i => opcode,
       rs1_bank_i => rs1_bank, rs2_bank_i => rs2_bank, rd_bank_i => rd_bank,
+      rs1_dec_i => rs1_dec, rs2_dec_i => rs2_dec, rd_dec_i => rd_dec,
       bundle_en_i => bundle_en, bind_en_i => bind_en, sim_en_i => sim_en,
       clip_en_i => clip_en, perm_en_i => perm_en,
       next_state_o => seq_next, busy_o => seq_busy,
@@ -167,7 +175,7 @@ begin
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
       clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => clip_en, sel_i => clip_sel,
-      valid_i => clip_valid, last_i => '0', scalar_i => rs2_i,      -- N: live RS2 (v1)
+      valid_i => clip_valid, last_i => '0', scalar_i => c_rs2,      -- N: RS2 captured at issue
       a_i => rdata0, b_i => rdata1, result_o => clip_res, valid_o => clip_wr, done_o => open,
       v1_stall_i => stall, v1_replay_i => replay);
 
@@ -179,7 +187,7 @@ begin
       a_i => rdata0, b_i => rdata1, result_o => sim_res, valid_o => sim_wr, done_o => open,
       v1_stall_i => stall, v1_replay_i => replay, v1_rd_done_i => rd_done,
       v1_class_end_i => class_end, v1_search_i => opcode(HVSEARCH_bit_position),
-      v1_hvsize_i => hvsize_i,
+      v1_hvsize_i => c_hvsize,
       dist_valid_o => dist_valid, dist_end_o => dist_end, dist_last_o => dist_last,
       dist_index_o => dist_index, v1_last_s2_o => dist_last_s2);
 

@@ -74,16 +74,6 @@ TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM
                 -gPERFORMANCE_COUNTER=$(PERF)
 PROTOCOL     ?= v1safe
 LAYOUT       ?= v1
-else ifeq ($(RTL),lockstep)
-# lockstep = hdl/ (library hdc_v1) and rtl/ side by side, compared at every clock edge
-# (sim/lockstep/hdc_lockstep.vhd). The harness outputs are those of v1.
-TOP_SOURCES  := $(RTL_SOURCES) $(SIM_DIR)/lockstep/hdc_lockstep.vhd
-TOP_LEVEL    := hdc_lockstep
-TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
-                -gPERFORMANCE_COUNTER=$(PERF)
-EXTRA_LIBS   := VHDL_SOURCES_hdc_v1="$(V1_SOURCES)"
-PROTOCOL     ?= v1safe
-LAYOUT       ?= v1
 else ifeq ($(RTL),lockres)
 # lockres = hdl/ (library hdc_v1) and rtl/ compared on their results only, at the end of every
 # instruction (sim/lockstep/hdc_lockstep_results.vhd, docs/verification.md section 10.4): the
@@ -96,7 +86,7 @@ EXTRA_LIBS   := VHDL_SOURCES_hdc_v1="$(V1_SOURCES)"
 PROTOCOL     ?= v1safe
 LAYOUT       ?= v1
 else
-$(error RTL=$(RTL) is not defined; use v1 (hdl/), v2 (rtl/), lockstep or lockres (both))
+$(error RTL=$(RTL) is not defined; use v1 (hdl/), v2 (rtl/) or lockres (both))
 endif
 
 CFG := s$(SIMD)_cb$(CB)_aw$(AW)
@@ -115,7 +105,7 @@ define cocotb_run
 	  HDC_SIMD=$(SIMD) HDC_CB=$(CB) HDC_AW=$(AW) HDC_SPM_NUM=$(SPM_NUM) HDC_RTL=$(RTL) \
 	  HDC_PROTOCOL=$(PROTOCOL) HDC_LAYOUT=$(LAYOUT) HDC_CASES=$(CASES) HDC_SUITE=$(1) HDC_PERF=$(PERF) \
 	  RANDOM_SEED=$(SEED) TESTCASE=$(TESTCASE) HDC_FUZZ_ACTIONS=$(FUZZ_ACTIONS) \
-	  HDC_LOCKSTEP_SELFTEST=$(if $(filter fuzzself lockres_fault,$(1)),1,0) \
+	  HDC_LOCKSTEP_SELFTEST=$(if $(filter lockres_fault,$(1)),1,0) \
 	  > $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log 2>&1; \
 	rc=$$?; end=$$(date +%s); \
 	echo "    $$((end - start)) s, log $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log"; \
@@ -123,8 +113,8 @@ define cocotb_run
 	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
 endef
 
-.PHONY: help smoke char bugs golden bsc unit ci full report cycles clean fuzz lockstep lockstep-selftest fuzz-selftest gate lint lockstep-full hdl-unchanged fuzz-batch mutants \
-        lockres lockres-selftest gate-p4 \
+.PHONY: help smoke char bugs golden bsc unit ci full report cycles clean lint hdl-unchanged \
+        lockres lockres-selftest gate-p4 contract regs \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
 help:
@@ -147,6 +137,14 @@ golden:
 # operation must obey, checked through AXI on the top level and bit-exact against hdcref.
 bsc:
 	$(call cocotb_run,bsc,$(TOP_LEVEL),test_bsc_algebra,$(SIM_DIR)/unit/v2,$(TOP_SOURCES),$(TOP_GENERICS))
+
+# The v2 control contract on the top level (sim/top/test_contract.py; v2 hardware only) and the
+# unit tests of the register file (sim/unit/v2/test_regs_v2.py).
+contract:
+	$(call cocotb_run,contract,$(TOP_LEVEL),test_contract,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
+
+regs:
+	$(call cocotb_run,regs,hdc_axil_regs,test_regs_v2,$(SIM_DIR)/unit/v2,$(REPO)/rtl/hdc_regmap_pkg.vhd $(REPO)/rtl/axi/hdc_axil_regs.vhd,-gSIMD=$(SIMD) -gSPM_NUM=$(SPM_NUM) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gPERFORMANCE_COUNTER=$(PERF))
 
 # --- results-only lockstep (P4.2, docs/verification.md section 10.4) --------------------------
 #   lockres            characterisation on the results-only harness (hdl/ and rtl/ compared at
@@ -174,41 +172,12 @@ endif
 gate-p4: hdl-unchanged lockres-selftest $(addprefix lockres@,$(GATE_MATRIX))
 	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
 
-# --- lockstep (P3): hdl/ and rtl/ side by side ----------------------------------------------
-#   fuzz               register fuzzer on the harness (always built with RTL=lockstep)
-#   lockstep           fuzzer, characterisation and bug reproductions on the harness
-#   lockstep-selftest  the checker must detect a fault injected into rtl/ only
-#   gate               the check of every P3 integration step (see GATE_MATRIX)
-#   fuzz-batch         fuzzer seeds SEEDS_FIRST..SEEDS_LAST on GATE_MATRIX, with coverage
-#   mutants            mutation test: every mutant of rtl/ must be caught
-#   lockstep-full      the lockstep suites on every configuration of the matrix
-FUZZ_ACTIONS ?= 400
-fuzz:
-ifneq ($(RTL),lockstep)
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile fuzz RTL=lockstep
-else
-	$(call cocotb_run,fuzz,$(TOP_LEVEL),test_lockstep_fuzz,$(SIM_DIR)/lockstep,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=true)
-endif
-
-lockstep:
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile fuzz RTL=lockstep
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile char RTL=lockstep
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile bugs RTL=lockstep
-
-lockstep@%:
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile lockstep $(call cfg_args,$*)
-
-lockstep-selftest:
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile fuzz-selftest RTL=lockstep
-
-fuzz-selftest: TESTCASE = test_lockstep_self_check
-fuzz-selftest:
-	$(call cocotb_run,fuzzself,$(TOP_LEVEL),test_lockstep_fuzz,$(SIM_DIR)/lockstep,$(TOP_SOURCES),$(TOP_GENERICS) -gSTOP_ON_MISMATCH=false -gSELF_TEST=true)
-
-# Gate of every P3 integration step: checker self-test, then fuzzer, characterisation and bug
-# reproductions on the harness, on a small and on the Zybo configuration.
-gate: hdl-unchanged lockstep-selftest $(addprefix lockstep@,$(GATE_MATRIX))
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
+# --- cycle-by-cycle lockstep of P3 (retired) -----------------------------------------------
+# The harness that compared hdl/ and rtl/ at every clock edge (sim/lockstep/hdc_lockstep.vhd,
+# with its register fuzzer, fuzz_batch.sh and mutate.py) proved the P3 restructuring. From
+# P4.2.1 rtl/ differs from v1 on purpose and that harness no longer elaborates against it; its
+# targets (fuzz, lockstep, gate, fuzz-batch, mutants, lockstep-full) run at commit d9bbd04, the
+# last commit before the first fix. The files stay until P9.3 removes hdl/.
 
 # The lockstep reference must be the released v1: hdl/ identical to the tag v1.0.0, with no
 # file that git does not track (untracked or ignored files are listed by ls-files -o).
@@ -217,17 +186,6 @@ hdl-unchanged:
 	  test -z "$$(git -C $(REPO) ls-files -o -- hdl/)" && echo "hdl/ identical to v1.0.0" || \
 	  { echo "hdl/ differs from v1.0.0 or has untracked files: the lockstep reference is not v1"; \
 	    git -C $(REPO) ls-files -o -- hdl/; exit 1; }
-
-# A batch of fuzzer runs with coverage (sim/lockstep/fuzz_batch.sh; SEEDS_FIRST..SEEDS_LAST on
-# GATE_MATRIX, BATCH_ACTIONS actions each) and the mutation test of the verification
-# (sim/lockstep/mutate.py: every mutant of rtl/ must be caught).
-SEEDS_FIRST   ?= 1
-SEEDS_LAST    ?= 50
-BATCH_ACTIONS ?= 2000
-fuzz-batch:
-	CONFIGS="$(GATE_MATRIX)" ACTIONS=$(BATCH_ACTIONS) $(SIM_DIR)/lockstep/fuzz_batch.sh $(SEEDS_FIRST) $(SEEDS_LAST)
-mutants:
-	$(PYTHON) $(SIM_DIR)/lockstep/mutate.py
 
 # --- unit tests of the v1 functional units (P2.5) ----------------------------------------------
 V1_PKG := $(REPO)/hdl/Packages/HDC_PKG.vhd
@@ -285,10 +243,6 @@ smoke@%:
 
 # The functional units do not depend on ADDR_WIDTH: AW 16 only.
 UNIT_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16,s$(s)_cb$(c)_aw16))
-
-# The lockstep suites on every configuration of the matrix.
-lockstep-full: lockstep-selftest $(addprefix lockstep@,$(MATRIX))
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
 
 # Every suite on every configuration. The cycle file is rebuilt at the end because parallel
 # char runs may each have merged a partial view.

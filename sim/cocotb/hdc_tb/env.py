@@ -142,10 +142,6 @@ class HdcEnv:
         if self._started:
             return
         self._started = True
-        harness_rows = _handle(self.dut, "checked_rows_o")
-        if harness_rows is not None:      # results-only lockstep harness: show its progress
-            self.dut._log.info("results harness: %d rows and %d output beats compared so far",
-                               int(harness_rows.value), int(self.dut.stream_beats_o.value))
         cocotb.start_soon(Clock(self.clk, self.period_ns, units="ns").start())
         if self.axi_clk is not None:
             self._axi_clock_task = cocotb.start_soon(
@@ -158,6 +154,10 @@ class HdcEnv:
         if self.axi_rst_n is not None:
             self.axi_rst_n.value = 1
         await self.clocks(8)
+        harness_rows = _handle(self.dut, "checked_rows_o")
+        if harness_rows is not None:      # results-only lockstep harness: show its progress
+            self.dut._log.info("results harness: %d rows and %d output beats compared so far",
+                               int(harness_rows.value), int(self.dut.stream_beats_o.value))
         await self.protocol.init(self)
 
     async def set_axi_clock(self, period_ns: float) -> None:

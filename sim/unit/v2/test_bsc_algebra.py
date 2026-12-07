@@ -39,7 +39,7 @@ import math
 from typing import List, Sequence
 
 import numpy as np
-from hdc_tb import Allocator, HdcEnv
+from hdc_tb import Allocator, HdcEnv, is_v2_hardware
 from hdc_tb.bsc import bsc_test, check_expected_names, rule
 from hdcref import ops
 
@@ -134,11 +134,6 @@ async def majority_on_rtl(env: HdcEnv, acc_addr: int, hv_addrs: Sequence[int], r
     await bundle_n(env, acc_addr, hv_addrs, d)
     await env.clip(rd, acc_addr, len(hv_addrs), d)
     return await read(env, rd, hv_bytes(d))
-
-
-async def is_v2_hardware(env: HdcEnv) -> bool:
-    """True when the hardware has the v2 STATUS register (scalar operands are not addresses)."""
-    return await env.status() is not None
 
 
 # --- BIND -------------------------------------------------------------------------------------
