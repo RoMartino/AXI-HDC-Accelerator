@@ -41,6 +41,10 @@ package hdc_pkg is
   -- Width of the similarity accumulators and of the SIM result (v1: fixed at 32).
   constant SIMILARITY_BITS : natural := 32;
 
+  -- Cycles from a scratchpad read request to the row in the read register (RAM + register).
+  -- The read strobes of the sequencer and the bundle RS2 step derive from it.
+  constant SPM_READ_LATENCY : positive := 2;
+
   -- One-hot opcodes: bit positions in the INSTR register.
   constant HDC_UNIT_INSTR_SET_SIZE : natural := 8;
   constant HVBIND_bit_position     : natural := 0;

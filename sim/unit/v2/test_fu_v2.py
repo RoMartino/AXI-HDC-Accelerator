@@ -30,7 +30,7 @@ COMMON = dict(start_i=0, en_i=0, sel_i=0, valid_i=0, last_i=0, scalar_i=0, a_i=0
               v1_stall_i=0, v1_replay_i=0)
 EXTRA = {
     "sim": dict(v1_rd_done_i=0, v1_class_end_i=0, v1_search_i=0, v1_hvsize_i=4 * SIMD),
-    "search": dict(v1_rd_done_i=0, v1_class_end_i=0),
+    "search": dict(v1_rd_done_i=0, v1_last_s2_i=0),
 }
 INPUTS = dict(COMMON, **EXTRA.get(FU, {}))
 
@@ -233,8 +233,10 @@ if FU == "sim":
 async def test_search_cycle_model(dut):
     """3000 random cycles against a cycle model of the v1 search path.
 
-    At the clock edge of cycle t the compare uses: the enable of cycle t-2, the row strobe,
-    class end and class index of cycle t-3, and the stall, replay and distance of cycle t.
+    The inputs come from hdc_fu_sim already aligned with the distance on a_i: at the clock edge
+    of cycle t the compare uses the strobe, class end and class index of cycle t, the enable of
+    cycle t-2, and the stall and replay of cycle t. After that edge the write strobe is the
+    strobe of cycle t-1 gated by the "last" tag of cycle t.
     """
     rng = random.Random(cocotb.RANDOM_SEED)
     bench = UnitBench(dut, INPUTS)
@@ -243,17 +245,21 @@ async def test_search_cycle_model(dut):
     best, index = 8192, 0
     for cycle in range(3000):
         v = dict(en_i=int(rng.random() < 0.9), valid_i=int(rng.random() < 0.7),
-                 v1_class_end_i=int(rng.random() < 0.4), scalar_i=rng.randrange(0, 64),
+                 last_i=int(rng.random() < 0.4), scalar_i=rng.randrange(0, 64),
                  a_i=rng.randrange(0, 9000), v1_stall_i=int(rng.random() < 0.05),
-                 v1_replay_i=int(rng.random() < 0.05))
+                 v1_replay_i=int(rng.random() < 0.05), v1_rd_done_i=int(rng.random() < 0.5),
+                 v1_last_s2_i=int(rng.random() < 0.5))
         hist.append(v)
         await bench.step(**v)
-        if cycle >= 3:
-            en2, old = hist[-3]["en_i"], hist[-4]
-            if (not v["v1_stall_i"] and en2 and (old["valid_i"] or v["v1_replay_i"])
-                    and old["v1_class_end_i"] and best > v["a_i"]):
-                best, index = v["a_i"], old["scalar_i"]
-        assert bench.get("result_o") & MASK32 == index, f"cycle {cycle}"
+        if cycle >= 2:
+            en2 = hist[-3]["en_i"]
+            if (not v["v1_stall_i"] and en2 and (v["valid_i"] or v["v1_replay_i"])
+                    and v["last_i"] and best > v["a_i"]):
+                best, index = v["a_i"], v["scalar_i"]
+        assert bench.get("result_o") & MASK32 == index, f"cycle {cycle}: best index"
+        if cycle >= 1:
+            want = hist[-2]["valid_i"] & hist[-1]["v1_rd_done_i"]
+            assert bench.get("valid_o") == want, f"cycle {cycle}: write strobe"
         await bench.next()
 
 
@@ -263,16 +269,12 @@ async def test_search_first_minimum(dut):
     bench = UnitBench(dut, INPUTS)
     await bench.start()
     distances = [500, 300, 300, 410, 299, 299]
-    # class m ends at cycle t_m: valid and class_end then, its distance on a_i three cycles later
-    plan = {}
+    for _ in range(3):                                   # the enable needs two cycles
+        await bench.step(en_i=1)
+        await bench.next()
     for m, dist in enumerate(distances):
-        plan.setdefault(2 * m, {}).update(valid_i=1, v1_class_end_i=1, scalar_i=m)
-        plan.setdefault(2 * m + 3, {}).update(a_i=dist)
-    for t in range(2 * len(distances) + 6):
-        v = dict(en_i=1, valid_i=0, v1_class_end_i=0, scalar_i=0, a_i=0)
-        v.update(plan.get(t, {}))
-        if "a_i" not in plan.get(t, {}):
-            v["a_i"] = 9999
-        await bench.step(**v)
+        await bench.step(en_i=1, valid_i=1, last_i=1, scalar_i=m, a_i=dist)
+        await bench.next()
+        await bench.step(en_i=1, valid_i=0, last_i=0, a_i=9999)
         await bench.next()
     assert bench.get("result_o") & MASK32 == 4, "first class at distance 299"

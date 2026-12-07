@@ -8,9 +8,11 @@
 -- reads one class after the other, and the lane sums restart after the last row of each
 -- class; hdc_fu_search takes the distance from result_o.
 --
--- Uniform FU interface (docs/microarchitecture.md section 5). Latency 3 after the last row:
--- one input register (the v1 "Marco P" retiming register), the accumulation, the lane sum
--- and its register.
+-- Pipeline: S1 input register (the v1 "Marco P" retiming register), S2 lane sums, S3 total
+-- distance (result_o). Every row carries tags through the same three stages: its strobe, the
+-- end of its SEARCH class, "last row of the instruction" and the class index. The tags at S3
+-- describe the distance in result_o: the SIM write strobe (valid_o) and everything
+-- hdc_fu_search needs come from them, so a stage added here moves the strobes with the data.
 --
 -- Port of v1: hdl/FUs/similarity_unit.vhd, the SIM/SEARCH operands of
 -- Controllers/mappings.vhd:194-204, the SIM stage 2 of Controllers/pipeline_ctrl.vhd:175-181
@@ -37,7 +39,7 @@ entity hdc_fu_sim is
     sel_i          : in  std_logic;                               -- operand gate (SIM or SEARCH)
     valid_i        : in  std_logic;                               -- v1 sim_stage_1_en
     last_i         : in  std_logic;                               -- unused in P3
-    scalar_i       : in  std_logic_vector(31 downto 0);           -- unused
+    scalar_i       : in  std_logic_vector(31 downto 0);           -- SEARCH class index of the row
     a_i            : in  std_logic_vector(32*SIMD-1 downto 0);    -- rs1 row
     b_i            : in  std_logic_vector(32*SIMD-1 downto 0);    -- rs2 row
     result_o       : out std_logic_vector(32*SIMD-1 downto 0);    -- distance in word 0
@@ -48,7 +50,13 @@ entity hdc_fu_sim is
     v1_rd_done_i   : in  std_logic;                               -- v1 HVSIZE_READ_lat = 0
     v1_class_end_i : in  std_logic;                               -- v1 AMSIZE_READ_lat = 0
     v1_search_i    : in  std_logic;                               -- latched opcode is SEARCH
-    v1_hvsize_i    : in  std_logic_vector(31 downto 0)            -- live HVSIZE register
+    v1_hvsize_i    : in  std_logic_vector(31 downto 0);           -- live HVSIZE register
+    -- tags of the distance in result_o (stage S3), for hdc_fu_search
+    dist_valid_o   : out std_logic;                               -- a row reached the distance
+    dist_end_o     : out std_logic;                               -- it closed a SEARCH class
+    dist_last_o    : out std_logic;                               -- v1: rows of the instruction all read
+    dist_index_o   : out std_logic_vector(31 downto 0);           -- its class index
+    v1_last_s2_o   : out std_logic                                -- the "last" tag one stage earlier
   );
 end entity;
 
@@ -58,13 +66,17 @@ architecture rtl of hdc_fu_sim is
   constant ROW_BYTE : natural := 4*SIMD;
 
   signal op0, op1         : std_logic_vector(ROW-1 downto 0);       -- gated operands
-  -- input retiming registers (v1 "Marco P"; like v1 they have no initial value)
+  -- S1: input register (v1 "Marco P"; like v1 these registers have no initial value)
   signal op0_r, op1_r     : std_logic_vector(ROW-1 downto 0);
   signal en_r, valid_r    : std_logic;
   signal class_end_r      : std_logic;
-  -- write-back strobes (stage2 comes from the v1 pipeline controller, initial value '0')
-  signal stage2           : std_logic := '0';
-  signal stage2_r, stage2_r2 : std_logic;
+  signal last_r           : std_logic;
+  signal index_r          : std_logic_vector(31 downto 0);
+  -- tags at S2 (lane sums) and S3 (distance)
+  signal valid_s2, end_s2, last_s2 : std_logic;
+  signal index_s2         : std_logic_vector(31 downto 0);
+  signal valid_s3, end_s3, last_s3 : std_logic;
+  signal index_s3         : std_logic_vector(31 downto 0);
   -- datapath
   signal lanes            : std_logic_vector(SIMILARITY_BITS*SIMD-1 downto 0) := (others => '0');
   signal lanes_next       : std_logic_vector(SIMILARITY_BITS*SIMD-1 downto 0) := (others => '0');
@@ -103,6 +115,8 @@ begin
     end if;
   end process;
 
+  -- S1 input register and the tag pipeline. Reset values: no row, and "class end" (v1 resets
+  -- its delayed AMSIZE copies to 0, which reads as the end of a class).
   retime : process (clk_i, rst_ni)
   begin
     if rst_ni = '0' then
@@ -110,23 +124,33 @@ begin
       op1_r       <= (others => '0');
       en_r        <= '0';
       valid_r     <= '0';
-      class_end_r <= '1';                    -- v1 resets the AMSIZE copy to 0, i.e. "class end"
-      stage2      <= '0';
-      stage2_r    <= '0';
-      stage2_r2   <= '0';
+      class_end_r <= '1';
+      last_r      <= '0';
+      index_r     <= (others => '0');
+      valid_s2    <= '0';
+      end_s2      <= '1';
+      last_s2     <= '0';
+      index_s2    <= (others => '0');
+      valid_s3    <= '0';
+      end_s3      <= '1';
+      last_s3     <= '0';
+      index_s3    <= (others => '0');
     elsif rising_edge(clk_i) then
       op0_r       <= op0;
       op1_r       <= op1;
       en_r        <= en_i;
       valid_r     <= valid_i;
       class_end_r <= v1_class_end_i;
-      if v1_rd_done_i = '1' then             -- the row in this cycle is the last one
-        stage2 <= valid_i;
-      else
-        stage2 <= '0';
-      end if;
-      stage2_r    <= stage2;
-      stage2_r2   <= stage2_r;
+      last_r      <= v1_rd_done_i;
+      index_r     <= scalar_i;
+      valid_s2    <= valid_r;
+      end_s2      <= class_end_r;
+      last_s2     <= last_r;
+      index_s2    <= index_r;
+      valid_s3    <= valid_s2;
+      end_s3      <= end_s2;
+      last_s3     <= last_s2;
+      index_s3    <= index_s2;
     end if;
   end process;
 
@@ -176,7 +200,14 @@ begin
     result_o(SIMILARITY_BITS-1 downto 0) <= distance_r;
   end process;
 
-  valid_o <= stage2_r2;
-  done_o  <= stage2_r2;
+  -- SIM writes its distance when the last row of the instruction has reached it.
+  valid_o <= valid_s3 and last_s3;
+  done_o  <= valid_s3 and last_s3;
+
+  dist_valid_o <= valid_s3;
+  dist_end_o   <= end_s3;
+  dist_last_o  <= last_s3;
+  dist_index_o <= index_s3;
+  v1_last_s2_o <= last_s2;
 
 end architecture;

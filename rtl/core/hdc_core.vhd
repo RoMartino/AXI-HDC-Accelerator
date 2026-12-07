@@ -89,6 +89,8 @@ architecture rtl of hdc_core is
   signal bundle_res, bind_res, sim_res, clip_res, search_res : std_logic_vector(ROW-1 downto 0);
   signal bundle_wr, bind_wr, sim_wr, clip_wr, search_wr, search_step : std_logic;
   signal bundle_phase                              : std_logic_vector(7 downto 0);
+  signal dist_valid, dist_end, dist_last, dist_last_s2 : std_logic;
+  signal dist_index                                : std_logic_vector(31 downto 0);
   -- stream engines <-> scratchpad
   signal st_rsel, st_wsel                          : std_logic_vector(SPM_NUM-1 downto 0);
   signal st_ren, st_wen, st_rhit                   : std_logic;
@@ -172,20 +174,23 @@ begin
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
       clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => sim_en, sel_i => sim_sel,
-      valid_i => sim_valid, last_i => '0', scalar_i => (others => '0'),
+      valid_i => sim_valid, last_i => '0', scalar_i => class_index,
       a_i => rdata0, b_i => rdata1, result_o => sim_res, valid_o => sim_wr, done_o => open,
       v1_stall_i => stall, v1_replay_i => replay, v1_rd_done_i => rd_done,
       v1_class_end_i => class_end, v1_search_i => opcode(HVSEARCH_bit_position),
-      v1_hvsize_i => hvsize_i);
+      v1_hvsize_i => hvsize_i,
+      dist_valid_o => dist_valid, dist_end_o => dist_end, dist_last_o => dist_last,
+      dist_index_o => dist_index, v1_last_s2_o => dist_last_s2);
 
+  -- SEARCH follows the distance of hdc_fu_sim and the tags that travel with it.
   u_fu_search : entity work.hdc_fu_search
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
       clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => search_en, sel_i => '0',
-      valid_i => sim_valid, last_i => '0', scalar_i => class_index,
+      valid_i => dist_valid, last_i => dist_end, scalar_i => dist_index,
       a_i => sim_res, b_i => (others => '0'), result_o => search_res, valid_o => search_wr,
-      done_o => open, v1_stall_i => stall, v1_replay_i => replay, v1_rd_done_i => rd_done,
-      v1_class_end_i => class_end, v1_class_step_o => search_step);
+      done_o => open, v1_stall_i => stall, v1_replay_i => replay,
+      v1_rd_done_i => dist_last, v1_last_s2_i => dist_last_s2, v1_class_step_o => search_step);
 
   u_spm : entity work.hdc_spm
     generic map (SPM_NUM => SPM_NUM, SIMD => SIMD, ADDR_WIDTH => ADDR_WIDTH)

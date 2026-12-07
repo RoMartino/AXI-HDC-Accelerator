@@ -129,7 +129,10 @@ architecture rtl of hdc_sequencer is
   signal rs1_sc, rs2_sc, rd_sc            : std_logic_vector(SPM_NUM-1 downto 0) := (others => '0');
 
   -- read strobes and latches (v1 pipeline_ctrl)
-  signal gnt, gnt_lat                     : std_logic := '0';
+  signal gnt                             : std_logic := '0';
+  -- grant delayed by 1 .. SPM_READ_LATENCY-1 cycles; the read strobes add the last cycle
+  signal gnt_dly                          : std_logic_vector(1 to SPM_READ_LATENCY-1) := (others => '0');
+  signal gnt_lat                          : std_logic;
   signal bundle_s1, bind_s1, sim_s1, clip_s1, perm_s1, perm_s2 : std_logic := '0';
   signal halt, halt_lat                   : std_logic := '0';
 
@@ -470,7 +473,8 @@ begin
 
               if instr_rep_i(HVBUNDLE_bit_position) = '1' then
                 -- BUNDLE: the hypervector row serves CB counter rows
-                if to_integer(unsigned(bundle_phase_i)) = (COUNTER_BITS-1)-2 then
+                -- (the FU step counter lags the reads by SPM_READ_LATENCY + 1 cycles)
+                if to_integer(unsigned(bundle_phase_i)) = COUNTER_BITS - 1 - SPM_READ_LATENCY then
                   AXI_RS2_lat <= std_logic_vector(unsigned(AXI_RS2_lat) + SIMD_RD_BYTES);
                 end if;
               elsif instr_rep_i(HVSEARCH_bit_position) = '1' and
@@ -524,13 +528,13 @@ begin
   end process;
 
   ---------------------------------------------------------------------------------------------
-  -- Read strobes: a row requested in cycle t reaches the read register in t+2 (v1
-  -- pipeline_ctrl). SEARCH uses the SIM strobe.
+  -- Read strobes: a row requested in cycle t reaches the read register in t+SPM_READ_LATENCY
+  -- (v1 pipeline_ctrl, latency 2). SEARCH uses the SIM strobe.
   ---------------------------------------------------------------------------------------------
   strobes : process (clk_i, rst_ni)
   begin
     if rst_ni = '0' then
-      gnt_lat   <= '0';
+      gnt_dly   <= (others => '0');
       bundle_s1 <= '0';
       bind_s1   <= '0';
       sim_s1    <= '0';
@@ -539,7 +543,7 @@ begin
       perm_s2   <= '0';
       halt_lat  <= '0';
     elsif rising_edge(clk_i) then
-      gnt_lat   <= gnt;
+      gnt_dly   <= gnt & gnt_dly(1 to SPM_READ_LATENCY-2);
       bundle_s1 <= gnt_lat and bundle_en_i;
       bind_s1   <= gnt_lat and bind_en_i;
       sim_s1    <= gnt_lat and sim_en_i;
@@ -549,6 +553,8 @@ begin
       halt_lat  <= halt;
     end if;
   end process;
+
+  gnt_lat <= gnt_dly(SPM_READ_LATENCY-1);
 
   bundle_valid_o <= bundle_s1;
   bind_valid_o   <= bind_s1;
