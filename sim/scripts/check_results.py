@@ -37,6 +37,16 @@ EXPECTED_TESTS = {
     "unit_clipping": 2,
     "unit_similarity": 3,
     "unit_search": 2,
+    # P3: lockstep harness (sim/lockstep) and the functional units of rtl/fu/. The FU module
+    # registers every test for every unit and skips those of the other units, so each unit
+    # run lists all of them (8, or 9 on the SIM unit, which adds the AS3 bug test).
+    "fuzz": 3,
+    "fuzzself": 1,
+    "unit_bind": 8,
+    "unit_bundle": 8,
+    "unit_clip": 8,
+    "unit_sim": 9,
+    "unit_search": 8,
 }
 """Tests per suite. Update it in the commit that adds or removes a test."""
 
