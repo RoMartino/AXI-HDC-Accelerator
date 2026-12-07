@@ -330,8 +330,17 @@ class ValidationTest(unittest.TestCase):
         self.assert_invalid("priority: 'WORSE' is not a value of err")
 
     def test_uses_and_operands_name_registers(self):
-        self.enum("op")["values"][0]["uses"] = ["SIZE", "OLDREG"]
+        self.enum("op")["values"][0]["uses"] = {"SIZE": "size", "OLDREG": "src_hv"}
         self.assert_invalid("values[ADD].uses: 'OLDREG' is not a register")
+        self.enum("op")["values"][0]["operands"] = ["SIZE", "OLDREG"]
+        del self.enum("op")["values"][0]["uses"]
+        self.assert_invalid("values[ADD].operands: 'OLDREG' is not a register")
+
+    def test_uses_is_a_mapping_with_known_roles(self):
+        self.enum("op")["values"][0]["uses"] = ["SIZE", "ADDR"]
+        self.assert_invalid("values[ADD].uses: expected a mapping register: role")
+        self.enum("op")["values"][0]["uses"] = {"SIZE": "size", "ADDR": "pointer"}
+        self.assert_invalid("values[ADD].uses.ADDR: unknown role 'pointer'")
 
     def test_version_must_match_the_version_register(self):
         self.data["version"] = "1.2.4"

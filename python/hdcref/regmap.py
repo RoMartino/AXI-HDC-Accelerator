@@ -81,7 +81,8 @@ class Opcode(IntEnum):
 
     Values written to INSTR. Every opcode is a single bit; any other value raises
     ILLEGAL_INSTRUCTION. `uses` lists the registers the instruction reads (captured when it is
-    accepted).
+    accepted) and the role of each one: RS2 is an address for BIND, BUNDLE, SIM and SEARCH and a
+    scalar for CLIP and PERM.
     """
 
     BIND = 0x01
@@ -148,16 +149,53 @@ class ExcOperand(IntEnum):
     WSIZE = 0x09
 
 
-# Registers each value reads.
-OPCODE_USES: Dict[Opcode, Tuple[str, ...]] = {
-    Opcode.BIND: ("HVSIZE", "RS1", "RS2", "RD"),
-    Opcode.BUNDLE: ("HVSIZE", "RS1", "RS2", "RD"),
-    Opcode.CLIP: ("HVSIZE", "RS1", "RS2", "RD"),
-    Opcode.PERM: ("HVSIZE", "RS1", "RS2", "RD"),
-    Opcode.SIM: ("HVSIZE", "RS1", "RS2", "RD"),
-    Opcode.SEARCH: ("HVSIZE", "HVCLASS", "RS1", "RS2", "RD"),
-    Opcode.MEMLD: ("RS1", "WSIZE"),
-    Opcode.MEMSTR: ("RS1", "RSIZE"),
+# Registers each value reads and their role (see OPERAND_ROLES), in order.
+OPCODE_USES: Dict[Opcode, Dict[str, str]] = {
+    Opcode.BIND: {
+        "HVSIZE": "size",
+        "RS1": "src_hv",
+        "RS2": "src_hv",
+        "RD": "dst_hv",
+    },
+    Opcode.BUNDLE: {
+        "HVSIZE": "size",
+        "RS1": "src_counters",
+        "RS2": "src_hv",
+        "RD": "dst_counters",
+    },
+    Opcode.CLIP: {
+        "HVSIZE": "size",
+        "RS1": "src_counters",
+        "RS2": "scalar",
+        "RD": "dst_hv",
+    },
+    Opcode.PERM: {
+        "HVSIZE": "size",
+        "RS1": "src_hv",
+        "RS2": "scalar",
+        "RD": "dst_hv",
+    },
+    Opcode.SIM: {
+        "HVSIZE": "size",
+        "RS1": "src_hv",
+        "RS2": "src_hv",
+        "RD": "dst_word",
+    },
+    Opcode.SEARCH: {
+        "HVSIZE": "size",
+        "HVCLASS": "count",
+        "RS1": "src_hv",
+        "RS2": "src_classes",
+        "RD": "dst_word",
+    },
+    Opcode.MEMLD: {
+        "WSIZE": "size",
+        "RS1": "dst_buffer",
+    },
+    Opcode.MEMSTR: {
+        "RSIZE": "size",
+        "RS1": "src_buffer",
+    },
 }
 
 # Values defined by v1 and never raised by v2.
@@ -204,6 +242,21 @@ EXC_CODE_OPERANDS: Dict[ExcCode, Tuple[str, ...]] = {
     ExcCode.WRITE_SAME_SCRATCHPAD: ("RD",),
     ExcCode.ILLEGAL_OPERAND: ("RS2", "HVCLASS"),
     ExcCode.TLAST_MISMATCH: ("WSIZE",),
+}
+
+# Roles of the registers in the *_USES tables.
+OPERAND_ROLES: Dict[str, str] = {
+    "size": "byte count of the operation (HVSIZE, or WSIZE/RSIZE for MEMLD/MEMSTR)",
+    "count": "number of classes (HVCLASS)",
+    "scalar": "integer operand, not an address (RS2: N for CLIP, k for PERM)",
+    "src_hv": "address of a source hypervector; footprint HVSIZE",
+    "src_counters": "address of a source counter block; footprint HVSIZE*COUNTER_BITS",
+    "src_classes": "address of HVCLASS consecutive source hypervectors; footprint HVCLASS*HVSIZE",
+    "src_buffer": "address of the bytes MEMSTR reads; footprint RSIZE",
+    "dst_hv": "address of the destination hypervector; footprint HVSIZE",
+    "dst_counters": "address of the destination counter block; footprint HVSIZE*COUNTER_BITS",
+    "dst_word": "address of a 32-bit result (row aligned); footprint 4",
+    "dst_buffer": "address of the bytes MEMLD writes; footprint WSIZE",
 }
 
 # Byte offsets of the registers.
@@ -262,7 +315,7 @@ VERSION_MAJOR_VALUE = 0x02
 CONFIG_SIMD = Field("CONFIG", "simd", 0, 8, "ro", None, None, "SIMD")
 CONFIG_SPM_NUM = Field("CONFIG", "spm_num", 8, 8, "ro", None, None, "SPM_NUM")
 CONFIG_COUNTER_BITS = Field("CONFIG", "counter_bits", 16, 8, "ro", None, None, "COUNTER_BITS")
-CONFIG_ADDR_WIDTH = Field("CONFIG", "addr_width", 24, 5, "ro", None, None, "ADDR_WIDTH")
+CONFIG_ADDR_WIDTH = Field("CONFIG", "addr_width", 24, 6, "ro", None, None, "ADDR_WIDTH")
 CONFIG_PERF_COUNTERS = Field("CONFIG", "perf_counters", 31, 1, "ro", None, None, "PERF_COUNTERS")
 STATUS_BUSY = Field("STATUS", "busy", 0, 1, "ro", 0x00, "clear", None)
 STATUS_DONE = Field("STATUS", "done", 1, 1, "w1c", 0x00, "clear", None)
@@ -581,9 +634,9 @@ REGISTERS: Tuple[Register, ...] = (
         0x54,
         False,
         0x00000000,
-        0x9FFFFFFF,
+        0xBFFFFFFF,
         0x00000000,
-        0x9FFFFFFF,
+        0xBFFFFFFF,
         0x00000000,
         0x00000000,
         0x00000000,

@@ -34,7 +34,8 @@ package hdc_regmap_pkg is
   -- Enumeration opcode (8 bits)
   -- Values written to INSTR. Every opcode is a single bit; any other value raises
   -- ILLEGAL_INSTRUCTION. `uses` lists the registers the instruction reads (captured when it is
-  -- accepted).
+  -- accepted) and the role of each one: RS2 is an address for BIND, BUNDLE, SIM and SEARCH and a
+  -- scalar for CLIP and PERM.
   constant OPCODE_WIDTH : natural := 8;
   -- Hypervector RD = RS1 XOR RS2, dimension by dimension.
   constant OPCODE_BIND : std_logic_vector(7 downto 0) := x"01";
@@ -204,7 +205,8 @@ package hdc_regmap_pkg is
   -- later). Otherwise the instruction is accepted: the core captures HVSIZE, RS1, RS2, RD, HVCLASS,
   -- RSIZE and WSIZE (later writes to them do not affect it), checks the operands and either runs it
   -- (STATUS.busy until STATUS.done) or raises an exception (STATUS.error, EXC_CODE, EXC_INFO) and
-  -- stays idle. Reading returns the value of the last accepted write.
+  -- stays idle. Reading returns the last accepted opcode: a write that is rejected or that raises
+  -- ILLEGAL_INSTRUCTION does not change it.
   constant REG_INSTR_OFFSET : natural := 16#14#;
   constant REG_INSTR_INDEX : natural := 5;
   constant REG_INSTR_RESET : std_logic_vector(31 downto 0) := x"00000000";
@@ -215,7 +217,8 @@ package hdc_regmap_pkg is
   constant REG_INSTR_W1P_MASK : std_logic_vector(31 downto 0) := x"00000000";
   constant REG_INSTR_CMD_MASK : std_logic_vector(31 downto 0) := x"FFFFFFFF";
   constant REG_INSTR_SOFT_RESET_MASK : std_logic_vector(31 downto 0) := x"FFFFFFFF";
-  -- opcode [31:0] cmd: Opcode to issue; reads the last accepted value (0 after reset).
+  -- opcode [31:0] cmd: Opcode to issue; reads the last accepted opcode, always one of the eight or
+  -- 0 (after reset).
   constant INSTR_OPCODE_LSB : natural := 0;
   constant INSTR_OPCODE_MSB : natural := 31;
   constant INSTR_OPCODE_WIDTH : natural := 32;
@@ -473,9 +476,9 @@ package hdc_regmap_pkg is
   constant REG_CONFIG_OFFSET : natural := 16#54#;
   constant REG_CONFIG_INDEX : natural := 21;
   constant REG_CONFIG_RESET : std_logic_vector(31 downto 0) := x"00000000";
-  constant REG_CONFIG_GENERIC_MASK : std_logic_vector(31 downto 0) := x"9FFFFFFF";
+  constant REG_CONFIG_GENERIC_MASK : std_logic_vector(31 downto 0) := x"BFFFFFFF";
   constant REG_CONFIG_RW_MASK : std_logic_vector(31 downto 0) := x"00000000";
-  constant REG_CONFIG_RO_MASK : std_logic_vector(31 downto 0) := x"9FFFFFFF";
+  constant REG_CONFIG_RO_MASK : std_logic_vector(31 downto 0) := x"BFFFFFFF";
   constant REG_CONFIG_W1C_MASK : std_logic_vector(31 downto 0) := x"00000000";
   constant REG_CONFIG_W1P_MASK : std_logic_vector(31 downto 0) := x"00000000";
   constant REG_CONFIG_CMD_MASK : std_logic_vector(31 downto 0) := x"00000000";
@@ -492,10 +495,10 @@ package hdc_regmap_pkg is
   constant CONFIG_COUNTER_BITS_LSB : natural := 16;
   constant CONFIG_COUNTER_BITS_MSB : natural := 23;
   constant CONFIG_COUNTER_BITS_WIDTH : natural := 8;
-  -- addr_width [28:24] ro: ADDR_WIDTH, a bank holds 2^ADDR_WIDTH bytes.
+  -- addr_width [29:24] ro: ADDR_WIDTH, a bank holds 2^ADDR_WIDTH bytes.
   constant CONFIG_ADDR_WIDTH_LSB : natural := 24;
-  constant CONFIG_ADDR_WIDTH_MSB : natural := 28;
-  constant CONFIG_ADDR_WIDTH_WIDTH : natural := 5;
+  constant CONFIG_ADDR_WIDTH_MSB : natural := 29;
+  constant CONFIG_ADDR_WIDTH_WIDTH : natural := 6;
   -- perf_counters [31] ro: 1 if the PERF_* counters are implemented.
   constant CONFIG_PERF_COUNTERS_LSB : natural := 31;
   constant CONFIG_PERF_COUNTERS_MSB : natural := 31;
@@ -506,7 +509,8 @@ package hdc_regmap_pkg is
   -- State of the core. busy is live; the other bits are sticky flags: set by the hardware, cleared
   -- only by writing 1 to them (writing back the value read clears exactly the flags seen), by a
   -- soft reset or by the hardware reset. Issuing an instruction does not clear them. When the
-  -- hardware sets a flag in the same cycle as a write clears it, the flag stays set.
+  -- hardware sets a flag in the same cycle as a write clears it, the flag stays set (for error,
+  -- EXC_CODE and EXC_INFO then describe the new exception).
   constant REG_STATUS_OFFSET : natural := 16#58#;
   constant REG_STATUS_INDEX : natural := 22;
   constant REG_STATUS_RESET : std_logic_vector(31 downto 0) := x"00000000";
@@ -581,7 +585,11 @@ package hdc_regmap_pkg is
 
   -- 0x60 EXC_CODE (v2)
   -- Code of the first exception raised since STATUS.error was last cleared; 0 (NONE) while
-  -- STATUS.error = 0.
+  -- STATUS.error = 0. Captured when STATUS.error goes from 0 to 1, or when an exception comes in
+  -- the same cycle as the write that clears STATUS.error (the flag then stays 1 and EXC_CODE and
+  -- EXC_INFO describe the new exception); an exception while STATUS.error is already 1 is not
+  -- recorded. Invariant: EXC_CODE != 0 if and only if STATUS.error = 1. Software reads EXC_CODE and
+  -- EXC_INFO before it clears STATUS.error.
   constant REG_EXC_CODE_OFFSET : natural := 16#60#;
   constant REG_EXC_CODE_INDEX : natural := 24;
   constant REG_EXC_CODE_RESET : std_logic_vector(31 downto 0) := x"00000000";
@@ -633,8 +641,8 @@ package hdc_regmap_pkg is
   constant SEARCH_IDX_INDEX_WIDTH : natural := 32;
 
   -- 0x6C EXC_INFO (v2)
-  -- Which instruction and which operand raised the exception reported in EXC_CODE; 0 while
-  -- STATUS.error = 0.
+  -- Which instruction and which operand raised the exception reported in EXC_CODE; captured and
+  -- cleared together with EXC_CODE, 0 while STATUS.error = 0.
   constant REG_EXC_INFO_OFFSET : natural := 16#6C#;
   constant REG_EXC_INFO_INDEX : natural := 27;
   constant REG_EXC_INFO_RESET : std_logic_vector(31 downto 0) := x"00000000";
@@ -645,7 +653,8 @@ package hdc_regmap_pkg is
   constant REG_EXC_INFO_W1P_MASK : std_logic_vector(31 downto 0) := x"00000000";
   constant REG_EXC_INFO_CMD_MASK : std_logic_vector(31 downto 0) := x"00000000";
   constant REG_EXC_INFO_SOFT_RESET_MASK : std_logic_vector(31 downto 0) := x"00000FFF";
-  -- opcode [7:0] ro: Bits 7..0 of the INSTR value of the instruction.
+  -- opcode [7:0] ro: Opcode of the instruction; 0 for ILLEGAL_INSTRUCTION (an illegal value is
+  -- never shown as an opcode).
   constant EXC_INFO_OPCODE_LSB : natural := 0;
   constant EXC_INFO_OPCODE_MSB : natural := 7;
   constant EXC_INFO_OPCODE_WIDTH : natural := 8;

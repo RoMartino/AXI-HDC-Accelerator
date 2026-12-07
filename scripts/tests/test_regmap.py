@@ -29,6 +29,7 @@ REPO = os.path.dirname(SCRIPTS)
 SCRIPT = os.path.join(SCRIPTS, "gen_regmap.py")
 REGMAP_YAML = os.path.join(REPO, "rtl", "regmap.yaml")
 HDL = os.path.join(REPO, "hdl")
+PACKAGE_IP = os.path.join(REPO, "ip", "package_ip.tcl")
 SW_WARNINGS = [
     "-Wall",
     "-Wextra",
@@ -287,7 +288,7 @@ class AcceleratorMapTest(unittest.TestCase):
                 "simd": (0, 8, "SIMD"),
                 "spm_num": (8, 8, "SPM_NUM"),
                 "counter_bits": (16, 8, "COUNTER_BITS"),
-                "addr_width": (24, 5, "ADDR_WIDTH"),
+                "addr_width": (24, 6, "ADDR_WIDTH"),
                 "perf_counters": (31, 1, "PERF_COUNTERS"),
             },
         )
@@ -312,6 +313,104 @@ class AcceleratorMapTest(unittest.TestCase):
         )
         v1 = {name: int(value, 16) for name, value in re.findall(pattern, text)}
         self.assertEqual(v1, V1_EXC_CODES)
+
+    def test_exception_priority_is_the_documented_list(self):
+        # Written by hand on purpose: hdcref/isa.py, the RTL and the C++ checker follow this order.
+        self.assertEqual(
+            list(self.map.enum("exc_code").priority),
+            [
+                "ILLEGAL_INSTRUCTION",
+                "ILLEGAL_VECTOR_SIZE",
+                "ILLEGAL_ADDRESS",
+                "SCRATCHPAD_OVERFLOW",
+                "ILLEGAL_OPERAND",
+                "READ_SAME_SCRATCHPAD",
+                "WRITE_SAME_SCRATCHPAD",
+            ],
+        )
+
+    def test_exception_operands_written_by_hand(self):
+        operands = {v.name: v.operands for v in self.map.enum("exc_code").values if v.operands}
+        self.assertEqual(
+            operands,
+            {
+                "ILLEGAL_INSTRUCTION": ("INSTR",),
+                "ILLEGAL_VECTOR_SIZE": ("HVSIZE", "WSIZE", "RSIZE"),
+                "ILLEGAL_ADDRESS": ("RS1", "RS2", "RD"),
+                "SCRATCHPAD_OVERFLOW": ("RS1", "RS2", "RD"),
+                "READ_SAME_SCRATCHPAD": ("RS2",),
+                "WRITE_SAME_SCRATCHPAD": ("RD",),
+                "ILLEGAL_OPERAND": ("RS2", "HVCLASS"),
+                "TLAST_MISMATCH": ("WSIZE",),
+            },
+        )
+        self.assertEqual(
+            {v.name: v.value for v in self.map.enum("exc_operand").values},
+            {
+                "HVSIZE": 0,
+                "RS1": 2,
+                "RS2": 3,
+                "RD": 4,
+                "INSTR": 5,
+                "HVCLASS": 6,
+                "RSIZE": 8,
+                "WSIZE": 9,
+            },
+        )
+
+    def test_exc_info_fields_written_by_hand(self):
+        info = self.fields("EXC_INFO")
+        self.assertEqual(
+            {n: (f.lsb, f.width, f.access, f.enum, f.reset, f.soft_reset) for n, f in info.items()},
+            {
+                "opcode": (0, 8, "ro", "opcode", 0, "clear"),
+                "operand": (8, 4, "ro", "exc_operand", 0, "clear"),
+            },
+        )
+        code = self.fields("EXC_CODE")["code"]
+        self.assertEqual(
+            (code.lsb, code.width, code.enum, code.soft_reset), (0, 16, "exc_code", "clear")
+        )
+
+    def test_opcode_uses_written_by_hand(self):
+        uses = {v.name: dict(v.uses) for v in self.map.enum("opcode").values}
+        self.assertEqual(
+            uses,
+            {
+                "BIND": {"HVSIZE": "size", "RS1": "src_hv", "RS2": "src_hv", "RD": "dst_hv"},
+                "BUNDLE": {
+                    "HVSIZE": "size",
+                    "RS1": "src_counters",
+                    "RS2": "src_hv",
+                    "RD": "dst_counters",
+                },
+                "CLIP": {"HVSIZE": "size", "RS1": "src_counters", "RS2": "scalar", "RD": "dst_hv"},
+                "PERM": {"HVSIZE": "size", "RS1": "src_hv", "RS2": "scalar", "RD": "dst_hv"},
+                "SIM": {"HVSIZE": "size", "RS1": "src_hv", "RS2": "src_hv", "RD": "dst_word"},
+                "SEARCH": {
+                    "HVSIZE": "size",
+                    "HVCLASS": "count",
+                    "RS1": "src_hv",
+                    "RS2": "src_classes",
+                    "RD": "dst_word",
+                },
+                "MEMLD": {"WSIZE": "size", "RS1": "dst_buffer"},
+                "MEMSTR": {"RSIZE": "size", "RS1": "src_buffer"},
+            },
+        )
+
+    @unittest.skipUnless(os.path.isfile(PACKAGE_IP), "ip/package_ip.tcl not found")
+    def test_generic_max_values_match_the_ip_packaging(self):
+        with open(PACKAGE_IP, encoding="utf-8") as stream:
+            text = stream.read()
+        allowed = {}
+        for name, values in re.findall(r"restrict_list \$core (\w+) \{([0-9 ]+)\}", text):
+            allowed[name] = max(int(v) for v in values.split())
+        ranged = re.search(r"foreach param \{([A-Z_ ]+)\}.*?range_maximum (\d+)", text, re.S)
+        for name in ranged.group(1).split():
+            allowed[name] = int(ranged.group(2))
+        generics = {g.name: g.max for g in self.map.generics if g.max is not None}
+        self.assertEqual(generics, allowed)
 
     def test_v2_exception_codes(self):
         enum = self.map.enum("exc_code")
@@ -522,8 +621,8 @@ class CppTest(unittest.TestCase):
             "static_assert(rm::reg::config::pack({16, 4, 16, 16, true}) == 0x90100410u);",
             "static_assert(rm::reg::status::kDone.put(1u) == 0x2u);",
             "static_assert(rm::reg::status::kDone.get(0x1Fu) == 1u);",
-            "static_assert(rm::reg::config::kAddrWidth.fits(31u));",
-            "static_assert(!rm::reg::config::kAddrWidth.fits(32u));",
+            "static_assert(rm::reg::config::kAddrWidth.fits(63u));",
+            "static_assert(!rm::reg::config::kAddrWidth.fits(64u));",
             "static_assert(rm::kRegisters.size() == rm::kNumWords);",
             "static_assert(rm::info(rm::reg::status::kOffset).w1c_mask == 0x1Eu);",
             "static_assert(rm::info(rm::reg::control::kOffset).w1p_mask == 0x9u);",

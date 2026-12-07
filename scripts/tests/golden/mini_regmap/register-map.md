@@ -184,10 +184,10 @@ Scratch.
 
 4 bits, used by CMD.op. Operations.
 
-| Value | Bit | Name | v1 name | Registers read | Description |
+| Value | Bit | Name | v1 name | Registers read (role) | Description |
 |---|---|---|---|---|---|
-| `0x01` | 0 | `ADD` | `OPADD` | SIZE, ADDR | Adds. Second sentence. |
-| `0x04` | 2 | `COPY` |  | ADDR | Copies. |
+| `0x01` | 0 | `ADD` | `OPADD` | SIZE (size), ADDR (src_hv) | Adds. Second sentence. |
+| `0x04` | 2 | `COPY` |  | ADDR (dst_buffer) | Copies. |
 
 ### Enumeration err
 
@@ -211,9 +211,25 @@ Order of the checks: `BAD_OP`, `BAD_SIZE`.
 | `0x00` | `SIZE` | SIZE. |
 | `0x01` | `ADDR` | ADDR. |
 
+### Operand roles
+
+| Role | Meaning |
+|---|---|
+| `size` | byte count of the operation (HVSIZE, or WSIZE/RSIZE for MEMLD/MEMSTR) |
+| `count` | number of classes (HVCLASS) |
+| `scalar` | integer operand, not an address (RS2: N for CLIP, k for PERM) |
+| `src_hv` | address of a source hypervector; footprint HVSIZE |
+| `src_counters` | address of a source counter block; footprint HVSIZE*COUNTER_BITS |
+| `src_classes` | address of HVCLASS consecutive source hypervectors; footprint HVCLASS*HVSIZE |
+| `src_buffer` | address of the bytes MEMSTR reads; footprint RSIZE |
+| `dst_hv` | address of the destination hypervector; footprint HVSIZE |
+| `dst_counters` | address of the destination counter block; footprint HVSIZE*COUNTER_BITS |
+| `dst_word` | address of a 32-bit result (row aligned); footprint 4 |
+| `dst_buffer` | address of the bytes MEMLD writes; footprint WSIZE |
+
 ## Generics
 
-The read-only fields below report generics of the RTL. Max is the largest value the fields can hold, not a statement of the supported configurations.
+The read-only fields below report generics of the RTL. Max is the largest value the IP packaging accepts; the fields are wide enough to hold it. The configurations actually supported are checked by the RTL.
 
 | Generic | Type | Max | Fields | Description |
 |---|---|---|---|---|

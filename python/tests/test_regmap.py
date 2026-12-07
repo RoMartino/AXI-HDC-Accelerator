@@ -59,7 +59,7 @@ def test_pack_config_matches_the_fields():
     assert regmap.CONFIG_PERF_COUNTERS.get(word) == 1
     assert regmap.pack_config(4, 2, 8, 20, False) == 0x14080204
     with pytest.raises(ValueError):
-        regmap.pack_config(16, 4, 16, 32, True)  # ADDR_WIDTH has 5 bits
+        regmap.pack_config(16, 4, 16, 64, True)  # CONFIG.addr_width has 6 bits
 
 
 def test_enumerations():
@@ -68,7 +68,12 @@ def test_enumerations():
     assert regmap.ExcCode.SPM_A_OVERFLOW_RS1 in regmap.EXC_CODE_RETIRED
     assert regmap.ExcCode.ILLEGAL_OPERAND not in regmap.EXC_CODE_RETIRED
     assert regmap.EXC_CODE_PRIORITY[0] is regmap.ExcCode.ILLEGAL_INSTRUCTION
-    assert regmap.OPCODE_USES[regmap.Opcode.MEMLD] == ("RS1", "WSIZE")
+    assert regmap.OPCODE_USES[regmap.Opcode.MEMLD] == {"WSIZE": "size", "RS1": "dst_buffer"}
+    assert regmap.OPCODE_USES[regmap.Opcode.CLIP]["RS2"] == "scalar"
+    assert regmap.OPCODE_USES[regmap.Opcode.BIND]["RS2"] == "src_hv"
+    assert set(regmap.OPERAND_ROLES) >= {
+        role for uses in regmap.OPCODE_USES.values() for role in uses.values()
+    }
     assert regmap.EXC_CODE_OPERANDS[regmap.ExcCode.TLAST_MISMATCH] == ("WSIZE",)
     # EXC_INFO.operand is the word index of the register
     for operand in regmap.ExcOperand:

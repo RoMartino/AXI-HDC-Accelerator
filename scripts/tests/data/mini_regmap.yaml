@@ -33,11 +33,11 @@ enums:
       - name: ADD
         value: 0x1
         v1_name: OPADD
-        uses: [SIZE, ADDR]
+        uses: {SIZE: size, ADDR: src_hv}
         doc: Adds. Second sentence.
       - name: COPY
         value: 0x4
-        uses: [ADDR]
+        uses: {ADDR: dst_buffer}
         doc: Copies.
   - name: err
     width: 8

@@ -108,10 +108,15 @@ class Which(IntEnum):
     ADDR = 0x01
 
 
-# Registers each value reads.
-OP_USES: Dict[Op, Tuple[str, ...]] = {
-    Op.ADD: ("SIZE", "ADDR"),
-    Op.COPY: ("ADDR",),
+# Registers each value reads and their role (see OPERAND_ROLES), in order.
+OP_USES: Dict[Op, Dict[str, str]] = {
+    Op.ADD: {
+        "SIZE": "size",
+        "ADDR": "src_hv",
+    },
+    Op.COPY: {
+        "ADDR": "dst_buffer",
+    },
 }
 
 # Values defined by v1 and never raised by v2.
@@ -131,6 +136,21 @@ ERR_PRIORITY: Tuple[Err, ...] = (
 ERR_OPERANDS: Dict[Err, Tuple[str, ...]] = {
     Err.BAD_OP: ("CMD",),
     Err.BAD_SIZE: ("SIZE", "ADDR"),
+}
+
+# Roles of the registers in the *_USES tables.
+OPERAND_ROLES: Dict[str, str] = {
+    "size": "byte count of the operation (HVSIZE, or WSIZE/RSIZE for MEMLD/MEMSTR)",
+    "count": "number of classes (HVCLASS)",
+    "scalar": "integer operand, not an address (RS2: N for CLIP, k for PERM)",
+    "src_hv": "address of a source hypervector; footprint HVSIZE",
+    "src_counters": "address of a source counter block; footprint HVSIZE*COUNTER_BITS",
+    "src_classes": "address of HVCLASS consecutive source hypervectors; footprint HVCLASS*HVSIZE",
+    "src_buffer": "address of the bytes MEMSTR reads; footprint RSIZE",
+    "dst_hv": "address of the destination hypervector; footprint HVSIZE",
+    "dst_counters": "address of the destination counter block; footprint HVSIZE*COUNTER_BITS",
+    "dst_word": "address of a 32-bit result (row aligned); footprint 4",
+    "dst_buffer": "address of the bytes MEMLD writes; footprint WSIZE",
 }
 
 # Byte offsets of the registers.

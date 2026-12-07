@@ -23,7 +23,9 @@
 #                      single bit), register_index (every value name is a register and its value
 #                      is offset/4), priority (order of the checks, value names); a value has
 #                      name (UPPER_SNAKE), value, doc and optionally retired, v1_name, uses
-#                      (registers read by an opcode), operands (registers an exception reports)
+#                      (registers an opcode reads, as a mapping register: role; the roles are
+#                      listed in ROLES of scripts/gen_regmap.py), operands (registers an exception
+#                      reports)
 #   registers          name (UPPER_SNAKE), offset, since (v1|v2), doc, optional v1 (what changed
 #                      from v1), reserved (no fields: reads 0, a write answers SLVERR) or fields
 #   fields             name (lower_snake), bits (n or [msb, lsb]), access, doc and:
@@ -55,7 +57,7 @@ generics:
     doc: Row width of the scratchpad in 32-bit words (lanes); a row is 4*SIMD bytes.
   - name: SPM_NUM
     type: natural
-    max: 255
+    max: 32
     doc: Number of scratchpad banks.
   - name: COUNTER_BITS
     type: natural
@@ -63,7 +65,7 @@ generics:
     doc: Bits of each BUNDLE/CLIP counter.
   - name: ADDR_WIDTH
     type: natural
-    max: 31
+    max: 32
     doc: Byte-address bits of a bank; a bank holds 2^ADDR_WIDTH bytes.
   - name: PERF_COUNTERS
     type: boolean
@@ -76,24 +78,25 @@ enums:
     doc: >-
       Values written to INSTR. Every opcode is a single bit; any other value raises
       ILLEGAL_INSTRUCTION. `uses` lists the registers the instruction reads (captured when it is
-      accepted).
+      accepted) and the role of each one: RS2 is an address for BIND, BUNDLE, SIM and SEARCH and a
+      scalar for CLIP and PERM.
     values:
       - name: BIND
         value: 0x01
         v1_name: HVBIND
-        uses: [HVSIZE, RS1, RS2, RD]
+        uses: {HVSIZE: size, RS1: src_hv, RS2: src_hv, RD: dst_hv}
         doc: Hypervector RD = RS1 XOR RS2, dimension by dimension.
       - name: BUNDLE
         value: 0x02
         v1_name: HVBUNDLE
-        uses: [HVSIZE, RS1, RS2, RD]
+        uses: {HVSIZE: size, RS1: src_counters, RS2: src_hv, RD: dst_counters}
         doc: >-
           Counter block RD = counter block RS1 + hypervector RS2: every counter adds its bit,
           modulo 2^COUNTER_BITS; a counter that wraps sets STATUS.overflow.
       - name: CLIP
         value: 0x04
         v1_name: HVCLIP
-        uses: [HVSIZE, RS1, RS2, RD]
+        uses: {HVSIZE: size, RS1: src_counters, RS2: scalar, RD: dst_hv}
         doc: >-
           Hypervector RD: bit i is 1 if and only if counter i of the block RS1 is greater than
           floor(N/2), with N = RS2 (number of accumulated hypervectors). N must be smaller than
@@ -101,21 +104,21 @@ enums:
       - name: PERM
         value: 0x08
         v1_name: HVPERM
-        uses: [HVSIZE, RS1, RS2, RD]
+        uses: {HVSIZE: size, RS1: src_hv, RS2: scalar, RD: dst_hv}
         doc: >-
           Hypervector RD = RS1 rotated by k = RS2 whole rows (4*SIMD bytes), k taken modulo the
           number of rows.
       - name: SIM
         value: 0x10
         v1_name: HVSIM
-        uses: [HVSIZE, RS1, RS2, RD]
+        uses: {HVSIZE: size, RS1: src_hv, RS2: src_hv, RD: dst_word}
         doc: >-
           One 32-bit word at RD = Hamming distance between the hypervectors RS1 and RS2; the
           rest of the row at RD is not written.
       - name: SEARCH
         value: 0x20
         v1_name: HVSEARCH
-        uses: [HVSIZE, HVCLASS, RS1, RS2, RD]
+        uses: {HVSIZE: size, HVCLASS: count, RS1: src_hv, RS2: src_classes, RD: dst_word}
         doc: >-
           Among HVCLASS consecutive hypervectors starting at RS2, the first one at minimum
           Hamming distance from RS1: its index is written as one 32-bit word at RD and in
@@ -123,13 +126,13 @@ enums:
       - name: MEMLD
         value: 0x40
         v1_name: HVMEMLD
-        uses: [RS1, WSIZE]
+        uses: {WSIZE: size, RS1: dst_buffer}
         doc: >-
           Writes WSIZE bytes taken from the input AXI-Stream to the scratchpad at RS1.
       - name: MEMSTR
         value: 0x80
         v1_name: HVMEMSTR
-        uses: [RS1, RSIZE]
+        uses: {RSIZE: size, RS1: src_buffer}
         doc: >-
           Sends RSIZE bytes read from the scratchpad at RS1 on the output AXI-Stream, with TLAST
           on the last beat.
@@ -159,7 +162,8 @@ enums:
         operands: [INSTR]
         doc: >-
           The value written to INSTR is not one of the eight opcodes (zero, more than one bit
-          set, or a bit above bit 7). Defined but never raised by v1.
+          set, or a bit above bit 7). EXC_INFO.opcode reads 0 and INSTR keeps its previous value,
+          so no register ever shows an illegal value as an opcode. Defined but never raised by v1.
       - name: LOAD_MISALIGNED
         value: 0x004
         retired: true
@@ -202,7 +206,9 @@ enums:
           for a hypervector, HVSIZE*COUNTER_BITS bytes for a counter block (BUNDLE RS1 and RD,
           CLIP RS1), HVCLASS*HVSIZE bytes for the classes of SEARCH (RS2), 4 bytes for the
           result of SIM and SEARCH, WSIZE or RSIZE bytes for MEMLD and MEMSTR (RS1). A footprint
-          that ends exactly at the end of the bank is legal.
+          that ends exactly at the end of the bank is legal. Footprints are compared without
+          wrap-around: HVSIZE*COUNTER_BITS and HVCLASS*HVSIZE can exceed 32 bits (up to 64), and a
+          product that does not fit 32 bits is an overflow, never a small number.
       - name: READ_SAME_SCRATCHPAD
         v1_name: READ_SAME_SCARTCHPAD
         value: 0x103
@@ -232,8 +238,10 @@ enums:
         doc: >-
           MEMLD: TLAST of the input stream did not come with the last beat declared by WSIZE.
           MEMLD stops at the first of the two (the beats received are written) and ends with
-          STATUS.error. With a longer packet the beats after WSIZE stay in the input stream; with
-          a shorter one the instruction does not wait for more data.
+          STATUS.error. With a shorter packet the instruction does not wait for more data. With a
+          longer one the beats after WSIZE stay in the input stream, where the next MEMLD would
+          take them: recover by resetting the stream path (AXI-Stream FIFO and DMA), not only the
+          core.
       - name: SPM_A_OVERFLOW_RS1
         value: 0x110
         retired: true
@@ -394,8 +402,8 @@ registers:
       nor later). Otherwise the instruction is accepted: the core captures HVSIZE, RS1, RS2,
       RD, HVCLASS, RSIZE and WSIZE (later writes to them do not affect it), checks the operands
       and either runs it (STATUS.busy until STATUS.done) or raises an exception (STATUS.error,
-      EXC_CODE, EXC_INFO) and stays idle. Reading returns the value of the last accepted
-      write.
+      EXC_CODE, EXC_INFO) and stays idle. Reading returns the last accepted opcode: a write that
+      is rejected or that raises ILLEGAL_INSTRUCTION does not change it.
     v1: >-
       v1 read back a one-cycle pulse (always 0), lost an instruction written while busy, read
       the operand registers while running, and ran an instruction that had failed a check as
@@ -407,7 +415,9 @@ registers:
         enum: opcode
         reset: 0
         soft_reset: clear
-        doc: Opcode to issue; reads the last accepted value (0 after reset).
+        doc: >-
+          Opcode to issue; reads the last accepted opcode, always one of the eight or 0 (after
+          reset).
 
   - name: HVCLASS
     offset: 0x18
@@ -611,7 +621,7 @@ registers:
         generic: COUNTER_BITS
         doc: COUNTER_BITS, bits per BUNDLE/CLIP counter.
       - name: addr_width
-        bits: [28, 24]
+        bits: [29, 24]
         access: ro
         generic: ADDR_WIDTH
         doc: ADDR_WIDTH, a bank holds 2^ADDR_WIDTH bytes.
@@ -629,7 +639,7 @@ registers:
       cleared only by writing 1 to them (writing back the value read clears exactly the flags
       seen), by a soft reset or by the hardware reset. Issuing an instruction does not clear
       them. When the hardware sets a flag in the same cycle as a write clears it, the flag
-      stays set.
+      stays set (for error, EXC_CODE and EXC_INFO then describe the new exception).
     fields:
       - name: busy
         bits: 0
@@ -654,7 +664,9 @@ registers:
           An instruction raised an exception (EXC_CODE, EXC_INFO). The instruction had no effect
           (except a MEMLD ended by TLAST_MISMATCH, which wrote the beats it received) and is
           discarded: it never runs later. The core is idle and accepts the next instruction
-          without a reset. Clearing this flag also clears EXC_CODE and EXC_INFO.
+          without a reset. Read EXC_CODE and EXC_INFO before clearing this flag: clearing it
+          clears them too. While it is 1, a further exception is not recorded in EXC_CODE and
+          EXC_INFO (they keep the first one).
       - name: overflow
         bits: 3
         access: w1c
@@ -705,7 +717,16 @@ registers:
     since: v2
     doc: >-
       Code of the first exception raised since STATUS.error was last cleared; 0 (NONE) while
-      STATUS.error = 0.
+      STATUS.error = 0. Captured when STATUS.error goes from 0 to 1, or when an exception comes in
+      the same cycle as the write that clears STATUS.error (the flag then stays 1 and EXC_CODE and
+      EXC_INFO describe the new exception); an exception while STATUS.error is already 1 is not
+      recorded. Invariant: EXC_CODE != 0 if and only if STATUS.error = 1. Software reads EXC_CODE
+      and EXC_INFO before it clears STATUS.error.
+    v1: >-
+      v1 computed a code but no register exposed it. Its checks ran in the order
+      ILLEGAL_VECTOR_SIZE, ILLEGAL_ADDRESS, READ_SAME_SCRATCHPAD, scratchpad overflow; v2 checks
+      SCRATCHPAD_OVERFLOW before READ_SAME_SCRATCHPAD and adds ILLEGAL_INSTRUCTION first and
+      ILLEGAL_OPERAND after the overflow (see the exc_code priority).
     fields:
       - name: code
         bits: [15, 0]
@@ -747,8 +768,8 @@ registers:
     offset: 0x6C
     since: v2
     doc: >-
-      Which instruction and which operand raised the exception reported in EXC_CODE; 0 while
-      STATUS.error = 0.
+      Which instruction and which operand raised the exception reported in EXC_CODE; captured and
+      cleared together with EXC_CODE, 0 while STATUS.error = 0.
     fields:
       - name: opcode
         bits: [7, 0]
@@ -756,7 +777,9 @@ registers:
         enum: opcode
         reset: 0
         soft_reset: clear
-        doc: Bits 7..0 of the INSTR value of the instruction.
+        doc: >-
+          Opcode of the instruction; 0 for ILLEGAL_INSTRUCTION (an illegal value is never shown
+          as an opcode).
       - name: operand
         bits: [11, 8]
         access: ro
@@ -791,10 +814,17 @@ notes:
       * A read at `0x80` or above answers SLVERR with data 0.
       * Writes to read-only or reserved bits of a writable register are ignored.
 
-      On the Zynq PS an error response becomes an external abort: SIGBUS for a Linux process,
-      a data abort bare metal. The library never makes such an access; the board tests use them
-      to check the decoder. Reading the identification registers never writes, so software can
-      probe an unknown bitstream safely.
+      Outside the 4 KiB segment no slave answers: the interconnect returns DECERR.
+
+      On the Zynq PS an error response (SLVERR or DECERR) becomes an external abort: SIGBUS for
+      a Linux process (it is asynchronous for writes, so it may arrive a few instructions after
+      the store), a data abort bare metal. Through a `/dev/mem` mapping, a byte or 16-bit store
+      (a `uint8_t` or `uint16_t` pointer, `devmem <address> 8` or `16`) is a write with partial
+      WSTRB and therefore aborts; byte and 16-bit loads are answered OKAY with the bytes of the
+      32-bit word. The library only makes 32-bit accesses to the registers and never writes a
+      read-only or reserved word; the board tests make such accesses on purpose to check the
+      decoder. Reading the identification registers never writes, so software can probe an
+      unknown bitstream safely.
 
   - title: Issuing an instruction
     text: |
@@ -804,9 +834,10 @@ notes:
       2. clear the flags it is going to test, by writing `0x1E` to `STATUS`;
       3. write the operand registers the opcode uses (only those that changed);
       4. write the opcode to `INSTR`;
-      5. read `STATUS` until `busy` = 0: `done` = 1 means success, `error` = 1 an exception
-         (read `EXC_CODE` and `EXC_INFO` before clearing `error`); `overflow` reports a counter
-         wrap of a BUNDLE.
+      5. read `STATUS` until `busy` = 0: `done` = 1 means success, `error` = 1 an exception;
+         `overflow` reports a counter wrap of a BUNDLE;
+      6. on `error`, read `EXC_CODE` and `EXC_INFO` **before** writing 1 to `STATUS.error`:
+         clearing the flag clears them (normative; a driver that clears first reads `NONE`).
 
       Ordering guarantee: a read of `STATUS` whose address handshake comes after the write
       response of `INSTR` sees either `busy` = 1 or the outcome of that instruction (`done` or
@@ -823,18 +854,24 @@ notes:
       `EXC_INFO`, and the core is idle again (`busy` = 0) without any reset. The instruction does
       not touch the scratchpad and is discarded: it never runs later, even when the operand
       registers become legal. `EXC_CODE` and `EXC_INFO` keep the first exception until software
-      clears `STATUS.error`, which clears them too.
+      clears `STATUS.error`, which clears them too; an exception while `error` is already 1 is
+      discarded (it does not overwrite them). If an exception comes in the same cycle as the
+      write that clears `error`, the flag stays 1 and `EXC_CODE`/`EXC_INFO` describe the new
+      exception, so `EXC_CODE` != 0 if and only if `error` = 1 at every cycle. An illegal `INSTR`
+      value reports `EXC_INFO.opcode` = 0 and leaves the read value of `INSTR` unchanged.
 
   - title: Recovery and diagnostics
     text: |
-      * An instruction that stays busy much longer than its documented cycle count (see
-        `docs/microarchitecture.md`) is recovered by writing 1 to `CONTROL.soft_reset`; the core
-        needs no other reset. `INSTR` (read) tells which instruction was running and the
-        performance counter of its type tells for how long.
+      * An instruction that stays busy much longer than its cycle count (the formulas will be in
+        `docs/microarchitecture.md`, added with the v2 RTL) is recovered by writing 1 to
+        `CONTROL.soft_reset`; the core needs no other reset. `INSTR` (read) tells which
+        instruction was running and the performance counter of its type tells for how long.
       * A MEMLD waits for its data: if the DMA was never started it stays busy until a soft reset.
-      * A soft reset in the middle of a transfer leaves the stream partner (DMA, AXI-Stream FIFOs)
-        in the middle of a packet. The driver then also resets the stream path, as described in
-        `docs/software.md`.
+      * A soft reset in the middle of a transfer, or a MEMLD that ends with `TLAST_MISMATCH` on a
+        longer packet, leaves the stream path (DMA, AXI-Stream FIFOs) in the middle of a packet:
+        the next MEMLD would take the leftover beats. The driver then also resets the stream path
+        (AXI-Stream FIFOs and DMA), as `docs/software.md` will describe (added with the C++
+        library).
       * `SEARCH_DIST` and `SEARCH_IDX` make the result of a SEARCH checkable without reading the
         scratchpad.
 

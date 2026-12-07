@@ -112,7 +112,8 @@ struct Generics {
 
 /// Enumeration opcode (8 bits). Values written to INSTR. Every opcode is a single bit; any other
 /// value raises ILLEGAL_INSTRUCTION. `uses` lists the registers the instruction reads (captured
-/// when it is accepted).
+/// when it is accepted) and the role of each one: RS2 is an address for BIND, BUNDLE, SIM and
+/// SEARCH and a scalar for CLIP and PERM.
 namespace opcode {
 /// BIND: Hypervector RD = RS1 XOR RS2, dimension by dimension.
 inline constexpr std::uint32_t kBind = 0x01u;
@@ -345,12 +346,14 @@ inline constexpr Field kAddress{0u, 32u};
 /// now nor later). Otherwise the instruction is accepted: the core captures HVSIZE, RS1, RS2, RD,
 /// HVCLASS, RSIZE and WSIZE (later writes to them do not affect it), checks the operands and either
 /// runs it (STATUS.busy until STATUS.done) or raises an exception (STATUS.error, EXC_CODE,
-/// EXC_INFO) and stays idle. Reading returns the value of the last accepted write.
+/// EXC_INFO) and stays idle. Reading returns the last accepted opcode: a write that is rejected or
+/// that raises ILLEGAL_INSTRUCTION does not change it.
 namespace instr {
 inline constexpr std::uint32_t kOffset = 0x14u;
 /// Value after reset.
 inline constexpr std::uint32_t kReset = 0x00000000u;
-/// [31:0] cmd: Opcode to issue; reads the last accepted value (0 after reset).
+/// [31:0] cmd: Opcode to issue; reads the last accepted opcode, always one of the eight or 0 (after
+/// reset).
 inline constexpr Field kOpcode{0u, 32u};
 }  // namespace instr
 
@@ -524,8 +527,8 @@ inline constexpr Field kSimd{0u, 8u};
 inline constexpr Field kSpmNum{8u, 8u};
 /// [23:16] ro: COUNTER_BITS, bits per BUNDLE/CLIP counter.
 inline constexpr Field kCounterBits{16u, 8u};
-/// [28:24] ro: ADDR_WIDTH, a bank holds 2^ADDR_WIDTH bytes.
-inline constexpr Field kAddrWidth{24u, 5u};
+/// [29:24] ro: ADDR_WIDTH, a bank holds 2^ADDR_WIDTH bytes.
+inline constexpr Field kAddrWidth{24u, 6u};
 /// [31] ro: 1 if the PERF_* counters are implemented.
 inline constexpr Field kPerfCounters{31u, 1u};
 /// CONFIG word for the given generic values.
@@ -543,7 +546,8 @@ constexpr std::uint32_t pack(const Generics& generics) noexcept {
 /// 0x58 STATUS (v2). State of the core. busy is live; the other bits are sticky flags: set by the
 /// hardware, cleared only by writing 1 to them (writing back the value read clears exactly the
 /// flags seen), by a soft reset or by the hardware reset. Issuing an instruction does not clear
-/// them. When the hardware sets a flag in the same cycle as a write clears it, the flag stays set.
+/// them. When the hardware sets a flag in the same cycle as a write clears it, the flag stays set
+/// (for error, EXC_CODE and EXC_INFO then describe the new exception).
 namespace status {
 inline constexpr std::uint32_t kOffset = 0x58u;
 /// Value after reset.
@@ -555,8 +559,9 @@ inline constexpr Field kBusy{0u, 1u};
 inline constexpr Field kDone{1u, 1u};
 /// [2] w1c: An instruction raised an exception (EXC_CODE, EXC_INFO). The instruction had no effect
 /// (except a MEMLD ended by TLAST_MISMATCH, which wrote the beats it received) and is discarded: it
-/// never runs later. The core is idle and accepts the next instruction without a reset. Clearing
-/// this flag also clears EXC_CODE and EXC_INFO.
+/// never runs later. The core is idle and accepts the next instruction without a reset. Read
+/// EXC_CODE and EXC_INFO before clearing this flag: clearing it clears them too. While it is 1, a
+/// further exception is not recorded in EXC_CODE and EXC_INFO (they keep the first one).
 inline constexpr Field kError{2u, 1u};
 /// [3] w1c: A BUNDLE wrapped at least one counter (the wrap modulo 2^COUNTER_BITS is the defined
 /// result).
@@ -585,7 +590,11 @@ inline constexpr Field kPerfClear{3u, 1u};
 }  // namespace control
 
 /// 0x60 EXC_CODE (v2). Code of the first exception raised since STATUS.error was last cleared; 0
-/// (NONE) while STATUS.error = 0.
+/// (NONE) while STATUS.error = 0. Captured when STATUS.error goes from 0 to 1, or when an exception
+/// comes in the same cycle as the write that clears STATUS.error (the flag then stays 1 and
+/// EXC_CODE and EXC_INFO describe the new exception); an exception while STATUS.error is already 1
+/// is not recorded. Invariant: EXC_CODE != 0 if and only if STATUS.error = 1. Software reads
+/// EXC_CODE and EXC_INFO before it clears STATUS.error.
 namespace exc_code {
 inline constexpr std::uint32_t kOffset = 0x60u;
 /// Value after reset.
@@ -615,12 +624,13 @@ inline constexpr Field kIndex{0u, 32u};
 }  // namespace search_idx
 
 /// 0x6C EXC_INFO (v2). Which instruction and which operand raised the exception reported in
-/// EXC_CODE; 0 while STATUS.error = 0.
+/// EXC_CODE; captured and cleared together with EXC_CODE, 0 while STATUS.error = 0.
 namespace exc_info {
 inline constexpr std::uint32_t kOffset = 0x6Cu;
 /// Value after reset.
 inline constexpr std::uint32_t kReset = 0x00000000u;
-/// [7:0] ro: Bits 7..0 of the INSTR value of the instruction.
+/// [7:0] ro: Opcode of the instruction; 0 for ILLEGAL_INSTRUCTION (an illegal value is never shown
+/// as an opcode).
 inline constexpr Field kOpcode{0u, 8u};
 /// [11:8] ro: Operand whose check failed, as the word index of its register.
 inline constexpr Field kOperand{8u, 4u};
@@ -661,7 +671,7 @@ inline constexpr std::array<RegisterInfo, 32> kRegisters{{
     {0x48u, "PERF_SEARCH",        false,   0x00000000u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
     {0x4Cu, "ID",                 false,   0x48444341u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
     {0x50u, "VERSION",            false,   0x00020000u, 0x00000000u, 0x00000000u, 0x00FFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
-    {0x54u, "CONFIG",             false,   0x00000000u, 0x9FFFFFFFu, 0x00000000u, 0x9FFFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
+    {0x54u, "CONFIG",             false,   0x00000000u, 0xBFFFFFFFu, 0x00000000u, 0xBFFFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
     {0x58u, "STATUS",             false,   0x00000000u, 0x00000000u, 0x00000000u, 0x00000001u, 0x0000001Eu, 0x00000000u, 0x00000000u, 0x0000001Fu},
     {0x5Cu, "CONTROL",            false,   0x00000000u, 0x00000000u, 0x00000006u, 0x00000000u, 0x00000000u, 0x00000009u, 0x00000000u, 0x00000000u},
     {0x60u, "EXC_CODE",           false,   0x00000000u, 0x00000000u, 0x00000000u, 0x0000FFFFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x0000FFFFu},

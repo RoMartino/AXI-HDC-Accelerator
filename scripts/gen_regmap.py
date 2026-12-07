@@ -55,6 +55,22 @@ ACCESS_DOC = {
 }
 SOFT_RESET_VALUES = ("keep", "clear")
 
+# Roles of the registers an opcode reads (enumeration values, key ``uses``). Footprints in bytes;
+# a footprint must fit in the bank of its address.
+ROLES = {
+    "size": "byte count of the operation (HVSIZE, or WSIZE/RSIZE for MEMLD/MEMSTR)",
+    "count": "number of classes (HVCLASS)",
+    "scalar": "integer operand, not an address (RS2: N for CLIP, k for PERM)",
+    "src_hv": "address of a source hypervector; footprint HVSIZE",
+    "src_counters": "address of a source counter block; footprint HVSIZE*COUNTER_BITS",
+    "src_classes": "address of HVCLASS consecutive source hypervectors; footprint HVCLASS*HVSIZE",
+    "src_buffer": "address of the bytes MEMSTR reads; footprint RSIZE",
+    "dst_hv": "address of the destination hypervector; footprint HVSIZE",
+    "dst_counters": "address of the destination counter block; footprint HVSIZE*COUNTER_BITS",
+    "dst_word": "address of a 32-bit result (row aligned); footprint 4",
+    "dst_buffer": "address of the bytes MEMLD writes; footprint WSIZE",
+}
+
 _UPPER = re.compile(r"^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$")
 _LOWER = re.compile(r"^[a-z][a-z0-9]*(_[a-z0-9]+)*$")
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
@@ -339,7 +355,7 @@ class EnumValue:
         doc: str,
         retired: bool,
         v1_name: Optional[str],
-        uses: Tuple[str, ...],
+        uses: Tuple[Tuple[str, str], ...],
         operands: Tuple[str, ...],
     ) -> None:
         self.name = name
@@ -841,7 +857,7 @@ def _parse_enums(top: _Node) -> Tuple[Enum, ...]:
                     vnode.get_str("doc"),
                     vnode.get_bool("retired"),
                     v1_name,
-                    vnode.names("uses"),
+                    _parse_uses(vnode),
                     vnode.names("operands"),
                 )
             )
@@ -876,6 +892,26 @@ def _parse_enums(top: _Node) -> Tuple[Enum, ...]:
         )
     _unique((e.name for e in enums), top.at("enums"), "enumeration")
     return tuple(enums)
+
+
+def _parse_uses(node: _Node) -> Tuple[Tuple[str, str], ...]:
+    """Return the (register, role) pairs of ``uses``, a mapping register -> role."""
+    if not node.has("uses"):
+        return ()
+    raw = node.data["uses"]
+    where = node.at("uses")
+    if not isinstance(raw, dict) or not raw:
+        raise RegmapError(f"{where}: expected a mapping register: role, found {_kind(raw)}")
+    pairs = []
+    for register, role in raw.items():
+        register = _str(register, where)
+        role = _str(role, f"{where}.{register}")
+        if role not in ROLES:
+            raise RegmapError(
+                f"{where}.{register}: unknown role {role!r} (expected {', '.join(ROLES)})"
+            )
+        pairs.append((register, role))
+    return tuple(pairs)
 
 
 def _parse_bits(value: Any, where: str) -> Tuple[int, int]:
@@ -1072,7 +1108,8 @@ def _check_cross_references(
     for enum in enums:
         where = "{}[{}]".format(top.at("enums"), enum.name)
         for value in enum.values:
-            for key, names in (("uses", value.uses), ("operands", value.operands)):
+            used = tuple(register for register, _ in value.uses)
+            for key, names in (("uses", used), ("operands", value.operands)):
                 for reg in names:
                     if reg not in active:
                         raise RegmapError(
@@ -1844,30 +1881,43 @@ def emit_python(regmap: Regmap) -> str:
                 [f"{cls}.{p}" for p in enum.priority],
                 ")",
             )
-        for key, comment in (
-            ("uses", "Registers each value reads."),
-            ("operands", "Operands each value can report."),
-        ):
-            items = [v for v in enum.values if getattr(v, key)]
-            if not items:
-                continue
+        items = [v for v in enum.values if v.uses]
+        if items:
             out.append("")
-            out.append("# " + comment)
+            out.append("# Registers each value reads and their role (see OPERAND_ROLES), in order.")
+            names.add(prefix + "_USES")
+            out.append(f"{prefix}_USES: Dict[{cls}, Dict[str, str]] = {{")
+            for value in items:
+                out.append(f"    {cls}.{value.name}: {{")
+                out.extend(f'        "{reg}": "{role}",' for reg, role in value.uses)
+                out.append("    },")
+            out.append("}")
+        items = [v for v in enum.values if v.operands]
+        if items:
+            out.append("")
+            out.append("# Operands each value can report.")
             block(
-                f"{prefix}_{key.upper()}",
+                f"{prefix}_OPERANDS",
                 f"Dict[{cls}, Tuple[str, ...]]",
                 "{",
                 [
                     "{}.{}: ({}{})".format(
                         cls,
                         v.name,
-                        ", ".join(f'"{n}"' for n in getattr(v, key)),
-                        "," if len(getattr(v, key)) == 1 else "",
+                        ", ".join(f'"{n}"' for n in v.operands),
+                        "," if len(v.operands) == 1 else "",
                     )
                     for v in items
                 ],
                 "}",
             )
+    if any(v.uses for e in regmap.enums for v in e.values):
+        out.append("")
+        out.append("# Roles of the registers in the *_USES tables.")
+        names.add("OPERAND_ROLES")
+        out.append("OPERAND_ROLES: Dict[str, str] = {")
+        out.extend(f'    "{role}": "{doc}",' for role, doc in ROLES.items())
+        out.append("}")
 
     out.append("")
     out.append("# Byte offsets of the registers.")
@@ -2177,7 +2227,7 @@ def emit_markdown(regmap: Regmap) -> str:
         if any(v.retired for v in enum.values):
             header.append("Status")
         if any(v.uses for v in enum.values):
-            header.append("Registers read")
+            header.append("Registers read (role)")
         if any(v.operands for v in enum.values):
             header.append("Operands reported")
         header.append("Description")
@@ -2192,12 +2242,15 @@ def emit_markdown(regmap: Regmap) -> str:
                 row.append(f"`{value.v1_name}`" if value.v1_name else "")
             if "Status" in header:
                 row.append("retired" if value.retired else "active")
-            if "Registers read" in header:
-                row.append(", ".join(value.uses))
+            if "Registers read (role)" in header:
+                row.append(", ".join(f"{reg} ({role})" for reg, role in value.uses))
             if "Operands reported" in header:
                 row.append(", ".join(value.operands))
             row.append(_md(value.doc))
             out.append("| " + " | ".join(row) + " |")
+    if any(v.uses for e in regmap.enums for v in e.values):
+        out.extend(["", "### Operand roles", "", "| Role | Meaning |", "|---|---|"])
+        out.extend(f"| `{role}` | {_md(doc)} |" for role, doc in ROLES.items())
 
     out.extend(
         [
@@ -2205,7 +2258,8 @@ def emit_markdown(regmap: Regmap) -> str:
             "## Generics",
             "",
             "The read-only fields below report generics of the RTL. Max is the largest value "
-            "the fields can hold, not a statement of the supported configurations.",
+            "the IP packaging accepts; the fields are wide enough to hold it. The configurations "
+            "actually supported are checked by the RTL.",
             "",
             "| Generic | Type | Max | Fields | Description |",
             "|---|---|---|---|---|",
