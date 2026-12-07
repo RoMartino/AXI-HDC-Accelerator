@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# Small register map for the golden tests of scripts/gen_regmap.py. It is not the accelerator's
+# map: it uses every feature of schema 1 (all access types, constants, generics, enumerations
+# with onehot, register_index, priority, retired values, uses and operands, a reserved register
+# and unused words) in 8 words, so that a change of the generator shows up in a short diff.
+
+schema: 1
+version: 1.2.3
+
+bus:
+  data_bits: 32
+  map_bytes: 0x20
+  decode_bits: 8
+  new_registers_window: [0x10, 0x18]
+
+generics:
+  - name: LANES
+    type: natural
+    max: 15
+    doc: Number of lanes.
+  - name: FAST
+    type: boolean
+    doc: The fast path is built.
+
+enums:
+  - name: op
+    width: 4
+    onehot: true
+    doc: Operations.
+    values:
+      - name: ADD
+        value: 0x1
+        v1_name: OPADD
+        uses: {SIZE: size, ADDR: src_hv}
+        doc: Adds. Second sentence.
+      - name: COPY
+        value: 0x4
+        uses: {ADDR: dst_buffer}
+        doc: Copies.
+  - name: err
+    width: 8
+    doc: Error codes.
+    priority: [BAD_OP, BAD_SIZE]
+    values:
+      - name: NONE
+        value: 0
+        doc: No error.
+      - name: OLD
+        value: 0x07
+        retired: true
+        doc: Old code.
+      - name: BAD_OP
+        value: 0x10
+        operands: [CMD]
+        doc: Unknown operation.
+      - name: BAD_SIZE
+        value: 0x11
+        operands: [SIZE, ADDR]
+        doc: Size out of range.
+  - name: which
+    width: 3
+    register_index: true
+    doc: Operand index.
+    values:
+      - name: SIZE
+        value: 0
+        doc: SIZE.
+      - name: ADDR
+        value: 1
+        doc: ADDR.
+
+registers:
+  - name: SIZE
+    offset: 0x00
+    since: v1
+    doc: Size in bytes.
+    fields:
+      - name: bytes
+        bits: [15, 0]
+        access: rw
+        reset: 0x40
+        soft_reset: keep
+        doc: Bytes.
+  - name: ADDR
+    offset: 0x04
+    since: v1
+    doc: Address.
+    v1: Was wider.
+    fields:
+      - name: address
+        bits: [31, 2]
+        access: rw
+        reset: 0
+        soft_reset: keep
+        doc: Word address.
+  - name: CMD
+    offset: 0x08
+    since: v1
+    doc: Command.
+    fields:
+      - name: op
+        bits: [3, 0]
+        access: cmd
+        enum: op
+        reset: 0
+        soft_reset: clear
+        doc: Operation to start.
+  - name: OLDREG
+    offset: 0x0C
+    since: v1
+    reserved: true
+    doc: Reserved.
+    v1: Unused scratch register.
+  - name: VERSION
+    offset: 0x10
+    since: v2
+    doc: Version.
+    fields:
+      - name: patch
+        bits: [7, 0]
+        access: ro
+        value: 3
+        doc: Patch.
+      - name: minor
+        bits: [15, 8]
+        access: ro
+        value: 2
+        doc: Minor.
+      - name: major
+        bits: [23, 16]
+        access: ro
+        value: 1
+        doc: Major.
+  - name: STATE
+    offset: 0x14
+    since: v2
+    doc: State and errors.
+    fields:
+      - name: busy
+        bits: 0
+        access: ro
+        reset: 0
+        soft_reset: clear
+        doc: Busy.
+      - name: fail
+        bits: 1
+        access: w1c
+        reset: 0
+        soft_reset: clear
+        doc: An error happened.
+      - name: go
+        bits: 2
+        access: w1p
+        doc: Starts something.
+      - name: code
+        bits: [15, 8]
+        access: ro
+        enum: err
+        reset: 0
+        soft_reset: clear
+        doc: Error code.
+      - name: lanes
+        bits: [27, 24]
+        access: ro
+        generic: LANES
+        doc: Lanes.
+      - name: fast
+        bits: 31
+        access: ro
+        generic: FAST
+        doc: Fast path.
+  - name: SCRATCH
+    offset: 0x1C
+    since: v1
+    doc: Scratch.
+    fields:
+      - name: value
+        bits: [31, 0]
+        access: rw
+        reset: 0xCAFE
+        soft_reset: keep
+        doc: Any value.
+
+notes:
+  - title: A note
+    text: |
+      First paragraph with `code`.
+
+      * a list item
