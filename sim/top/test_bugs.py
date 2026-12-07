@@ -855,8 +855,10 @@ async def test_bug_BS2_perm_uses_previous_rs2(dut):
     """B.S2 (suspected, audit B): PERM right after another instruction uses its own k.
 
     The audit suspected that HVPERM computes its first destination row from the RS2 latched by
-    the previous instruction (exec_ctrl.vhd:192). Here a BIND with a large RS2 (an address in
-    bank 1) and a PERM with another k precede each PERM, with no transfer or reset in between.
+    the previous instruction (exec_ctrl.vhd:192). For every k in 1..R-1 two direct checks, each
+    PERM result read back before anything else writes there:
+    (a) BIND with a large RS2 (an address in bank 1), then at once PERM by k into dst_a;
+    (b) PERM by another k into dst_b, then at once PERM by k into dst_a; both are checked.
     """
     env = await setup(dut)
     cfg = env.cfg
@@ -867,19 +869,29 @@ async def test_bug_BS2_perm_uses_previous_rs2(dut):
     await env.load_region(addr(env, 0), src)
     await env.load_region(addr(env, 1), b)
     await env.load_region(addr(env, 2), a)
+    dst_a, dst_b = addr(env, 3, 16), addr(env, 3, 32)
     wrong = []
     for k in range(1, rows):
-        dst = addr(env, 3, 16)
-        await env.load_region(dst, env.random_words(d // 32))
-        await env.bind(addr(env, 3, 64), addr(env, 2), addr(env, 1), d)    # RS2 = bank 1
-        await env.permute(dst, addr(env, 0), (k + 1) % rows, d)
-        await env.permute(dst, addr(env, 0), k, d)                          # RS2 = k
-        got = await read(env, dst, d // 8)
-        if not np.array_equal(got, ops.permute(src, k, cfg.simd)):
-            wrong.append(k)
+        other = (k + 1) % rows
+        # (a) right after a BIND whose RS2 is a bank-1 address
+        await env.load_region(dst_a, env.random_words(d // 32))
+        await env.bind(addr(env, 3, 64), addr(env, 2), addr(env, 1), d)
+        await env.permute(dst_a, addr(env, 0), k, d)
+        if not np.array_equal(await read(env, dst_a, d // 8), ops.permute(src, k, cfg.simd)):
+            wrong.append(f"k={k} after BIND")
+        # (b) right after a PERM with another k
+        await env.load_region(dst_a, env.random_words(d // 32))
+        await env.load_region(dst_b, env.random_words(d // 32))
+        await env.permute(dst_b, addr(env, 0), other, d)
+        await env.permute(dst_a, addr(env, 0), k, d)
+        if not np.array_equal(await read(env, dst_a, d // 8), ops.permute(src, k, cfg.simd)):
+            wrong.append(f"k={k} after PERM k={other}")
+        if not np.array_equal(await read(env, dst_b, d // 8),
+                              ops.permute(src, other, cfg.simd)):
+            wrong.append(f"first PERM k={other}")
     verdict(dut._log, "B.S2 PERM after another RS2", not wrong, signature=bool(wrong),
-            observed=f"R = {rows}: PERM with k in 1..{rows - 1} after a BIND and a PERM with "
-                     f"another k: wrong for k = {wrong or 'none'}")
+            observed=f"R = {rows}: {2 * (rows - 1)} PERMs right after a BIND or a PERM with "
+                     f"another k, each read back at once: wrong {wrong or 'none'}")
 
 
 # --- A.8: AXI4-Lite read channel, interrupt enable --------------------------------------------
