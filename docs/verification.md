@@ -273,8 +273,8 @@ is exact (section 7).
 | Test | Audit item | Observed on v1 |
 |---|---|---|
 | `test_bug_A1_no_status_register` | A.1 | no register tells software busy, done, error or exception code |
-| `test_bug_A1_live_operands` | A.1 | RD/RS1/RS2 rewritten while a BUNDLE runs: RD gets a correct prefix of rows (2 in every configuration; the signature accepts any length, which depends on when the write lands) and keeps its old contents after it; the rest goes to the bank of the new RD |
-| `test_bug_A1_back_to_back_dropped` | A.1 | a BIND written while a BUNDLE runs is not executed and nothing is flagged (its RD is also overwritten by the rest of the BUNDLE in every configuration; not required, it depends on when the write lands) |
+| `test_bug_A1_live_operands` | A.1 | RD/RS1/RS2 rewritten while a BUNDLE runs: RD gets a correct prefix of rows (2 of 256 in each of the 15 configurations of the matrix, from the logs; the signature accepts any length, which depends on when the write lands) and keeps its old contents after it; the rest goes to the bank of the new RD |
+| `test_bug_A1_back_to_back_dropped` | A.1 | a BIND written while a BUNDLE runs is not executed and nothing is flagged. In some configurations its RD is also overwritten by the rest of the BUNDLE (in the 15 of the matrix it is; not in others, for example SIMD 32, CB 32, AW 20): this depends on when the write lands and is not required |
 | `test_bug_A2_search_state_kept` | A.2 | second SEARCH without reset returns 4 (the first search's index) instead of 1 |
 | `test_bug_A2_search_index_not_restarted` | A.2 | second SEARCH returns 6 = 2 + 4: the class counter continues |
 | `test_bug_A2_search_d_over_8192` | A.2 | D = 16384, every distance above 8192: returns 0 instead of 1 |
