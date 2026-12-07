@@ -128,6 +128,35 @@ V1_MAP = {
 }
 
 
+# Exception codes of v1 (constants *_EXCEPT_CODE of hdl/Packages/HDC_PKG.vhd, names as written
+# there, typo included).
+V1_EXC_CODES = {
+    "ILLEGAL_INSN": 0x002,
+    "LOAD_ERROR": 0x005,
+    "STORE_ERROR": 0x007,
+    "ECALL": 0x00B,
+    "LOAD_MISALIGNED": 0x004,
+    "STORE_MISALIGNED": 0x006,
+    "ILLEGAL_VECTOR_SIZE": 0x100,
+    "ILLEGAL_ADDRESS": 0x101,
+    "SCRATCHPAD_OVERFLOW": 0x102,
+    "READ_SAME_SCARTCHPAD": 0x103,
+    "WRITE_SAME_SCARTCHPAD": 0x104,
+    "SPM_A_OVERFLOW_RS1": 0x110,
+    "SPM_A_OVERFLOW_RS2": 0x111,
+    "SPM_A_OVERFLOW_RD": 0x112,
+    "SPM_B_OVERFLOW_RS1": 0x120,
+    "SPM_B_OVERFLOW_RS2": 0x121,
+    "SPM_B_OVERFLOW_RD": 0x122,
+    "SPM_C_OVERFLOW_RS1": 0x130,
+    "SPM_C_OVERFLOW_RS2": 0x131,
+    "SPM_C_OVERFLOW_RD": 0x132,
+    "SPM_D_OVERFLOW_RS1": 0x140,
+    "SPM_D_OVERFLOW_RS2": 0x141,
+    "SPM_D_OVERFLOW_RD": 0x142,
+}
+
+
 def _read_hdl(relpath):
     with open(os.path.join(HDL, relpath), encoding="utf-8", errors="replace") as stream:
         return stream.read()
@@ -269,23 +298,20 @@ class AcceleratorMapTest(unittest.TestCase):
 
     def test_every_v1_exception_code_is_kept_with_its_value(self):
         codes = {v.value: v for v in self.map.enum("exc_code").values}
-        if os.path.isdir(HDL):
-            text = _read_hdl("Packages/HDC_PKG.vhd")
-            v1 = {
-                name: int(value, 16)
-                for name, value in re.findall(
-                    r"constant (\w+)_EXCEPT_CODE\s*:\s*std_logic_vector\(31 downto 0\)\s*:=\s*"
-                    r'x"([0-9A-Fa-f]+)"',
-                    text,
-                )
-            }
-            self.assertEqual(len(v1), 23)
-        else:  # the same table, frozen
-            v1 = {"ILLEGAL_INSN": 0x002, "ILLEGAL_VECTOR_SIZE": 0x100}
-        for name, value in v1.items():
+        for name, value in V1_EXC_CODES.items():
             self.assertIn(value, codes, name)
             entry = codes[value]
-            self.assertIn(name.replace("SCARTCHPAD", "SCRATCHPAD"), (entry.name, entry.v1_name))
+            self.assertIn(name, (entry.name, entry.v1_name))
+
+    @unittest.skipUnless(os.path.isdir(HDL), "hdl/ (v1 RTL) is not in the tree any more")
+    def test_v1_exception_table_matches_the_v1_rtl(self):
+        text = _read_hdl("Packages/HDC_PKG.vhd")
+        pattern = (
+            r"constant (\w+)_EXCEPT_CODE\s*:\s*std_logic_vector\(31 downto 0\)\s*:=\s*"
+            r'x"([0-9A-Fa-f]+)"'
+        )
+        v1 = {name: int(value, 16) for name, value in re.findall(pattern, text)}
+        self.assertEqual(v1, V1_EXC_CODES)
 
     def test_v2_exception_codes(self):
         enum = self.map.enum("exc_code")
