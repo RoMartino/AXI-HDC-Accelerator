@@ -17,8 +17,10 @@ Representation (contract K2)
 
 Modules: :mod:`hdcref.ops` (operations), :mod:`hdcref.rng` (specified PRNG),
 :mod:`hdcref.encoder` and :mod:`hdcref.classifier` (record encoding, single-pass training,
-prediction), :mod:`hdcref.hdcvec` (the ``hdcvec`` golden-vector format) and
-:mod:`hdcref.vectors` (generation, verification and ``python -m hdcref.vectors export``).
+prediction), :mod:`hdcref.hdcvec` (the ``hdcvec`` golden-vector format),
+:mod:`hdcref.vectors` (generation, verification and ``python -m hdcref.vectors export``) and
+:mod:`hdcref.regmap` (the AXI4-Lite register map, generated from ``rtl/regmap.yaml`` by
+``scripts/gen_regmap.py``).
 
 Errors
 ------
@@ -28,10 +30,10 @@ raises :class:`TypeError`; a value of the right type with a wrong shape, size or
 :class:`ValueError`.
 """
 
-from . import classifier, encoder, ops, rng
+from . import classifier, encoder, ops, regmap, rng
 
 __version__ = "2.0.0.dev0"
 
 # hdcref.vectors is deliberately not imported here: it is also run as "python -m hdcref.vectors"
 # and importing it from the package would make runpy warn about a module imported twice.
-__all__ = ["classifier", "encoder", "ops", "rng", "__version__"]
+__all__ = ["classifier", "encoder", "ops", "regmap", "rng", "__version__"]
