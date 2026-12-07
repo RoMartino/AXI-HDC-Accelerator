@@ -30,3 +30,4 @@ sw/include/hdc/regmap.hpp linguist-generated=true
 python/hdcref/regmap.py linguist-generated=true
 docs/register-map.md linguist-generated=true
 tests/vectors/** linguist-generated=true
+scripts/tests/golden/** linguist-generated=true
