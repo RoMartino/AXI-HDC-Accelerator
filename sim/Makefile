@@ -164,10 +164,13 @@ GATE_MATRIX ?= s4_cb4_aw16 s16_cb16_aw16
 gate: hdl-unchanged lockstep-selftest $(addprefix lockstep@,$(GATE_MATRIX))
 	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report
 
-# The lockstep reference must be the released v1: hdl/ identical to the tag v1.0.0.
+# The lockstep reference must be the released v1: hdl/ identical to the tag v1.0.0, with no
+# file that git does not track (untracked or ignored files are listed by ls-files -o).
 hdl-unchanged:
-	@git -C $(REPO) diff --quiet v1.0.0 -- hdl/ && echo "hdl/ identical to v1.0.0" || \
-	  { echo "hdl/ differs from v1.0.0: the lockstep reference is not v1"; exit 1; }
+	@git -C $(REPO) diff --quiet v1.0.0 -- hdl/ && \
+	  test -z "$$(git -C $(REPO) ls-files -o -- hdl/)" && echo "hdl/ identical to v1.0.0" || \
+	  { echo "hdl/ differs from v1.0.0 or has untracked files: the lockstep reference is not v1"; \
+	    git -C $(REPO) ls-files -o -- hdl/; exit 1; }
 
 # A batch of fuzzer runs with coverage (sim/lockstep/fuzz_batch.sh; SEEDS_FIRST..SEEDS_LAST on
 # GATE_MATRIX, BATCH_ACTIONS actions each) and the mutation test of the verification
