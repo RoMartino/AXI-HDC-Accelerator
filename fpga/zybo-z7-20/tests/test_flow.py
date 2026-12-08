@@ -196,7 +196,7 @@ class ExpectedFilesTest(unittest.TestCase):
 
     CONFIG = {"SIMD": "16", "STREAM_BITS": "512", "STREAM_BYTES": "64", "PERF": "true",
               "DMA_LEN_WIDTH": "23", "ACCEL_IRQ": "irq_o",
-              "IP_VLNV": "RoMartino:hdc:hdc_accel:2.0"}
+              "IP_VLNV": "RoMartino:hdc:hdc_accel:2.0", "FCLK0_MHZ": "100"}
 
     def test_profiles_define_the_same_keys(self):
         self.assertEqual(sorted(profile("v2")), sorted(profile("v9")))

@@ -711,7 +711,10 @@ simulation assertions in the RTL (`check_writes`, `check_flags` and `check_gates
 `hdc_sequencer`, the start assertions of `hdc_stream_if`, the restart assertion of
 `hdc_core`, `check_widths` in `hdc_fu_sim`), so every suite also checks them in every cycle. The
 rebalanced operand checks were also compared, in every cycle and for each opcode, with the
-function they replace (a temporary assertion, commit `8d50922`, removed in the next one).
+function they replace (a temporary assertion, commit `8d50922`, removed in the next one). On the
+final RTL of P10 (`fb785d8`) bsc, e2e, cycles and contract also ran on the whole v2 matrix (SIMD
+{4, 8, 16, 32} x CB {4, 8, 16, 32} x AW {16, 20}, `CASES=200`): 1696 tests in 128 result files,
+0 failed.
 
 ## 17. To be completed
 
