@@ -31,7 +31,11 @@ use work.hdc_pkg.all;
 entity hdc_fu_sim is
   generic (
     SIMD         : positive;
-    COUNTER_BITS : positive := 4      -- unused (uniform interface)
+    COUNTER_BITS : positive := 4;     -- unused (uniform interface)
+    -- width of the lane sums and of the distance (P10): the core passes ADDR_WIDTH + 4, enough
+    -- for any vector or class of a bank (at most 8 x 2**ADDR_WIDTH differing bits); the
+    -- distance is zero-extended to SIMILARITY_BITS on result_o
+    DIST_BITS    : positive := SIMILARITY_BITS
   );
   port (
     clk_i          : in  std_logic;
@@ -59,6 +63,7 @@ end entity;
 architecture rtl of hdc_fu_sim is
 
   constant ROW : natural := 32*SIMD;
+  constant DW  : natural := DIST_BITS;                             -- <= SIMILARITY_BITS
 
   signal op0, op1         : std_logic_vector(ROW-1 downto 0);       -- gated operands
   -- S1: input register (v1 "Marco P"; like v1 these registers have no initial value)
@@ -72,21 +77,21 @@ architecture rtl of hdc_fu_sim is
   signal valid_s3, end_s3, final_s3 : std_logic;
   signal index_s3         : std_logic_vector(31 downto 0);
   -- datapath
-  signal lanes            : std_logic_vector(SIMILARITY_BITS*SIMD-1 downto 0) := (others => '0');
-  signal lanes_next       : std_logic_vector(SIMILARITY_BITS*SIMD-1 downto 0) := (others => '0');
-  signal lanes_total      : std_logic_vector(SIMILARITY_BITS*SIMD-1 downto 0);
-  signal distance         : std_logic_vector(SIMILARITY_BITS-1 downto 0) := (others => '0');
-  signal distance_r       : std_logic_vector(SIMILARITY_BITS-1 downto 0);
+  signal lanes            : std_logic_vector(DW*SIMD-1 downto 0) := (others => '0');
+  signal lanes_next       : std_logic_vector(DW*SIMD-1 downto 0) := (others => '0');
+  signal lanes_total      : std_logic_vector(DW*SIMD-1 downto 0);
+  signal distance         : std_logic_vector(DW-1 downto 0) := (others => '0');
+  signal distance_r       : std_logic_vector(DW-1 downto 0);
   signal active           : boolean;
 
   -- Sum of the lane totals: a balanced adder tree (SIMD is a power of two), pairs of lanes
-  -- first. Modulo 2**SIMILARITY_BITS, as the chain of v1.
-  type lane_sums_t is array (0 to SIMD-1) of unsigned(SIMILARITY_BITS-1 downto 0);
+  -- first, DW bits wide (no sum reaches 2**DW, see check_widths).
+  type lane_sums_t is array (0 to SIMD-1) of unsigned(DW-1 downto 0);
   function lane_sum(x : std_logic_vector) return std_logic_vector is
     variable v : lane_sums_t;
   begin
     for i in 0 to SIMD-1 loop
-      v(i) := unsigned(x(SIMILARITY_BITS*(i+1)-1 downto SIMILARITY_BITS*i));
+      v(i) := unsigned(x(DW*(i+1)-1 downto DW*i));
     end loop;
     -- level l adds the SIMD / 2**l partial sums in pairs (constant loop bounds for synthesis)
     for l in 1 to log2(SIMD) loop
@@ -147,14 +152,13 @@ begin
 
   accumulate : process (all)
     variable x   : std_logic_vector(31 downto 0);
-    variable pop : unsigned(SIMILARITY_BITS-1 downto 0);
-    variable tmp : std_logic_vector(SIMILARITY_BITS*SIMD-1 downto 0);
+    variable pop : unsigned(DW-1 downto 0);
+    variable tmp : std_logic_vector(DW*SIMD-1 downto 0);
   begin
     for i in 0 to SIMD-1 loop
       x   := op0_r(32*i+31 downto 32*i) xor op1_r(32*i+31 downto 32*i);
-      pop := to_unsigned(popcount(x), SIMILARITY_BITS);
-      tmp(SIMILARITY_BITS*(i+1)-1 downto SIMILARITY_BITS*i) :=
-        std_logic_vector(unsigned(lanes(SIMILARITY_BITS*(i+1)-1 downto SIMILARITY_BITS*i)) + pop);
+      pop := to_unsigned(popcount(x), DW);
+      tmp(DW*(i+1)-1 downto DW*i) := std_logic_vector(unsigned(lanes(DW*(i+1)-1 downto DW*i)) + pop);
     end loop;
     lanes_next <= tmp;
     distance   <= lane_sum(lanes_total);
@@ -183,10 +187,29 @@ begin
     end if;
   end process;
 
+  -- No lane sum and no distance wraps at DW bits (simulation): then the DW-bit sums are the
+  -- 32-bit sums of v1, zero-extended.
+  check_widths : process (clk_i)
+    variable total : unsigned(DW+6 downto 0);
+  begin
+    if rising_edge(clk_i) then
+      if rst_ni = '1' and active and DW < SIMILARITY_BITS then
+        total := (others => '0');
+        for i in 0 to SIMD-1 loop
+          assert unsigned(lanes_next(DW*(i+1)-1 downto DW*i)) >= unsigned(lanes(DW*(i+1)-1 downto DW*i))
+            report "hdc_fu_sim: a lane sum wraps at DIST_BITS" severity failure;
+          total := total + unsigned(lanes_next(DW*(i+1)-1 downto DW*i));
+        end loop;
+        assert total(total'high downto DW) = 0
+          report "hdc_fu_sim: the distance wraps at DIST_BITS" severity failure;
+      end if;
+    end if;
+  end process;
+
   result : process (all)
   begin
     result_o <= (others => '0');
-    result_o(SIMILARITY_BITS-1 downto 0) <= distance_r;
+    result_o(DW-1 downto 0) <= distance_r;
   end process;
 
   -- SIM writes its distance when the last row of the instruction has reached it.

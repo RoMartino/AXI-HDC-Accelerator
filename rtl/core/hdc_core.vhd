@@ -205,8 +205,11 @@ begin
       valid_i => clip_valid, last_i => '0', scalar_i => cap_rs2,    -- N: RS2 captured at issue
       a_i => rdata0, b_i => rdata1, result_o => clip_res, valid_o => clip_wr, done_o => open);
 
+  -- The distance of a vector or class of a bank has at most 8 * 2**ADDR_WIDTH bits set: SIM
+  -- adds its lanes on ADDR_WIDTH + 4 bits (P10), zero-extended to 32 on its result.
   u_fu_sim : entity work.hdc_fu_sim
-    generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
+    generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS,
+                 DIST_BITS => minimum(ADDR_WIDTH + 4, SIMILARITY_BITS))
     port map (
       clk_i => clk_i, rst_ni => rst_ni, start_i => fu_start, en_i => sim_en, sel_i => sim_sel,
       valid_i => sim_valid, last_i => tag_last, final_i => tag_final, scalar_i => tag_index,
