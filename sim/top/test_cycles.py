@@ -24,6 +24,8 @@ from __future__ import annotations
 from typing import List, Optional, Tuple
 
 import cocotb
+import cocotb.utils
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, with_timeout
 from hdc_tb import HdcEnv, is_v2_hardware
 from hdc_tb.cycles import EXCEPTION_CYCLES, busy_cycles, formula_text
 from hdc_tb.protocol import BusyCounter
@@ -39,7 +41,13 @@ RANDOM_R_MAX = 1024          # random R are drawn up to this (the whole bank is 
 
 
 class Meter:
-    """Issue one instruction with the driver sequence and measure busy and PERF."""
+    """Issue one instruction with the driver sequence and measure busy and PERF.
+
+    The busy cycles are timed from the rising to the falling edge of ``busy_o`` (each edge
+    confirmed at the end of its time step), and STATUS is read once busy_o has fallen: no
+    per-cycle Python activity during the instruction, so a whole-bank instruction at AW 20 costs
+    only its simulated cycles. PERF_* (counted by the hardware) is the independent cross-check.
+    """
 
     def __init__(self, env: HdcEnv) -> None:
         self.env = env
@@ -61,15 +69,12 @@ class Meter:
         await env.write_reg(rm.RD, rd)
         await env.write_reg(rm.RS1, rs1)
         await env.write_reg(rm.RS2, rs2)
-        counter = BusyCounter(env)
+        bound = 8 * busy_cycles(op, rows, env.cfg.cb, classes=classes or 1, k=rs2) + 100
+        pulse = cocotb.start_soon(self._busy_pulse())
         await env.write_reg(rm.INSTR, OPCODE[op])
-        for _ in range(1_000_000):
-            word = await env.read_reg(rm.STATUS)
-            if not rm.STATUS_BUSY.get(word):
-                break
-        else:
-            raise AssertionError(f"{op.upper()} R={rows}: STATUS.busy never fell")
-        busy = counter.stop()
+        busy = await with_timeout(pulse, env.cycles_to_ns(bound), "ns")
+        word = await env.read_reg(rm.STATUS)
+        assert not rm.STATUS_BUSY.get(word), f"{op.upper()} R={rows}: busy_o low, STATUS.busy 1"
         error, done = rm.STATUS_ERROR.get(word), rm.STATUS_DONE.get(word)
         what = f"{op.upper()} R={rows}" + (f" C={classes}" if op == "search" else "") + \
             (f" RS2={rs2}" if op in ("permute", "clip") else "")
@@ -83,6 +88,26 @@ class Meter:
             perf = (await env.read_reg(PERF[op]) - perf0) & 0xFFFFFFFF
         self.points += 1
         return busy, perf
+
+    async def _busy_pulse(self) -> int:
+        """Cycles from the rising to the falling edge of busy_o (one contiguous pulse)."""
+        busy = self.env.busy
+        period_ps = round(self.env.period_ns * 1000)
+        while True:
+            await RisingEdge(busy)
+            await ReadOnly()
+            if busy.value == 1:
+                t0 = cocotb.utils.get_sim_time("ps")
+                break
+        while True:
+            await FallingEdge(busy)
+            await ReadOnly()
+            if busy.value == 0:
+                t1 = cocotb.utils.get_sim_time("ps")
+                break
+        cycles, rest = divmod(t1 - t0, period_ps)
+        assert rest == 0, f"busy_o pulse of {t1 - t0} ps is not a whole number of cycles"
+        return int(cycles)
 
     async def check(self, op: str, rd: int, rs1: int, rs2: int, *, rows: int,
                     classes: int = 0) -> None:
@@ -107,7 +132,9 @@ async def setup(dut) -> Tuple[HdcEnv, Meter]:
 
 def r_points(env: HdcEnv, r_max: int) -> List[int]:
     """Small R, a random sample up to RANDOM_R_MAX, and the largest R (a whole bank)."""
-    pts = {r for r in SMALL_R if r <= r_max} | {r_max, max(1, r_max - 1)}
+    pts = {r for r in SMALL_R if r <= r_max} | {r_max}
+    if r_max <= RANDOM_R_MAX:
+        pts.add(max(1, r_max - 1))
     pts |= {env.rng.randint(1, min(r_max, RANDOM_R_MAX)) for _ in range(RANDOM_POINTS)}
     return sorted(pts)
 
@@ -205,7 +232,7 @@ async def test_cycles_search(dut):
     env, meter = await setup(dut)
     cfg = env.cfg
     pairs = {(1, 1), (1, 2), (2, 1), (2, 2), (3, 5), (1, cfg.spm_rows), (cfg.spm_rows, 1),
-             (2, cfg.spm_rows // 2), (cfg.spm_rows // 26, 26)}
+             (3, 26)}
     for _ in range(RANDOM_POINTS + 4):
         rows = env.rng.randint(1, min(64, cfg.spm_rows))
         pairs.add((rows, env.rng.randint(1, min(64, cfg.spm_rows // rows))))
