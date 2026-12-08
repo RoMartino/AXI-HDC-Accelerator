@@ -159,7 +159,7 @@ architecture rtl of hdc_sequencer is
   -- grant delayed by 1 .. SPM_READ_LATENCY-1 cycles; the read strobes add the last cycle
   signal gnt_dly                          : std_logic_vector(1 to SPM_READ_LATENCY-1) := (others => '0');
   signal gnt_lat                          : std_logic;
-  signal bundle_s1, bind_s1, sim_s1, clip_s1, perm_s1, perm_s2 : std_logic := '0';
+  signal bundle_s1, bind_s1, sim_s1, clip_s1, perm_s1 : std_logic := '0';
 
   -- write side
   signal wb_ready                         : std_logic;
@@ -169,6 +169,10 @@ architecture rtl of hdc_sequencer is
   signal wdata                           : std_logic_vector(SIMD*DATA_WIDTH-1 downto 0);
 
   signal fu_gate                          : std_logic;
+
+  -- lane write mask of the instruction (P10), set in INIT: SIM and SEARCH write one word, at
+  -- the lane of RD; every other instruction writes whole rows
+  signal wmask                            : std_logic_vector(SIMD-1 downto 0) := (others => '1');
 
 begin
 
@@ -185,7 +189,6 @@ begin
     variable v_ra0   : std_logic_vector(ADDR_WIDTH-1 downto 0);
     variable v_ra1   : std_logic_vector(ADDR_WIDTH-1 downto 0);
     variable v_wa    : std_logic_vector(ADDR_WIDTH-1 downto 0);
-    variable v_word  : std_logic_vector(SIMD-1 downto 0);
 
     procedure read_both is
     begin
@@ -225,7 +228,6 @@ begin
     v_ra0  := (others => '0');
     v_ra1  := (others => '0');
     v_wa   := (others => '0');
-    v_word := (others => '0');
 
     if exec_i = '1' then
       -- 1. write strobe: one per opcode, ORed (v1 sets wb_ready in each opcode branch)
@@ -244,9 +246,8 @@ begin
       if instr_rep_i(HVPERM_bit_position) = '1' and perm_s1 = '1' then
         v_wb := '1';                                                -- PERM: opcode of hdc_issue
       end if;
-      if opcode_i(HVSEARCH_bit_position) = '1' and search_wr_i = '1' and
-         unsigned(HVSIZE_WRITE) > 0 then
-        v_wb := '1';
+      if opcode_i(HVSEARCH_bit_position) = '1' and search_wr_i = '1' then
+        v_wb := '1';                                                -- one write (check_writes)
       end if;
 
       -- 2. per opcode, in the v1 order (the last assignment wins): reads, end, write request
@@ -327,23 +328,6 @@ begin
         write_rd;
       end if;
 
-      -- 3. lane write mask: all lanes for a full row, else the lanes of the bytes left,
-      --    starting at the lane of the write address
-      if v_we = rd_sc then
-        if (unsigned(HVSIZE_WRITE) >= SIMD*4+1) or (perm_s2 = '1') then
-          v_word := (others => '1');
-        elsif unsigned(HVSIZE_WRITE) >= 1 then
-          for i in 0 to SIMD-1 loop
-            if i <= to_integer(unsigned(HVSIZE_WRITE)-1)/4 then
-              if to_integer(unsigned(v_wa(SIMD_BITS+1 downto 0))/4 + i) < SIMD then
-                v_word(to_integer(unsigned(v_wa(SIMD_BITS+1 downto 0))/4 + i)) := '1';
-              elsif to_integer(unsigned(v_wa(SIMD_BITS+1 downto 0))/4 + i) >= SIMD then
-                v_word(to_integer(unsigned(v_wa(SIMD_BITS+1 downto 0))/4 + i - SIMD)) := '1';
-              end if;
-            end if;
-          end loop;
-        end if;
-      end if;
     end if;
 
     next_state_o  <= v_next;
@@ -355,8 +339,15 @@ begin
     spm_raddr0_o  <= v_ra0;
     spm_raddr1_o  <= v_ra1;
     waddr         <= v_wa;
-    spm_we_word_o <= v_word;
   end process;
+
+  -- Lane write mask: a register of the instruction (P10). The scratchpad uses it only with a
+  -- write request (spm_we_o), so it needs no gate. Until P10 it was computed at every write
+  -- from the bytes left to write and the lanes of the write address (v1 exception_ctrl, where
+  -- HVSIZE could end inside a row): since P4.2.4 HVSIZE is a whole number of rows and every
+  -- address is row-aligned, so that computation always gave all lanes, or for the one word of
+  -- SIM and SEARCH the lane of RD. check_writes asserts the conditions that make it so.
+  spm_we_word_o <= wmask;
 
   gnt         <= or sci_req;
   s_simsearch <= opcode_i(HVSIM_bit_position) or opcode_i(HVSEARCH_bit_position);
@@ -394,6 +385,7 @@ begin
       perm_ready      <= '0';
       perm_dst        <= (others => '0');
       bundle_sub      <= 0;
+      wmask           <= (others => '1');
     elsif rising_edge(clk_i) then
       case state_i is
         when HDC_INIT =>
@@ -412,6 +404,14 @@ begin
             AXI_RD_lat <= rd_i(ADDR_WIDTH-1 downto 0);
           end if;
           bundle_sub <= 0;
+
+          -- lane write mask: one word at the lane of RD (SIM, SEARCH), whole rows otherwise
+          if instr_rep_i(HVSIM_bit_position) = '1' or instr_rep_i(HVSEARCH_bit_position) = '1' then
+            wmask <= (others => '0');
+            wmask(to_integer(unsigned(rd_i(SIMD_BITS+1 downto 0))) / 4) <= '1';
+          else
+            wmask <= (others => '1');
+          end if;
 
           rs1_sc <= rs1_dec_i;                                      -- banks of the issue cycle
           rs2_sc <= rs2_dec_i;
@@ -539,6 +539,23 @@ begin
     end if;
   end process;
 
+  -- What makes the register mask exact (simulation only): a core write always has a whole row
+  -- left to write, except the single word of SIM and SEARCH (HVSIZE_WRITE = 4).
+  check_writes : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      if rst_ni = '1' and wb_ready = '1' then
+        if opcode_i(HVSIM_bit_position) = '1' or opcode_i(HVSEARCH_bit_position) = '1' then
+          assert unsigned(HVSIZE_WRITE) = 4
+            report "hdc_sequencer: SIM/SEARCH write with HVSIZE_WRITE /= 4" severity failure;
+        else
+          assert unsigned(HVSIZE_WRITE) >= SIMD_RD_BYTES
+            report "hdc_sequencer: a write with less than a row left" severity failure;
+        end if;
+      end if;
+    end if;
+  end process;
+
   ---------------------------------------------------------------------------------------------
   -- Read strobes: a row requested in cycle t reaches the read register in t+SPM_READ_LATENCY
   -- (v1 pipeline_ctrl, latency 2). SEARCH uses the SIM strobe.
@@ -555,7 +572,6 @@ begin
       sim_s1    <= '0';
       clip_s1   <= '0';
       perm_s1   <= '0';
-      perm_s2   <= '0';
     elsif rising_edge(clk_i) then
       gnt_dly   <= gnt & gnt_dly(1 to SPM_READ_LATENCY-2);
       -- the tags of the row read in this cycle, delayed like its data
@@ -572,7 +588,6 @@ begin
       sim_s1    <= gnt_lat and sim_en_i;
       clip_s1   <= gnt_lat and clip_en_i;
       perm_s1   <= gnt_lat and perm_en_i;
-      perm_s2   <= perm_s1;
     end if;
   end process;
 
