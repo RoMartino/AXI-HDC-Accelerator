@@ -41,11 +41,17 @@ switch -- $rtl {
     set display  "HDC HW Accelerator (legacy RTL)"
     # The legacy top wrapper was packaged as VHDL-93 in V9; the rest is VHDL-2008.
     set vhdl93   [list HDC_HW_Accelerator_v1_0_wrapper.vhd]
+    set cb_values {4 8 16 32}
   }
   rtl {
     set top      hdc_accel_top
     set display  "HDC accelerator v2"
-    set vhdl93   [list]
+    # The packager does not fully support a VHDL-2008 top file (critical
+    # warning IP_Flow 19-5655).  hdc_accel_top.vhd uses no VHDL-2008 feature:
+    # it is packaged as VHDL-93, like the legacy wrapper; the rest stays 2008.
+    set vhdl93   [list hdc_accel_top.vhd]
+    # COUNTER_BITS 32 is rejected by the elaboration checks of hdc_accel_top.
+    set cb_values {4 8 16}
   }
   default { error "RTL must be hdl or rtl (got '$rtl')" }
 }
@@ -145,6 +151,23 @@ set assoc [ipx::get_bus_parameters -quiet ASSOCIATED_BUSIF -of_objects $clkif]
 if {$assoc eq ""} { set assoc [ipx::add_bus_parameter ASSOCIATED_BUSIF $clkif] }
 set_property value S00_AXI:S_AXIS:M_AXIS $assoc
 
+# v2: irq_o is a level-sensitive interrupt (rtl/regmap.yaml, "Interrupt").  As
+# an interrupt interface with SENSITIVITY LEVEL_HIGH, the hardware handoff
+# records the line type on IRQ_F2P, as it does for the AXI DMA interrupts
+# (a plain port leaves it NULL there).
+if {$rtl eq "rtl"} {
+  if {[ipx::get_ports -quiet irq_o -of_objects $core] eq ""} {
+    error "the v2 top has no irq_o port"
+  }
+  set irqif [ipx::add_bus_interface irq_o $core]
+  set_property abstraction_type_vlnv xilinx.com:signal:interrupt_rtl:1.0 $irqif
+  set_property bus_type_vlnv xilinx.com:signal:interrupt:1.0 $irqif
+  set_property interface_mode master $irqif
+  set pm [ipx::add_port_map INTERRUPT $irqif]
+  set_property physical_name irq_o $pm
+  set_property value LEVEL_HIGH [ipx::add_bus_parameter SENSITIVITY $irqif]
+}
+
 # Parameter validation: SIMD is a power of two (the legacy XML accepted 0).
 proc restrict_list {core param values} {
   set p [ipx::get_user_parameters -quiet $param -of_objects $core]
@@ -153,7 +176,7 @@ proc restrict_list {core param values} {
   set_property value_validation_list $values $p
 }
 restrict_list $core SIMD {1 2 4 8 16 32}
-restrict_list $core COUNTER_BITS {4 8 16 32}
+restrict_list $core COUNTER_BITS $cb_values
 foreach param {SPM_NUM ADDR_WIDTH} {
   set p [ipx::get_user_parameters -quiet $param -of_objects $core]
   if {$p ne ""} {
