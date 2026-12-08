@@ -232,6 +232,14 @@ void executor_main(void) {
           ok = sub ? ((v & mask) != value) : ((v & mask) == value);
           if (ok || el > limit) break;
         }
+        if (!ok) {
+          /* The deadline passed after a read that did not match. If the core was stopped
+           * between that read and the clock read (the debugger reads memory through the
+           * core while it runs: about 1.8 ms each time), the read is stale: judge the
+           * timeout on a read taken after the deadline. */
+          v = *p;
+          ok = sub ? ((v & mask) != value) : ((v & mask) == value);
+        }
         PUT(v);
         PUT(el > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)el);
         PUT(ok ? 1u : 0u);

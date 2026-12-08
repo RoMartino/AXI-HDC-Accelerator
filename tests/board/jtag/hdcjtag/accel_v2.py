@@ -428,7 +428,8 @@ class V2(V1):
         o = self.outcome(r, ins)
         out = []
         if not o["poll_ok"]:
-            out.append("still busy after the timeout (STATUS 0x%02X)" % o["status"])
+            out.append("still busy after the timeout (STATUS 0x%02X after %.1f us)" % (
+                o["status"], o["busy_us"] or -1))
             return out
         if o["rejected"]:
             out.append("STATUS.rejected set")

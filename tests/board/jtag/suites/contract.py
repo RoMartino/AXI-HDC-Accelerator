@@ -933,7 +933,7 @@ def t_tlast_mismatch(ctx: Context) -> None:
                "packet of 2 rows for WSIZE 4 rows and packet of 6 rows for WSIZE 4 rows: "
                "TLAST_MISMATCH(MEMLD, WSIZE), core idle %s; the beats received written, the rest "
                "untouched %s; the 2 beats left in the stream taken by the next MEMLD (documented) "
-               "%s; after the stream reset (DMA + GPIO) a load is exact %s%s" % (
+               "%s; after the stream reset (DMA, GPIO, DMA) a load is exact %s%s" % (
                    not bad, data_ok, left_ok, rec_ok, "; " + "; ".join(bad) if bad else ""),
                hypothesis="MEMLD stops at the first of TLAST and WSIZE and raises TLAST_MISMATCH "
                           "if they differ; extra beats stay in the stream until the stream path "

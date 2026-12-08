@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-EXEC_VERSION = 3
+EXEC_VERSION = 4
 MBOX_ADDR = 0x00100000
 MB_WORDS = 32
 MAGIC_IN = 0x48444358
@@ -88,7 +88,9 @@ class Program:
              ) -> Handle:
         """Poll until ``(rd & mask) == value`` (or ``!=`` with ``until_ne``).
 
-        Results: last value read, elapsed global-timer ticks, ok (1) / timeout (0).
+        Results: last value read, elapsed global-timer ticks, ok (1) / timeout (0). A
+        timeout is judged on a read taken after the deadline (a debugger access can stop the
+        core for about 1.8 ms between a read and the clock read).
         """
         self._emit(OP_POLL, addr, mask, value, timeout_us, sub=1 if until_ne else 0)
         return self._res(3, "poll")

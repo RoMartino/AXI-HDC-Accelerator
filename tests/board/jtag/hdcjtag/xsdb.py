@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import queue
+import signal
 import subprocess
 import threading
 import time
@@ -41,7 +42,8 @@ class XsdbSession:
         env = dict(os.environ)
         self._proc = subprocess.Popen(
             [self.xsdb_path, "-interactive"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, universal_newlines=True, bufsize=1, env=env)
+            stderr=subprocess.STDOUT, universal_newlines=True, bufsize=1, env=env,
+            start_new_session=True)       # own process group: kill() reaches rdi_xsdb too
         t = threading.Thread(target=self._reader, args=(self._proc,), daemon=True)
         t.start()
         self.eval("puts ready", timeout=60)
@@ -57,6 +59,12 @@ class XsdbSession:
 
     def kill(self) -> None:
         if self._proc is not None:
+            try:
+                # xsdb is a shell wrapper around rdi_xsdb: killing only the wrapper left the
+                # real debugger running, attached to hw_server, after every recovery
+                os.killpg(self._proc.pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
             try:
                 self._proc.kill()
                 self._proc.wait(timeout=10)

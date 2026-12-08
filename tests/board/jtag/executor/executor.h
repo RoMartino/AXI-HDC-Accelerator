@@ -16,7 +16,7 @@
 #ifndef HDC_EXECUTOR_H
 #define HDC_EXECUTOR_H
 
-#define EXEC_VERSION 3u
+#define EXEC_VERSION 4u
 
 #define MBOX_ADDR 0x00100000u /* mailbox, 256 bytes, in DDR */
 
@@ -70,7 +70,8 @@
 #define OP_RD 0x02u       /* addr                     -> val */
 #define OP_POLL 0x03u     /* addr mask value timeout_us -> last_val ticks ok
                            * sub 0: until (rd & mask) == value
-                           * sub 1: until (rd & mask) != value */
+                           * sub 1: until (rd & mask) != value
+                           * a timeout is judged on one more read after the deadline */
 #define OP_DELAY_US 0x04u /* us */
 #define OP_TS 0x05u       /*                          -> lo hi */
 #define OP_MARK 0x06u     /* id                       -> id */
