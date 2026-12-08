@@ -1000,6 +1000,50 @@ def t_gpio_reset(ctx: Context) -> None:
                           "AXI-Stream FIFOs; the register file is on the AXI reset")
 
 
+def t_stream_reset_order(ctx: Context) -> None:
+    """Stale PL->PS beats (a MEMSTR with no S2MM armed), then a reset of the stream path, then
+    a clean MEMSTR: the S2MM must get exactly the new packet. The recovery of the driver
+    (``stream_reset``: DMA, GPIO, DMA) must work; the order DMA then GPIO alone is measured
+    (info): a running, idle S2MM takes the first waiting beats into its own buffer."""
+    res = {}
+    for variant in ("dma_then_gpio", "gpio_then_dma", "stream_reset"):
+        for nstale in (4, 64):
+            p, a = new(ctx)
+            row = a.row
+            old = rand_words(ctx.rng, nstale * row // 4)
+            fresh = rand_words(ctx.rng, 8 * row // 4)
+            xs = [a.load(a.spm(0), old), a.load(a.spm(1), fresh)]
+            p.wr(a.reg("STATUS"), STATUS_W1C)
+            a.set("RSIZE", nstale * row)
+            a.set("RS1", a.spm(0))
+            a.set("INSTR", ctx.cfg.op("MEMSTR"))
+            p.delay_us(50)
+            if variant == "dma_then_gpio":
+                a.dma_reset()
+                a.gpio_reset()
+            elif variant == "gpio_then_dma":
+                a.gpio_reset()
+                a.dma_reset()
+            else:
+                a.stream_reset()
+            x = a.store(a.spm(1), 8 * row)
+            a.pl_reset()
+            r = go(ctx, p, "stream_reset_order")
+            if r is None:
+                return
+            ok = x.ok(r) and np.array_equal(r.words(x.name), fresh) and all(y.ok(r) for y in xs)
+            res[(variant, nstale)] = ok
+    ok = all(v for (k, _), v in res.items() if k == "stream_reset")
+    text = "; ".join("%s after %d stale rows: %s" % (k, n, "clean" if v else "STALE BEATS")
+                     for (k, n), v in sorted(res.items()))
+    ctx.record("stream_reset_order", verdict(ok),
+               "%s" % text,
+               hypothesis="the recovery of the stream path (DMA reset, GPIO = core and both "
+                          "FIFOs, DMA reset) leaves no stale beat; DMA then GPIO alone does not "
+                          "always (the S2MM buffer keeps the first beats)",
+               details={"%s/%d" % k: v for k, v in res.items()})
+
+
 TESTS = (("identity", t_identity), ("reset_values", t_reset_values),
          ("rw_registers", t_rw_registers), ("bus_errors", t_bus_errors),
          ("status_flags", t_status_flags), ("ordering", t_ordering),
@@ -1008,7 +1052,8 @@ TESTS = (("identity", t_identity), ("reset_values", t_reset_values),
          ("first_exception_kept", t_first_exception_kept), ("soft_reset", t_soft_reset),
          ("perf_counters", t_perf_counters), ("search_registers", t_search_registers),
          ("irq", t_irq), ("tlast_mismatch", t_tlast_mismatch),
-         ("whole_bank_transfers", t_whole_bank_transfers), ("gpio_reset", t_gpio_reset))
+         ("whole_bank_transfers", t_whole_bank_transfers), ("gpio_reset", t_gpio_reset),
+         ("stream_reset_order", t_stream_reset_order))
 
 
 def run(ctx: Context) -> None:

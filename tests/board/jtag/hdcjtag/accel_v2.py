@@ -218,10 +218,16 @@ class V2(V1):
         self.perf_last = {}
 
     def stream_reset(self) -> None:
-        """Recovery of the stream path (register map, "Recovery"): DMA reset, then the GPIO bit,
-        which in the v2 block design resets the core and both AXI-Stream FIFOs."""
+        """Recovery of the stream path (register map, "Recovery"): DMA reset, the GPIO bit
+        (in the v2 block design it resets the core and both AXI-Stream FIFOs), DMA reset again.
+
+        The order matters (measured on the board, P8.3): an S2MM channel that is running and
+        idle, or that comes out of a reset, takes the first beats waiting in the PL->PS FIFO
+        into its own buffer, where the GPIO reset does not reach them; DMA then GPIO leaves them
+        there, GPIO then DMA (or DMA, GPIO, DMA) clears everything."""
         self.dma_reset()
         self.gpio_reset()
+        self.dma_reset()
         self.perf_last = {}
 
     def gpio_reset(self, low_us: int = 2, high_us: int = 2) -> None:
