@@ -497,6 +497,7 @@ layout of the RTL under test. Statistical bounds are 6 standard deviations, with
 | `test_bsc_search_class0_back_to_back` | class 0 found right after a SEARCH, a BUNDLE or a CLIP, with no reset |
 | `test_bsc_search_large_d` | D = 16384, every distance above 8192 |
 | `test_bsc_search_tie_first_class` | ties at the minimum: the first class wins (any position, equal or different vectors, distance 0 and D, R = 1); SEARCH_DIST on v2 (added after the review of P4.2) |
+| `test_bsc_sim_whole_bank_extremes` | SIM over a whole bank: `d(a, ~a) = D = 8 * 2^ADDR_WIDTH` (the largest distance) and `d(a, a) = 0`; SEARCH of `a` over `[~a]` gives index 0 and SEARCH_DIST = D (v2 only; added in P10 with the `ADDR_WIDTH + 4`-bit lane sums) |
 
 Where an RTL violates a rule, the test is a strict expected failure (`BSC_EXPECTED_FAILURES`
 in `sim/cocotb/hdc_tb/bsc.py`); only a rule violation or a scoreboard mismatch counts as that
@@ -576,7 +577,7 @@ characterisation last.
 | allowed and forbidden aliases | char (exact aliases of BIND, BUNDLE, SIM, SEARCH); contract `allowed_aliases_run`, `random_exceptions` (`CASES` = 1000 random operand sets, each for a random one of the eight opcodes, against `hdcref.isa`, overlaps included; every outcome is seen) |
 | every exception, with code and recovery | contract `exceptions`, `random_exceptions`, `first_exception_kept`, `illegal_instruction`, `clip_n_range` |
 | cycles = formulas | cycles (section 14.2) and `check_cycles.py` after char |
-| BSC rules | bsc (21 tests, section 12) |
+| BSC rules | bsc (22 tests since P10, section 12) |
 | end to end | e2e: Iris, RTL = `hdcref` sample by sample |
 
 On v2 the characterisation lifts the restrictions that only avoided v1 defects: CLIP with the

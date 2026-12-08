@@ -1232,6 +1232,9 @@ P5.5 RTL at SIMD 16 (`make paths`), unless said otherwise.
 | Read data registers (`hdc_spm`) | core reset → clock enable of 2 × 32·SIMD read data registers (+0.29 ns) | no reset, no enable | they load zeros while the core is in reset; nothing reads them before the next row |
 | Delayed unit restart (`hdc_core`) | accept → SIM lane sums, BUNDLE step counter, SEARCH best (+0.43 ns) | the units restart in t1 (`fu_start`) | the first row reaches a unit in t0 + 3; asserted: no row strobe in t0, t1 |
 | Operand gates (`hdc_sequencer`) | state AND opcode → operand gates of 2 × 32·SIMD bits → units | the gates are the arming registers of `hdc_issue` | a unit is armed exactly in the EXEC cycles of its opcode (`check_gates`) |
+| Operand-check stages (`hdc_issue`) | stage-1 registers → offset + footprint sums → compares → `chk` (10–15 levels, +0.109 ns in one build) | stage 1 also registers every operand end, offset + footprint; stage 2 only compares (the SEARCH classes keep their sum) | the same values from the same registers in the same cycles; checked against the previous function by a temporary assertion (commit `8d50922`) |
+| CLIP threshold operand (`hdc_core`, `hdc_issue`) | RS2 of the register file → operand view → CLIP comparators (+0.39 ns, worst accelerator path of two builds) | CLIP reads the capture register of RS2 | the unit's gate is closed in INIT, and in EXEC the view is the capture |
+| Distance width (`hdc_fu_sim`, generic `DIST_BITS`) | 32-bit lane sums and adder tree (13–16 levels) | lane sums and tree on `ADDR_WIDTH + 4` bits, distance zero-extended | a distance within one bank is at most `8 · 2^ADDR_WIDTH` (`check_widths`; BSC test `test_bsc_sim_whole_bank_extremes`) |
 
 What is left of section 8: the read data path (lane RAM → bank multiplexer → read data
 register, one LUT but routed across the die) is the limit of the read side at SIMD 16; it
