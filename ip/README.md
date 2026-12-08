@@ -13,7 +13,8 @@ The board flow packages the IP by itself, one repository per configuration in
 `build/fpga/<CONFIG>/ip/`:
 
 ```sh
-make -C fpga/zybo-z7-20 ip RTL=hdl SIMD=16
+make -C fpga/zybo-z7-20 ip RTL=hdl SIMD=16      # legacy RTL, V9 VLNV
+make -C fpga/zybo-z7-20 ip RTL=rtl SIMD=16      # v2 RTL, RoMartino:hdc:hdc_accel:2.0
 ```
 
 By hand (Vivado 2022.1 only):

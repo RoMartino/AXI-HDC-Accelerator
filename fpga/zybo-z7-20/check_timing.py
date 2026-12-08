@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025-2026 Rocco Martino
-"""Timing gate: setup and hold slack of reports/summary.tsv must be >= 0.
+"""Timing gate: setup, hold and pulse-width slack of reports/summary.tsv must be >= 0.
 
 Usage: check_timing.py SUMMARY.tsv [--stamp FILE] [--allow-failure]
 
-Exit status 0 when WNS >= 0 and WHS >= 0 (or --allow-failure is given),
+Exit status 0 when WNS >= 0, WHS >= 0 and, if the summary records it, WPWS >= 0
+(or --allow-failure is given),
 1 when timing fails, 2 when the summary is missing or has no usable WNS/WHS.
 With --stamp, FILE records the verdict ("MET ..." or "ALLOWED ..."); it is
 rewritten only when its content changes (so make rebuilds only what depends on
@@ -59,14 +60,17 @@ def main(argv=None):
         values = read_summary(args.summary)
     except IOError as exc:
         return fail(2, "cannot read %s: %s" % (args.summary, exc))
+    # WPWS (pulse width) is recorded by the flow since P5.5; older summaries
+    # have only WNS and WHS.
+    keys = ("WNS", "WHS", "WPWS") if "WPWS" in values else ("WNS", "WHS")
     slack = {}
-    for key in ("WNS", "WHS"):
+    for key in keys:
         if not NUMBER.match(values.get(key, "")):
             return fail(2, "%s missing or not a number in %s (%r)"
                         % (key, args.summary, values.get(key)))
         slack[key] = float(values[key])
-    text = "WNS=%s ns WHS=%s ns" % (values["WNS"], values["WHS"])
-    if slack["WNS"] >= 0 and slack["WHS"] >= 0:
+    text = " ".join("%s=%s ns" % (k, values[k]) for k in keys)
+    if all(v >= 0 for v in slack.values()):
         verdict = "MET " + text
     elif args.allow_failure:
         verdict = "ALLOWED (timing FAILED, ALLOW_TIMING_FAILURE=1) " + text

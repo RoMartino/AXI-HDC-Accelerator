@@ -16,7 +16,7 @@ Everything it generates goes under `build/`, which is not tracked by git.
 
 | What | Version / location | Notes |
 |---|---|---|
-| Vivado | **2022.1** exactly | Default `~/Programmi/Xilinx/Vivado/2022.1`; set a `vivado` already on `PATH` is used first; otherwise set `VIVADO_ROOT=` (or `VIVADO_SETTINGS=` to the `settings64.sh`) on the `make` command line. The scripts stop with an error on any other version. |
+| Vivado | **2022.1** exactly | A `vivado` already on `PATH` is used first; otherwise the flow sources the `settings64.sh` of `VIVADO_ROOT` (default `~/Programmi/Xilinx/Vivado/2022.1`); set `VIVADO_ROOT=` or `VIVADO_SETTINGS=` (the `settings64.sh` itself) on the `make` command line to use another installation. The scripts stop with an error on any other version. |
 | Digilent board files | `zybo-z7-20`, file version **1.2** | Board part `digilentinc.com:zybo-z7-20:part0:1.2`, installed under `<Vivado>/data/boards/board_files/zybo-z7-20/` (from [digilent/vivado-boards](https://github.com/Digilent/vivado-boards)). |
 | bootgen | from Vivado 2022.1 | Only for `make boot` / `make_bootbin.sh`; found in `PATH` or through `settings64.sh`. |
 | Python | ≥ 3.8 | Standard library only; `pytest` to run the tests. |
@@ -33,14 +33,21 @@ make -C fpga/zybo-z7-20 all SIMD=16 RTL=hdl
 # Only the bitstream:
 make -C fpga/zybo-z7-20 bitstream SIMD=16 RTL=hdl
 
+# The v2 RTL (rtl/) on the v2 platform, SIMD 8:
+make -C fpga/zybo-z7-20 all SIMD=8 RTL=rtl
+
 # Only the block design and its comparison with V9 (about a minute, no synthesis):
 make -C fpga/zybo-z7-20 bd-check SIMD=8 RTL=hdl
+
+# build/INDEX.md: commit, timing, resources, power and SHA-256 of every build:
+make -C fpga/zybo-z7-20 index
 ```
 
 `all` runs, in order: IP packaging, project, synthesis, implementation,
 reports, the timing gate, bitstream, hardware export (XSA), the checks against
 V9 and the boot files.  Every step is a separate `vivado -mode batch` run with its own log;
 `make` reruns only what is out of date (stamp files in the output directory).
+`make` steps run one after the other: do not use `make -j`.
 
 ## Configuration
 
@@ -53,7 +60,7 @@ V9 and the boot files.  Every step is a separate `vivado -mode batch` run with i
 | `THREADS` | `4` | `general.maxThreads` of the Vivado processes. |
 | `IMPL_STRATEGY` | `default` | Strategy of `impl_1` (`default` = Vivado Implementation Defaults; any Vivado strategy name without spaces, e.g. `Performance_Explore`). |
 | `POST_ROUTE_PHYS_OPT` | `1` | `1` runs `phys_opt_design` after `route_design`, `0` skips it. |
-| `ALLOW_TIMING_FAILURE` | `0` | `1` lets a design with negative slack through the timing gate (exploration only; never for boot files that will be used). |
+| `ALLOW_TIMING_FAILURE` | `0` | `1` lets a design with negative slack through the timing gate (exploration only; never for boot files that will be used): the bitstream, XSA and boot files are then marked by a `TIMING_NOT_MET.txt` next to them, and `make all` builds the boot files and still ends with the failure of the strict gates. |
 | `V9_XSA`, `V9_BOOTBIN` | `petalinux/hw/ZYNQ_HDC_HW_ACCL_V9.xsa`, `petalinux/boot/BOOT.BIN` | Reference V9 artefacts for the checks and the boot files (attached to the v2.0.0 release once `petalinux/` leaves the tree). |
 
 Profile keys, overridable as `KEY=VALUE` on the `make` command line:
@@ -70,15 +77,22 @@ Profile keys, overridable as `KEY=VALUE` on the `make` command line:
 | `IP_VLNV` | `user.org:user:HDC_HW_Accelerator_v1_0_wrapper:1.0` | `RoMartino:hdc:hdc_accel:2.0` | VLNV given to the packaged IP. |
 | `STREAM_RESET` | `system` | `gpio` | What AXI GPIO bit 0 resets; see *Stream reset* below. |
 
-The `v2` values of `ACCEL_IRQ` and `IP_VLNV` are provisional until the v2 top
-level (`rtl/hdc_accel_top.vhd`) exists; `bd.tcl` requires that top to have the
-ports `clk_i`, `rst_ni`, `s00_axi_aclk`, `s00_axi_aresetn` and the interfaces
-`S00_AXI`, `S_AXIS`, `M_AXIS`, and stops otherwise. Since P4.2.9 the v2 top has a
-single clock, `s00_axi_aclk` (no `clk_i`), the resets `s00_axi_aresetn` and
-`rst_ni`, and the outputs `irq_o`, `busy_o`, `load_store_busy_o`: `bd.tcl` must be
-adapted to it before a build with `RTL=rtl` (P5.5). The `v2` platform can be
-built around the legacy RTL, whose spare output `done_hdc_o` stands in for the
-interrupt:
+`bd.tcl` requires the accelerator IP to have the interfaces `S00_AXI`,
+`S_AXIS`, `M_AXIS` and the ports of its RTL tree, and stops otherwise:
+
+- `RTL=hdl` (legacy wrapper): two clock inputs, `clk_i` and `s00_axi_aclk`,
+  both on FCLK_CLK0; `s00_axi_aresetn` (registers only) and `rst_ni` (core).
+- `RTL=rtl` (v2 top): one clock, `s00_axi_aclk` (an IP with a `clk_i` is an
+  error); `s00_axi_aresetn` resets everything, `rst_ni` the core and the stream
+  engines (the register file keeps its contents). The interrupt `irq_o` (a
+  level, high while `STATUS.done`/`STATUS.error` is set with its enable in
+  `CONTROL`) goes to `IRQ_F2P[2]`, that is GIC SPI 63; `busy_o` and
+  `load_store_busy_o` stay unconnected, like `done_hdc_o`/`busy_hdc_o` of the
+  legacy wrapper in V9.
+
+The `v2` platform can also be built around the legacy RTL, whose spare output
+`done_hdc_o` stands in for the interrupt (a check of the platform, not v2
+hardware):
 
 ```sh
 make -C fpga/zybo-z7-20 all RTL=hdl PROFILE=v2 ACCEL_IRQ=done_hdc_o SIMD=16
@@ -93,12 +107,13 @@ make -C fpga/zybo-z7-20 all RTL=hdl PROFILE=v2 ACCEL_IRQ=done_hdc_o SIMD=16
 | `synth` | Synthesis run `synth_1`. |
 | `impl` | Implementation run `impl_1`, up to the post-route `phys_opt_design` (or `route_design`). |
 | `bitstream` | `hdc_zybo.bit`, only if the timing gate passes (`reports/timing.ok`). |
-| `xsa` | `hdc_zybo.xsa` (fixed platform, bitstream included). |
-| `reports` | `reports/`: `utilization.rpt`, `utilization_hier.rpt`, `utilization_synth.rpt`, `timing_summary.rpt`, `power.rpt` (information only), `drc.rpt`, `methodology.rpt`, `clock_utilization.rpt`, `critical_warnings.txt` (all critical warnings of the logs) and `summary.tsv` (LUT, FF, BRAM, DSP, WNS/TNS/WHS/THS, DRC counts). |
-| `check` | `check-ps7`, `check-timing` and `compare-v9`, for every profile; see below. |
+| `xsa` | `hdc_zybo.xsa` (fixed platform, bitstream included) and `ps7_init.tcl` extracted from it (input of the JTAG test bench, see *Loading a build over JTAG*). |
+| `reports` | `reports/`: `utilization.rpt`, `utilization_hier.rpt`, `utilization_synth.rpt`, `timing_summary.rpt`, `top_paths.tsv` and `top_paths.rpt` (the ten worst setup paths, one per endpoint), `power.rpt` (information only), `drc.rpt`, `methodology.rpt`, `clock_utilization.rpt`, `critical_warnings.txt` (all critical warnings of the logs) and `summary.tsv` (LUT, FF, BRAM, DSP, WNS/TNS/WHS/THS/WPWS/TPWS, setup endpoints with less than 1 ns of slack, DRC counts). |
+| `check` | `check-ps7`, `check-timing`, `compare-v9` and `check-warnings`, for every profile; see below. |
 | `boot` | `boot/BOOT.BIN` and `boot/hdc_zybo.bit.bin`, behind the same timing gate; see *Boot files*. |
 | `bd-check` | Project only, `hdc_zybo_presynth.xsa`, PS7 and block-design comparison with V9 (no resources, no timing). |
-| `all` | All of the above. |
+| `all` | All of the above (without `bd-check`). |
+| `index` | `build/INDEX.md`: for every `build/fpga/<CONFIG>/` with an XSA, configuration, commit, timing, resources, power, checks, build time and SHA-256 of the bitstream, XSA, `ps7_init.tcl` and boot files; fails if the bitstream or `ps7_init.tcl` differ from those inside the XSA. |
 | `ps7-tcl` | Regenerates `fpga/zybo-z7-20/ps7_v9.tcl` from the V9 export. |
 | `test` | Unit tests of the Python tools and of the timing gate (`pytest`). |
 | `clean` | Removes `build/fpga/<CONFIG>/`. |
@@ -112,6 +127,12 @@ of a design variable repackages the IP and rebuilds everything; a change of
 `IMPL_STRATEGY` or `POST_ROUTE_PHYS_OPT` reruns from `impl`; a change of
 `tcl/run.tcl` reruns from `synth`. `provenance.txt` is written by the `project`
 step: for a release build start from `make clean` on a clean tree.
+
+**Nothing stale.** The `project` and `impl` steps, and a failing timing gate,
+remove the bitstream, XSA, `ps7_init.tcl` and boot files of the
+configuration, so that no file of an earlier build is left to load on a board.
+A design key that differs from V9 without its expected-differences file (see
+below) stops the build before synthesis.
 
 ## What the flow builds
 
@@ -151,11 +172,18 @@ packages the IP from the RTL tree: `component.xml` points to the files in `hdl/`
 through relative paths, there are no copies (Vivado copies the sources into
 `<OUT>/src` even with `-import_files false`; the script points the file entries
 back to the tree and removes the copies, hence the expected warning
-`IP_Flow 19-5905`). Files are VHDL-2008 except, for `hdl/`, the top wrapper,
-which is VHDL-93 as in the packaged copy `ip/HDC_ACCL_IP/component.xml`. The interfaces carry the V9 names `S00_AXI`,
+`IP_Flow 19-5905`). Files are VHDL-2008 except the top: for `hdl/` the wrapper,
+which is VHDL-93 as in the packaged copy `ip/HDC_ACCL_IP/component.xml`; for
+`rtl/` `hdc_accel_top.vhd`, which uses no VHDL-2008 feature and is packaged as
+VHDL-93 because the packager does not fully support a VHDL-2008 top (critical
+warning `IP_Flow 19-5655`). The interfaces carry the V9 names `S00_AXI`,
 `S_AXIS`, `M_AXIS`, all associated with the clock `s00_axi_aclk`; `clk_i` and
-`rst_ni` stay plain ports, as in V9. `SIMD` is restricted to 1, 2, 4, 8, 16,
-32 and `COUNTER_BITS` to 4, 8, 16, 32.
+`rst_ni` stay plain ports, as in V9. For `rtl/`, `irq_o` is an interrupt
+interface with `SENSITIVITY` `LEVEL_HIGH`, so the hardware handoff records the
+line type on `IRQ_F2P` (`LEVEL_HIGH:LEVEL_HIGH:LEVEL_HIGH`; a plain port would
+leave it `NULL`). `SIMD` is restricted to 1, 2, 4, 8, 16, 32 and
+`COUNTER_BITS` to 4, 8, 16, 32 (`hdl/`) or 4, 8, 16 (`rtl/`, whose
+elaboration checks reject 32).
 
 **Stream reset (`STREAM_RESET`).** AXI GPIO bit 0 (`0x41200000`, output,
 default 1) is the software reset of the accelerator. In both modes the
@@ -201,8 +229,9 @@ make -C fpga/zybo-z7-20 check SIMD=16 RTL=hdl
    876 `PCW_*` parameters of the PS7 and, byte for byte, the generated PS
    initialisation files (`ps7_init.c/.h/.tcl`, `ps7_init_gpl.c/.h`) of the two
    exports (output in `reports/check_ps7.txt`).
-2. **`check-timing`**: WNS ≥ 0 and WHS ≥ 0 at FCLK0 = 90.909 MHz
-   (`reports/summary.tsv`), whatever `ALLOW_TIMING_FAILURE` says.
+2. **`check-timing`**: WNS ≥ 0, WHS ≥ 0 and WPWS ≥ 0 (pulse width) at
+   FCLK0 = 90.909 MHz (`reports/summary.tsv`), whatever
+   `ALLOW_TIMING_FAILURE` says.
 3. **`compare-v9`**: `compare_hwh.py <V9.xsa> <build.xsa>` compares, between the
    two hardware handoffs, the IP cells and their VLNV, all IP parameters (PS7
    `PCW_*` excluded, `Component_Name` ignored), port connections (as a set of
@@ -210,6 +239,10 @@ make -C fpga/zybo-z7-20 check SIMD=16 RTL=hdl
    records in `sysdef.xml` (LUT, FF, BRAM, DSP; tolerance ±5 %). A port that
    exists on one side only and is unconnected counts as equal. Output in
    `reports/compare_v9.txt`.
+4. **`check-warnings`**: DRC without errors or critical warnings, and no
+   critical warning in the logs of any step other than `PSU-1`…`PSU-4`
+   (`KNOWN_CRITICAL_WARNINGS` in the Makefile; see *Expected warnings*). Output
+   in `reports/check_warnings.txt`.
 
 **Expected differences.** Both comparisons read
 `fpga/zybo-z7-20/expected/v9-rebuild.txt` and one file `expected/<key>.txt`
@@ -230,15 +263,18 @@ Addresses have no tolerated difference.
 | `accel_irq.txt` | Third interrupt: `xlconcat_0`, `IRQ_F2P` width, `PCW_NUM_F2P_INTR_INPUTS` = 3 (it only sizes the port; `ps7_init` is unchanged). |
 | `stream_reset.txt` | The cell `stream_rst_and` and the reset connections around it. |
 | `ip_vlnv.txt` | VLNV of the accelerator IP. |
-| `rtl.txt` | Empty until `rtl/` is first built. |
+| `rtl.txt` | The v2 top: `C_S00_AXI_ADDR_WIDTH` 12 instead of 7 (12-bit decode of the 4 KiB segment V9 already assigns), no `clk_i` connection; resources not compared. |
 
 There are no files for `CB`, `AW`, `SPM_NUM`, `FIFO_DEPTH`, `DMA_BURST` and
-`FCLK0_MHZ`: a build that changes them fails `check` until the differences are
-listed.
+`FCLK0_MHZ`: a build that changes them stops before synthesis until the file
+exists. To write one, create it empty, run `make bd-check` with the same
+variables and review the differences it lists.
 
 Differences that need no entry: the legacy wrapper in `hdl/` has the outputs
 `done_hdc_o` and `busy_hdc_o`, which the V9 IP did not have (unconnected unless
-`ACCEL_IRQ` names one); `rst_status_0` is placed on LED LD0, while V9 left it
+`ACCEL_IRQ` names one), and the v2 top has `busy_o` and `load_store_busy_o`
+(unconnected); the type of the interrupt line (`SENSITIVITY`) is a port
+attribute, not compared; `rst_status_0` is placed on LED LD0, while V9 left it
 unconstrained (a constraint, not part of the hardware handoff).
 
 The bitstream is not expected to be bit-identical to V9. The reference numbers
@@ -254,7 +290,9 @@ scripts/release/make_bootbin.sh --bit build/fpga/hdl-simd16-cb16-aw16/hdc_zybo.b
     --out build/fpga/hdl-simd16-cb16-aw16/boot [--ref petalinux/boot/BOOT.BIN]
 ```
 
-Boot files are built only when the timing gate passes.
+Through `make`, boot files are built only when the timing gate passes (or
+marked with `TIMING_NOT_MET.txt` under `ALLOW_TIMING_FAILURE=1`);
+`make_bootbin.sh` run directly has no gate and does not check the bitstream.
 
 - `boot/BOOT.BIN`: the V9 `BOOT.BIN` (FSBL, U-Boot, device tree) with only the
   bitstream partition replaced. `bootgen -split` in 2022.1 splits partitions
@@ -279,6 +317,19 @@ kernel DMA driver would still assume 16 bits; the v2 user-space driver (separate
 work package) is meant to program the DMA registers directly and to split and
 validate transfers.
 
+## Loading a build over JTAG
+
+The bare-metal test bench `tests/board/jtag/hdcboard.py` programs the PL with
+a bitstream and initialises the PS with a `ps7_init.tcl` (xsdb). Its
+configuration file (`tests/board/jtag/configs/*.json`) takes either
+`"xsa": "build/fpga/<CONFIG>/hdc_zybo.xsa"`, which it unpacks itself, or
+`"bitstream": "build/fpga/<CONFIG>/hdc_zybo.bit"` and
+`"ps7_init": "build/fpga/<CONFIG>/ps7_init.tcl"`; paths are relative to the
+repository root (`--set xsa=...` overrides them on the command line). The
+`ps7_init.tcl` of every build is byte-identical to that of V9 (`check-ps7`),
+so FCLK0 is the IO PLL divided by 11, 90.909 MHz. `make index` lists the
+SHA-256 of these files and checks that they are the ones inside the XSA.
+
 ## Regenerating `ps7_v9.tcl`
 
 ```sh
@@ -302,10 +353,16 @@ make -C fpga/zybo-z7-20 test        # pytest -rs on fpga/zybo-z7-20/tests and sc
 - `test_compare_hwh.py`: V9 against itself, doctored parameter, address, VLNV,
   connection and utilization (±5 %), expected-differences files and required
   changes.
-- `test_check_timing.py`, `test_flow.py`: the timing gate, alone and through
-  the Makefile (no Vivado needed), and the files in `expected/`.
-- `test_package_ip.py` (after `make ip`): VLNV, file references into the tree,
-  VHDL standards, no test-bench files, interfaces, parameter restrictions.
+- `test_check_timing.py`, `test_check_warnings.py`, `test_flow.py`: the timing
+  and warning gates, alone and through the Makefile (no Vivado needed: a
+  stand-in records the Vivado steps): removal of stale products, marking under
+  `ALLOW_TIMING_FAILURE=1`, order of `make all`, early failure on a missing
+  expected-differences file; the files in `expected/`.
+- `test_build_index.py`: `build/INDEX.md` on a fake build directory.
+- `test_package_ip.py` (after `make ip` and `make ip RTL=rtl`): VLNV, file
+  references into the tree, VHDL standards, no test-bench files, interfaces,
+  parameter restrictions; for `rtl/`, one clock and `irq_o` as a level-high
+  interrupt.
 - `test_bootbin.py`: partition table of the V9 image; `make_bootbin.sh` round
   trip (byte-identical `BOOT.BIN`) and replacement of the bitstream only.
 
@@ -369,6 +426,51 @@ v2 RTL.
 - Wall-clock time (`THREADS=4`): synthesis 293 s, implementation 719 s,
   reports 83 s, bitstream 86 s; about 22 minutes in total.
 
+## Results of the v2 RTL
+
+`make -C fpga/zybo-z7-20 all RTL=rtl SIMD=<4|8|16>` (profile `v2`,
+COUNTER_BITS 16, ADDR_WIDTH 16, SPM_NUM 4, performance counters, FCLK0 =
+90.909 MHz, Implementation Defaults plus post-route `phys_opt_design`),
+8 December 2026, commits `daa4d10` (SIMD 16) and `fb9cfc8` (SIMD 8, 4), clean
+trees with the same hardware sources. `build/INDEX.md` (`make index`) has the
+SHA-256 of every file. Power is the vectorless estimate of `report_power`
+(information only).
+
+| | SIMD 4 | SIMD 8 | SIMD 16 | V9 rebuild (`hdl/`, SIMD 16) |
+|---|---|---|---|---|
+| LUT (design) | 12 141 | 17 983 | 28 931 | 28 251 |
+| FF (design) | 13 102 | 18 186 | 27 900 | 26 049 |
+| BRAM tiles / DSP (design) | 77 / 1 | 88 / 1 | 111.5 / 1 | 111.5 / 0 |
+| LUT / FF (accelerator) | 4 928 / 3 584 | 8 090 / 5 419 | 14 525 / 9 139 | 13 938 / 7 421 |
+| RAMB36 / DSP (accelerator) | 64 / 1 | 64 / 1 | 64 / 1 | 64 / 0 |
+| WNS / WHS (ns) | +0.684 / +0.020 | +0.041 / +0.027 | +0.105 / +0.019 | +0.066 / +0.023 |
+| WPWS (ns) | +4.250 | +4.250 | +4.250 | +4.250 |
+| Setup endpoints with slack < 1 ns | 91 | 454 | 1 835 | 1 615 |
+| Power: total / accelerator (W) | 1.719 / 0.110 | 1.730 / 0.114 | 1.791 / 0.140 | 1.792 / 0.138 |
+
+- Every configuration meets timing (TNS 0, THS 0, TPWS 0), passes
+  `check-ps7` (876 `PCW_*`, only the expected `PCW_NUM_F2P_INTR_INPUTS`;
+  `ps7_init` files identical to V9), `compare-v9` (equivalent with
+  `rtl.txt` and the `v2` profile files; address map and bus interfaces
+  identical) and `check-warnings` (DRC 0 errors and 0 critical warnings;
+  critical warnings of the flow only `PSU-1`…`PSU-4`). Boot files: all
+  `BOOT.BIN` partitions other than the bitstream identical to V9.
+- The single DSP is the `HVCLASS × HVSIZE` product of the operand checks
+  (`hdc_issue`, `cls_len0`).
+- Worst setup paths (`reports/top_paths.tsv`, `make paths`):
+  SIMD 16, inside the accelerator: from the precomputed operand check
+  `u_issue/chk_reg` through the instruction accept (fan-out 835) and the stream
+  start (85) to the clock enables of the MEMSTR output FIFO `u_stream/q_reg`
+  (513 bits per entry): 6 logic levels, 85 % routing. SIMD 8: in the platform,
+  from the `axi_mem_intercon` crossbar to the S2MM skid buffer of the AXI DMA
+  (10 levels); the worst accelerator path (+0.363 ns) goes from
+  `u_sequencer/HVSIZE_WRITE_reg` to a scratchpad BRAM enable (13 levels).
+  SIMD 4: SEARCH class counter `u_sequencer/s_classes_reg` to a scratchpad BRAM
+  address (7 levels).
+- Wall-clock time of `make all` (`THREADS=4`, a GHDL regression running on the
+  same host): 580 s (SIMD 4), 602 s (SIMD 8), 670 s (SIMD 16); synthesis
+  139–162 s, implementation 257–304 s.
+
 ## Expected warnings
 
 - `PSU-1`…`PSU-4` (critical, block design): negative DQS-to-clock delays of
@@ -381,13 +483,23 @@ v2 RTL.
   (clock properties propagated to the accelerator pin).
 - Synthesis warnings come from the Xilinx IP (`axi_dma`, interconnect,
   `xpm_fifo`) and from unused logic of the legacy RTL.
-- DRC warnings: `REQP-1839`/`REQP-1840` (40) — BRAM enable/address pins of the
-  scratchpad and of the PL→PS FIFO driven by registers of the legacy RTL with
-  asynchronous reset (`SPM_Interfance_inst/DMA_*`, `hdcu_read_prev_*`): the
-  v2 RTL is specified with a synchronous reset; `PDCN-1569` (28) and `RTSTAT-10` (1) inside
-  the interconnect width converters; `CHECK-3` (report limit). Methodology:
-  `LUTAR-1` (28, interconnect FIFOs) and `TIMING-18` (no output delay on the
-  LED output `rst_status_0`, intentionally unconstrained in time).
+- DRC warnings, legacy RTL: `REQP-1839`/`REQP-1840` (40) — BRAM enable/address
+  pins of the scratchpad and of the PL→PS FIFO driven by registers of the
+  legacy RTL with asynchronous reset (`SPM_Interfance_inst/DMA_*`,
+  `hdcu_read_prev_*`). v2 RTL: the same class of warning (`REQP-1839` reaches
+  the report limit of 20, `CHECK-3`; `REQP-1840` 3 at SIMD 8 and 16): BRAMs of
+  the two stream FIFOs and, at SIMD 4, of the scratchpad, whose control pins
+  come from registers of the stream engine and of the sequencer
+  (`u_stream/q_count_reg`, `writing_reg`, `w_waddr_reg`,
+  `u_sequencer/HVSIZE_WRITE_reg`) that the core reset clears asynchronously
+  (the core reset of `hdc_accel_top` is asserted at once and released through
+  a synchroniser). `DPOP-1`/`DPOP-2` (v2): the DSP of the
+  operand checks has no M/P register. Both: `PDCN-1569` (28) and `RTSTAT-10`
+  (1) inside the interconnect width converters; `CHECK-3` (report limit).
+  Methodology: `LUTAR-1` (28 in the interconnect FIFOs; v2 adds one, the AND
+  of `s00_axi_aresetn` and `rst_ni` that clears the core reset synchroniser)
+  and `TIMING-18` (no output delay on the LED output `rst_status_0`,
+  intentionally unconstrained in time).
 
 ## Build time
 

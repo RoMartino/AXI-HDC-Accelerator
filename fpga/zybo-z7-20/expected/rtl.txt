@@ -1,6 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025-2026 Rocco Martino
 #
-# RTL differs from V9 (the v2 tree rtl/).  The tree itself changes nothing in
-# the platform comparison: differences of the v2 top (parameters, extra ports)
-# are to be listed here, one by one, when rtl/ is first built.
+# RTL differs from V9: the v2 top rtl/hdc_accel_top.vhd.  Its new outputs
+# busy_o and load_store_busy_o are unconnected and absent from V9 (no entry
+# needed); irq_o is wired by ACCEL_IRQ (accel_irq.txt).
+#
+# 12-bit AXI4-Lite decode: the 4 KiB segment V9 already assigns at 0x40000000
+# (rtl/regmap.yaml); the address map itself is unchanged.
+param HDC_HW_Accelerator_v_0.C_S00_AXI_ADDR_WIDTH = 12
+# One clock, s00_axi_aclk: the second clock input clk_i of the legacy wrapper
+# is gone.
+cut processing_system7_0.FCLK_CLK0 HDC_HW_Accelerator_v_0.clk_i
+# The v2 RTL is not the V9 RTL: resources are reported, not compared.
+utilization skip

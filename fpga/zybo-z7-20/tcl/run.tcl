@@ -8,7 +8,8 @@
 #   STEP=impl       implementation (impl_1) up to route_design, or up to the
 #                   post-route phys_opt_design when POST_ROUTE_PHYS_OPT=1;
 #                   IMPL_STRATEGY other than "default" selects a Vivado strategy
-#   STEP=reports    OUT/reports/: utilization, timing, power, DRC, summary.tsv
+#   STEP=reports    OUT/reports/: utilization, timing, power, DRC, summary.tsv,
+#                   top_paths.tsv/.rpt (the ten worst setup paths)
 #   STEP=bitstream  write_bitstream; copies OUT/hdc_zybo.bit (the Makefile runs it
 #                   only after the timing gate)
 #   STEP=xsa        OUT/hdc_zybo.xsa (fixed platform, bitstream included)
@@ -65,12 +66,18 @@ proc write_summary {out} {
     if {[regexp {^\s*WNS\(ns\)\s+TNS\(ns\)} [lindex $lines $i]]} { set row [expr {$i + 2}]; break }
   }
   set fields [regexp -all -inline {\S+} [lindex $lines $row]]
-  if {$row < 0 || [llength $fields] < 8} { error "cannot parse the design timing summary" }
-  lassign $fields wns tns tns_fail tns_tot whs ths ths_fail
-  foreach k {wns tns tns_fail whs ths ths_fail} { dict set vals [string toupper $k] [set $k] }
+  if {$row < 0 || [llength $fields] < 12} { error "cannot parse the design timing summary" }
+  lassign $fields wns tns tns_fail tns_tot whs ths ths_fail ths_tot wpws tpws tpws_fail
+  foreach k {wns tns tns_fail whs ths ths_fail wpws tpws tpws_fail} {
+    dict set vals [string toupper $k] [set $k]
+  }
   # Cross-check with the worst setup and hold paths.
   dict set vals WNS_PATH [get_property SLACK [get_timing_paths -delay_type max -max_paths 1]]
   dict set vals WHS_PATH [get_property SLACK [get_timing_paths -delay_type min -max_paths 1]]
+  # Setup endpoints with less than 1 ns of slack: an indication (same placement)
+  # of what a 1 ns shorter period, e.g. 100 MHz instead of 90.909 MHz, would fail.
+  dict set vals SETUP_ENDPOINTS_LT_1NS [llength [get_timing_paths -delay_type max \
+    -max_paths 100000 -nworst 1 -slack_lesser_than 1.0]]
   report_drc -quiet -file [file join $out reports drc.rpt]
   foreach sev {Error {Critical Warning} Warning Advisory} {
     set n [llength [get_drc_violations -quiet -filter "SEVERITY == \"$sev\""]]
@@ -83,6 +90,26 @@ proc write_summary {out} {
   dict for {k v} $vals { puts $fh "$k\t$v" }
   close $fh
   return $vals
+}
+
+# The ten worst setup paths (one per endpoint), as a table: where the next
+# timing work (100 MHz) has to look.
+proc write_top_paths {out} {
+  set paths [get_timing_paths -delay_type max -max_paths 10 -nworst 1 -unique_pins \
+               -sort_by slack]
+  set fh [open [file join $out reports top_paths.tsv] w]
+  puts $fh [join {rank slack_ns requirement_ns datapath_ns logic_ns net_ns logic_levels
+                  startpoint endpoint} \t]
+  set rank 0
+  foreach p $paths {
+    puts $fh [join [list [incr rank] [get_property SLACK $p] [get_property REQUIREMENT $p] \
+      [get_property DATAPATH_DELAY $p] [get_property DATAPATH_LOGIC_DELAY $p] \
+      [get_property DATAPATH_NET_DELAY $p] [get_property LOGIC_LEVELS $p] \
+      [get_property STARTPOINT_PIN $p] [get_property ENDPOINT_PIN $p]] \t]
+  }
+  close $fh
+  report_timing -delay_type max -max_paths 10 -nworst 1 -unique_pins -sort_by slack \
+    -input_pins -file [file join $out reports top_paths.rpt]
 }
 
 proc collect_critical_warnings {out} {
@@ -180,6 +207,7 @@ switch -- $step {
       report_power -file [file join $rdir power.rpt]
       report_methodology -file [file join $rdir methodology.rpt]
       report_clock_utilization -file [file join $rdir clock_utilization.rpt]
+      write_top_paths $out
       set vals [write_summary $out]
       set ncw [collect_critical_warnings $out]
     }

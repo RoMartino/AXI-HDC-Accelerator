@@ -20,8 +20,13 @@
 #     (STREAM_RESET=system, V9); with STREAM_RESET=gpio (v2) it resets the whole
 #     stream path: both FIFOs and the accelerator core (rst_ni), through
 #     stream_rst_and (gpio_io_o[0] AND peripheral_aresetn)
-#   The accelerator IP must have the legacy ports clk_i, rst_ni, s00_axi_aclk,
-#   s00_axi_aresetn and interfaces S00_AXI, S_AXIS, M_AXIS (error otherwise).
+#   The accelerator IP must have the interfaces S00_AXI, S_AXIS, M_AXIS and the
+#   ports of its RTL tree (error otherwise):
+#     RTL=hdl  clk_i, s00_axi_aclk, s00_axi_aresetn, rst_ni (legacy wrapper,
+#              two clock inputs, both on FCLK_CLK0)
+#     RTL=rtl  s00_axi_aclk (the only clock), s00_axi_aresetn, rst_ni; no clk_i.
+#              Outputs: irq_o (level, ACCEL_IRQ of profile v2), busy_o and
+#              load_store_busy_o (unconnected, like the legacy done/busy ports)
 #   Single clock FCLK_CLK0 (90.909 MHz), single reset rst_ps7_0_50M.
 #
 # Entry point: hdc_create_bd <design name> <configuration dict>
@@ -36,9 +41,15 @@ proc hdc_bd_pin {path} {
 }
 
 proc hdc_create_bd {name cfg} {
-  foreach key {SIMD CB AW SPM_NUM PERF DMA_LEN_WIDTH ACCEL_IRQ FIFO_DEPTH DMA_BURST
+  foreach key {RTL SIMD CB AW SPM_NUM PERF DMA_LEN_WIDTH ACCEL_IRQ FIFO_DEPTH DMA_BURST
                FCLK0_MHZ IP_VLNV STREAM_RESET} {
     set $key [dict get $cfg $key]
+  }
+  # Clock inputs of the accelerator, all driven by FCLK_CLK0.
+  switch -- $RTL {
+    hdl     { set hdc_clocks {s00_axi_aclk clk_i} }
+    rtl     { set hdc_clocks {s00_axi_aclk} }
+    default { error "RTL must be hdl or rtl (got $RTL)" }
   }
   if {$SIMD < 1 || $SIMD > 32 || ($SIMD & ($SIMD - 1)) != 0} {
     error "SIMD must be a power of two in 1..32 (got $SIMD)"
@@ -73,9 +84,12 @@ proc hdc_create_bd {name cfg} {
 
   # ---- Accelerator ----------------------------------------------------------
   set hdc [create_bd_cell -type ip -vlnv $IP_VLNV HDC_HW_Accelerator_v_0]
-  # The accelerator must expose the ports and interfaces of the legacy wrapper
-  # (the v2 top keeps them): no silent fallback for a different port set.
-  foreach pin {clk_i rst_ni s00_axi_aclk s00_axi_aresetn} { hdc_bd_pin $hdc/$pin }
+  # The accelerator must expose the ports and interfaces of its RTL tree: no
+  # silent fallback for a different port set.
+  foreach pin [concat $hdc_clocks {rst_ni s00_axi_aresetn}] { hdc_bd_pin $hdc/$pin }
+  if {$RTL eq "rtl" && [get_bd_pins -quiet $hdc/clk_i] ne ""} {
+    error "IP $IP_VLNV has a clk_i port: the v2 top (RTL=rtl) has the single clock s00_axi_aclk"
+  }
   foreach busif {S00_AXI S_AXIS M_AXIS} {
     if {[get_bd_intf_pins -quiet $hdc/$busif] eq ""} {
       error "IP $IP_VLNV has no interface $busif"
@@ -195,8 +209,8 @@ proc hdc_create_bd {name cfg} {
     $memic/M00_ACLK $memic/M01_ACLK $memic/M02_ACLK $memic/M03_ACLK \
     $rst/slowest_sync_clk $gpio/s_axi_aclk \
     $dma/s_axi_lite_aclk $dma/m_axi_mm2s_aclk $dma/m_axi_s2mm_aclk \
-    AXI_STREAM_PS_TO_PL/s_axis_aclk AXI_STREAM_PL_TO_PS/s_axis_aclk \
-    $hdc/s00_axi_aclk $hdc/clk_i]
+    AXI_STREAM_PS_TO_PL/s_axis_aclk AXI_STREAM_PL_TO_PS/s_axis_aclk]
+  foreach p $hdc_clocks { lappend clk_pins $hdc/$p }
   set clk_objs {}
   foreach p $clk_pins { lappend clk_objs [hdc_bd_pin $p] }
   connect_bd_net [hdc_bd_pin $ps/FCLK_CLK0] {*}$clk_objs

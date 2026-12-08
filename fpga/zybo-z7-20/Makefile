@@ -5,7 +5,9 @@
 #
 #   make -C fpga/zybo-z7-20 bitstream SIMD=16 RTL=hdl     # rebuild V9 from hdl/
 #   make -C fpga/zybo-z7-20 all       SIMD=16 RTL=hdl     # + xsa, reports, checks, boot files
+#   make -C fpga/zybo-z7-20 all       SIMD=8  RTL=rtl     # the v2 RTL on the v2 platform
 #   make -C fpga/zybo-z7-20 bd-check  RTL=hdl STREAM_RESET=gpio CONFIG=x   # block design only
+#   make -C fpga/zybo-z7-20 index                         # build/INDEX.md of all builds
 #
 # Outputs in build/fpga/<CONFIG>/ (CONFIG = <RTL>-simd<SIMD>-cb<CB>-aw<AW>).
 # See docs/hardware-build.md for prerequisites, targets and outputs.
@@ -40,7 +42,8 @@ THREADS             ?= 4
 IMPL_STRATEGY       ?= default
 # 1: run phys_opt_design after route_design (the legacy RTL needs it at 90.909 MHz).
 POST_ROUTE_PHYS_OPT ?= 1
-# 1: build the bitstream and boot files even if WNS or WHS < 0.
+# 1: build the bitstream and boot files even if WNS, WHS or WPWS < 0 (they are
+# then marked with TIMING_NOT_MET.txt).
 ALLOW_TIMING_FAILURE ?= 0
 
 # Profile keys (configs/$(PROFILE).tcl) that may be overridden: KEY=VALUE.
@@ -52,8 +55,15 @@ LOGS      := $(OUT)/logs
 PROJECT   := hdc_zybo
 BIT       := $(OUT)/$(PROJECT).bit
 XSA       := $(OUT)/$(PROJECT).xsa
+PS7_INIT  := $(OUT)/ps7_init.tcl
 SUMMARY   := $(OUT)/reports/summary.tsv
 TIMING_OK := $(OUT)/reports/timing.ok
+# Everything that can be loaded on a board: removed whenever it may be stale.
+PRODUCTS  := $(BIT) $(XSA) $(PS7_INIT) $(OUT)/TIMING_NOT_MET.txt $(OUT)/boot
+
+# Critical warnings accepted in the logs: PSU-1..4, the negative DQS-to-clock
+# delays of the Digilent DDR preset, identical in V9 (docs/hardware-build.md).
+KNOWN_CRITICAL_WARNINGS := PSU-1 PSU-2 PSU-3 PSU-4
 
 # Reference V9 artefacts (moved to the release attachments in v2.0.0).
 V9_XSA     ?= $(REPO)/petalinux/hw/ZYNQ_HDC_HW_ACCL_V9.xsa
@@ -90,20 +100,34 @@ expected_args = [ -f $(OUT)/v9_deltas.txt ] || { echo "$(OUT)/v9_deltas.txt miss
   exp="--config $(OUT)/config.txt --expected $(BOARD_DIR)/expected/v9-rebuild.txt"; \
   for k in $$(cat $(OUT)/v9_deltas.txt); do \
     f=$(BOARD_DIR)/expected/$$(echo $$k | tr A-Z a-z).txt; \
-    [ -f $$f ] || { echo "no expected-differences file $$f for $$k" >&2; exit 1; }; \
+    [ -f $$f ] || { echo "no expected-differences file $$f for $$k: create it (empty), then" \
+                         "'make bd-check' lists the differences to review and enter" >&2; exit 1; }; \
     exp="$$exp --expected $$f"; \
   done
 
+# Marks the products in directory $(1) when the timing gate let a failing
+# design through (ALLOW_TIMING_FAILURE=1), unmarks them otherwise.
+mark_timing = if grep -q '^ALLOWED' $(TIMING_OK); then cp $(TIMING_OK) $(1)/TIMING_NOT_MET.txt; \
+  else rm -f $(1)/TIMING_NOT_MET.txt; fi
+
 .PHONY: help ip project synth impl bitstream xsa reports check check-ps7 \
-        check-timing compare-v9 bd-check boot bitbin all ps7-tcl test clean
+        check-timing check-warnings compare-v9 bd-check boot bitbin all index \
+        paths ps7-tcl test clean
 
 help:
-	@echo "Targets: ip project synth impl reports bitstream xsa check boot all bd-check ps7-tcl test clean"
+	@echo "Targets: ip project synth impl reports bitstream xsa check boot all bd-check index paths ps7-tcl test clean"
 	@echo "Variables: RTL=$(RTL) SIMD=$(SIMD) CB=$(CB) AW=$(AW) PROFILE=$(PROFILE) THREADS=$(THREADS)"
 	@echo "           IMPL_STRATEGY=$(IMPL_STRATEGY) POST_ROUTE_PHYS_OPT=$(POST_ROUTE_PHYS_OPT) ALLOW_TIMING_FAILURE=$(ALLOW_TIMING_FAILURE)"
 	@echo "Output: $(OUT)"
 
+# Boot files come after every check against V9.  With ALLOW_TIMING_FAILURE=1
+# they are built (and marked) before the strict timing and warning gates, so
+# that an exploration build reaches them and still ends with a failure.
+ifeq ($(ALLOW_TIMING_FAILURE),1)
+all: bitstream xsa reports check-ps7 compare-v9 boot check-warnings check-timing
+else
 all: bitstream xsa reports check boot
+endif
 
 # ---- Build steps ------------------------------------------------------------
 $(BUILD)/.gitignore:
@@ -133,19 +157,23 @@ $(IP_REPO)/component.xml: $(RTL_SOURCES) $(REPO)/ip/package_ip.tcl $(BOARD_DIR)/
 
 project: $(OUT)/.project.done
 $(OUT)/.project.done: $(IP_REPO)/component.xml $(OUT)/config.args $(FLOW_FILES)
-	@rm -f $(OUT)/.synth.done $(OUT)/.impl.done $(BIT) $(XSA)
+	@rm -rf $(OUT)/.synth.done $(OUT)/.impl.done $(PRODUCTS)
 	$(call vivado,$(OUT),$(LOGS)/project.log,$(BOARD_DIR)/tcl/project.tcl,$(TCLARGS))
 	@touch $@
 
 # run.tcl drives synthesis, implementation, reports and bitstream: a change to
 # it reruns them all.
 synth: $(OUT)/.synth.done
+# Fails early, before synthesis, when a design key that differs from V9 has no
+# expected-differences file (the checks would fail only after the XSA).
 $(OUT)/.synth.done: $(OUT)/.project.done $(BOARD_DIR)/tcl/run.tcl
+	@$(expected_args)
 	$(call vivado,$(OUT),$(LOGS)/synth.log,$(BOARD_DIR)/tcl/run.tcl,STEP=synth $(TCLARGS))
 	@touch $@
 
 impl: $(OUT)/.impl.done
 $(OUT)/.impl.done: $(OUT)/.synth.done $(OUT)/impl.args
+	@rm -rf $(PRODUCTS) $(TIMING_OK)
 	$(call vivado,$(OUT),$(LOGS)/impl.log,$(BOARD_DIR)/tcl/run.tcl,STEP=impl $(TCLARGS))
 	@touch $@
 
@@ -155,20 +183,28 @@ $(SUMMARY): $(OUT)/.impl.done
 	@cat $@
 
 # Timing gate in front of the bitstream (and so of the XSA and boot files).
+# When it fails, the products of an earlier build of this configuration are
+# removed: nothing stale is left to load on a board.
 $(TIMING_OK): $(SUMMARY) FORCE
 	@$(PYTHON) $(BOARD_DIR)/check_timing.py $(SUMMARY) --stamp $@ \
-	  $(if $(filter 1,$(ALLOW_TIMING_FAILURE)),--allow-failure)
+	  $(if $(filter 1,$(ALLOW_TIMING_FAILURE)),--allow-failure) || \
+	  { rm -rf $(PRODUCTS); echo "check-timing: removed the bitstream, XSA and boot files of $(CONFIG)" >&2; exit 1; }
 
 bitstream: $(BIT)
 $(BIT): $(OUT)/.impl.done $(TIMING_OK)
 	$(call vivado,$(OUT),$(LOGS)/bitstream.log,$(BOARD_DIR)/tcl/run.tcl,STEP=bitstream $(TCLARGS))
+	@$(call mark_timing,$(OUT))
 
+# The XSA and, next to it, its ps7_init.tcl: with hdc_zybo.bit, the files the
+# JTAG test bench (tests/board/jtag) loads; it can also unpack the XSA itself.
 xsa: $(XSA)
 $(XSA): $(BIT)
 	$(call vivado,$(OUT),$(LOGS)/xsa.log,$(BOARD_DIR)/tcl/run.tcl,STEP=xsa $(TCLARGS))
+	@$(PYTHON) -c 'import sys, zipfile; open(sys.argv[2], "wb").write(zipfile.ZipFile(sys.argv[1]).read("ps7_init.tcl"))' \
+	  $(XSA) $(PS7_INIT)
 
 # ---- Checks against V9 (every profile, with its expected differences) --------
-check: check-ps7 check-timing compare-v9
+check: check-ps7 check-timing compare-v9 check-warnings
 
 check-ps7: $(XSA)
 	@mkdir -p $(OUT)/reports; $(expected_args); \
@@ -177,6 +213,13 @@ check-ps7: $(XSA)
 # Strict, whatever ALLOW_TIMING_FAILURE says.
 check-timing: $(SUMMARY)
 	@$(PYTHON) $(BOARD_DIR)/check_timing.py $(SUMMARY)
+
+# DRC without errors or critical warnings; in the logs of every step, only the
+# known critical warnings (reports/critical_warnings.txt, rewritten by the
+# reports, bitstream and xsa steps).
+check-warnings: $(XSA)
+	@$(PYTHON) $(BOARD_DIR)/check_warnings.py $(SUMMARY) $(OUT)/reports/critical_warnings.txt \
+	  --known $(KNOWN_CRITICAL_WARNINGS) | tee $(OUT)/reports/check_warnings.txt
 
 compare-v9: $(XSA)
 	@mkdir -p $(OUT)/reports; $(expected_args); \
@@ -201,6 +244,18 @@ $(OUT)/boot/BOOT.BIN: $(BIT) $(TIMING_OK) $(REPO)/scripts/release/make_bootbin.s
                       $(REPO)/scripts/release/bootbin.py
 	VIVADO_SETTINGS=$(VIVADO_SETTINGS) $(REPO)/scripts/release/make_bootbin.sh \
 	  --ref $(V9_BOOTBIN) --bit $(BIT) --out $(OUT)/boot
+	@$(call mark_timing,$(OUT)/boot)
+
+# Setup paths by region (accelerator / rest of the platform), for timing work:
+# reports/paths_by_region.tsv and reports/paths_lt_1ns.tsv (not part of all).
+paths: $(OUT)/.impl.done
+	$(call vivado,$(OUT),$(LOGS)/paths.log,$(BOARD_DIR)/tcl/paths.tcl,$(TCLARGS))
+
+# ---- Index of the builds ------------------------------------------------------
+# build/INDEX.md: configuration, commit, timing, resources, power and SHA-256
+# of the loadable files of every build/fpga/<CONFIG>/ that has an XSA.
+index:
+	$(PYTHON) $(BOARD_DIR)/build_index.py $(BUILD)/fpga -o $(BUILD)/INDEX.md
 
 # ---- Maintenance --------------------------------------------------------------
 # Regenerate ps7_v9.tcl from the V9 export (needs Vivado for the PS7 defaults).
