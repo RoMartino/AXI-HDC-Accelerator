@@ -30,7 +30,7 @@ use work.hdc_pkg.all;
 entity hdc_fu_bundle is
   generic (
     SIMD         : positive;
-    COUNTER_BITS : positive                                    -- CB: 4, 8 or 16
+    COUNTER_BITS : positive                                    -- CB: 4, 8, 16 or 32
   );
   port (
     clk_i       : in  std_logic;

@@ -1085,7 +1085,8 @@ P4.2.10 (the reason is in the P4.2 report).
 ```
 
 * **Generic checks** (`assert ... severity failure`, at time 0): SIMD a power of two from 1 to
-  32; COUNTER_BITS 4, 8 or 16 (32 is left out until the P4.3 matrix tests it); SPM_NUM from 2 to
+  32; COUNTER_BITS 4, 8, 16 or 32 (32 accepted by P4.3, after its two defects were fixed and the
+  matrix passed: docs/verification.md section 14); SPM_NUM from 2 to
   32; `ADDR_WIDTH >= log2(4·SIMD) + log2(COUNTER_BITS)` (a bank holds the counters of one
   hypervector row) and `ADDR_WIDTH + log2(SPM_NUM) <= 32`; `2·ADDR_WIDTH - log2(4·SIMD) <= 37`
   (added after the review: the operand checks add a bank offset and the SEARCH footprint

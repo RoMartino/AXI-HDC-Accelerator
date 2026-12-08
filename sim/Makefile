@@ -14,7 +14,7 @@
 #   make -C sim bsc                    BSC algebra of the operations (sim/unit/v2/test_bsc_algebra.py)
 #   make -C sim contract RTL=v2        the v2 control contract (sim/top/test_contract.py)
 #   make -C sim cycles RTL=v2          cycles per instruction = docs/microarchitecture.md section 12
-#   make -C sim -j3 matrix-v2 RTL=v2   every v2 suite on SIMD {4,8,16,32} x CB {4,8,16} x AW {16,20}
+#   make -C sim -j3 matrix-v2 RTL=v2   every v2 suite on SIMD {4,8,16,32} x CB {4,8,16,32} x AW {16,20}
 #
 # Parameters: SIMD CB AW SPM_NUM SEED CASES RTL (v1 = hdl/) PERF (performance counters),
 # TESTCASE (one test), HDC_RUN_FATAL=1 (also run the bug tests that stop the simulator on v1).
@@ -219,15 +219,15 @@ cfg_args = SIMD=$(call cfg_word,$(1),s,1) CB=$(call cfg_word,$(1),cb,2) AW=$(cal
 ALL_SUITES := smoke char bugs golden unit bsc contract e2e regs cycles
 $(foreach t,$(ALL_SUITES),$(eval $(t)@%: ; @$$(MAKE) --no-print-directory -f $$(SIM_DIR)/Makefile $(t) $$(call cfg_args,$$*)))
 
-# The functional units do not depend on ADDR_WIDTH: AW 16 only.
-UNIT_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16,s$(s)_cb$(c)_aw16))
+# The functional units do not depend on ADDR_WIDTH: AW 16 only (CB 32 since P4.3).
+UNIT_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16 32,s$(s)_cb$(c)_aw16))
 
 # --- v2 configuration matrix (P4.3) ------------------------------------------------------------
-# SIMD {4, 8, 16, 32} x CB {4, 8, 16} x AW {16, 20}: 24 configurations, all legal for the
+# SIMD {4, 8, 16, 32} x CB {4, 8, 16, 32} x AW {16, 20}: 32 configurations, all legal for the
 # generic checks of hdc_accel_top (the AW/SIMD bound 2*AW - log2(4*SIMD) <= 37 first bites at
 # SIMD 1 with AW 20, outside the matrix: make generics). The BSC algebra and Iris come first.
 # make -C sim -j3 matrix-v2 RTL=v2 CASES=1000
-V2_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16,$(foreach a,16 20,s$(s)_cb$(c)_aw$(a))))
+V2_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16 32,$(foreach a,16 20,s$(s)_cb$(c)_aw$(a))))
 V2_SUITES := bsc e2e cycles regs smoke contract bugs golden char
 matrix-v2:
 	@test "$(RTL)" = v2 || { echo "matrix-v2 needs RTL=v2"; exit 1; }
