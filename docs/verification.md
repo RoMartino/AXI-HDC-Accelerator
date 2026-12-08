@@ -709,7 +709,9 @@ Each one was checked, in its own commit, by the same gate: on SIMD 4 / CB 4 and 
 configurations and `make structure`. The conditions that make each change exact are
 simulation assertions in the RTL (`check_writes`, `check_flags` and `check_gates` in
 `hdc_sequencer`, the start assertions of `hdc_stream_if`, the restart assertion of
-`hdc_core`), so every suite also checks them in every cycle.
+`hdc_core`, `check_widths` in `hdc_fu_sim`), so every suite also checks them in every cycle. The
+rebalanced operand checks were also compared, in every cycle and for each opcode, with the
+function they replace (a temporary assertion, commit `8d50922`, removed in the next one).
 
 ## 17. To be completed
 

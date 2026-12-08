@@ -490,6 +490,53 @@ SHA-256 of every file. Power is the vectorless estimate of `report_power`
   same host): 580 s (SIMD 4), 602 s (SIMD 8), 670 s (SIMD 16); synthesis
   139–162 s, implementation 257–304 s.
 
+## Results of the v2 RTL at 100 MHz
+
+`make -C fpga/zybo-z7-20 all RTL=rtl SIMD=<4|8|16> FCLK0_MHZ=100 IMPL_STRATEGY=Performance_ExtraTimingOpt`
+(profile `v2`, COUNTER_BITS 16, ADDR_WIDTH 16, SPM_NUM 4, performance counters,
+FCLK0 = 100 MHz, post-route `phys_opt_design`), 8 December 2026, RTL of commit
+`fb785d8` (the timing changes of P10, docs/microarchitecture.md section 13),
+clean tree. Output directories `build/fpga/rtl-simd<S>-cb16-aw16-100mhz/`; the
+JTAG configurations `tests/board/jtag/configs/v2-100mhz*.json` load them.
+
+| | SIMD 4 | SIMD 8 | SIMD 16 |
+|---|---|---|---|
+| commit / strategy | `fb785d8` / ExtraTimingOpt | `fb785d8` / ExtraTimingOpt | `fb785d8` / ExtraTimingOpt |
+| WNS / WHS (ns) | +0.504 / +0.020 | +0.416 / +0.020 | +0.100 / +0.020 |
+| WPWS (ns); TNS, THS, TPWS | +3.750; 0, 0, 0 | +3.750; 0, 0, 0 | +3.750; 0, 0, 0 |
+| worst accelerator / platform (ns) | +0.504 / +0.584 | +0.541 / +0.416 | +0.485 / +0.100 |
+| setup endpoints < 1 ns (acc. / total) | 47 / 64 | 97 / 390 | 46 / 1385 |
+| LUT / FF (design) | 11819 / 13251 | 17292 / 18233 | 27231 / 27740 |
+| LUT / FF (accelerator) | 4624 / 3731 | 7394 / 5466 | 12814 / 8974 |
+| BRAM tiles / DSP (design) | 77 / 1 | 88 / 1 | 111.5 / 1 |
+| DRC errors / critical warnings | 0 / 0 | 0 / 0 | 0 / 0 |
+| power total / accelerator (W) | 1.745 / 0.126 | 1.774 / 0.140 | 1.826 / 0.153 |
+| synth / impl (s) | 175 / 295 | 220 / 372 | 204 / 457 |
+
+- Every configuration meets timing at 10 ns (TNS 0, THS 0, TPWS 0), passes
+  `check-ps7` (876 `PCW_*`: only the FCLK0 entries of `fclk0_mhz.txt` and
+  `PCW_NUM_F2P_INTR_INPUTS`; `ps7_init` differs from V9 only in the three
+  `FPGA0_CLK_CTRL` writes, `0x00200500`, and `FPGA0_FREQ`), `compare-v9`
+  (equivalent) and `check-warnings` (DRC 0 errors, 0 critical warnings;
+  critical warnings of the flow only `PSU-1`…`PSU-4`).
+- The accelerator keeps 0.48 ns of setup slack or more at every SIMD (its
+  worst paths: the CLIP comparators at SIMD 16, the latched opcode to a
+  scratchpad write address at SIMD 8, the SIM write strobe to a write address
+  at SIMD 4); the limit is in the platform IP (AXI DMA S2MM skid buffers and
+  `axi_mem_intercon` width converters: the fan-out of their duplicated `ready` registers over
+  `32 × SIMD`-bit datapaths), which is not modified: the strategy
+  `Performance_ExtraTimingOpt` is the run setting for these builds.
+- For comparison, the RTL of P5.5 at 100 MHz (default strategy, `make
+  reports paths`): WNS +0.264 / +0.118 / +0.040 ns at SIMD 4 / 8 / 16, worst
+  accelerator path +0.264 / +0.230 / +0.040 ns.
+- The platform paths move with every placement: at SIMD 16 the same RTL gave
+  +0.037 ns with `Performance_ExplorePostRoutePhysOpt` and +0.017 ns with the
+  interconnect and the DMA confined to the left clock regions (a placement
+  experiment, not part of the flow); with `Performance_ExtraTimingOpt` the
+  platform paths of earlier commits ranged from +0.10 to +0.46 ns. The next
+  lever would be a register slice in `axi_mem_intercon` (a change of the
+  platform IP configuration, not made).
+
 ## Expected warnings
 
 - `PSU-1`…`PSU-4` (critical, block design): negative DQS-to-clock delays of

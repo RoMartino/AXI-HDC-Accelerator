@@ -1235,9 +1235,10 @@ P5.5 RTL at SIMD 16 (`make paths`), unless said otherwise.
 | Operand-check stages (`hdc_issue`) | stage-1 registers → offset + footprint sums → compares → `chk` (10–15 levels, +0.109 ns in one build) | stage 1 also registers every operand end, offset + footprint; stage 2 only compares (the SEARCH classes keep their sum) | the same values from the same registers in the same cycles; checked against the previous function by a temporary assertion (commit `8d50922`) |
 | CLIP threshold operand (`hdc_core`, `hdc_issue`) | RS2 of the register file → operand view → CLIP comparators (+0.39 ns, worst accelerator path of two builds) | CLIP reads the capture register of RS2 | the unit's gate is closed in INIT, and in EXEC the view is the capture |
 | Distance width (`hdc_fu_sim`, generic `DIST_BITS`) | 32-bit lane sums and adder tree (13–16 levels) | lane sums and tree on `ADDR_WIDTH + 4` bits, distance zero-extended | a distance within one bank is at most `8 · 2^ADDR_WIDTH` (`check_widths`; BSC test `test_bsc_sim_whole_bank_extremes`) |
+| Replicated selects (`hdc_spm`, `hdc_issue`) | one copy of a bank select (previous reader) with 128 loads across the die → read data register (8.6 ns net, +0.25 ns at SIMD 8) | `max_fanout` 32 on the previous-reader registers, 64 on the arming registers | a synthesis attribute: no logic change |
 
 What is left of section 8: the read data path (lane RAM → bank multiplexer → read data
-register, one LUT but routed across the die) is the limit of the read side at SIMD 16; it
-could only be shortened with the RAM output register (`DO_REG`, read latency 2 → 3: one more
-cycle per instruction, PR of section 8.3), which P10 does not do. The precomputed operand checks
+register, one LUT but routed across the die) is the limit of the read side; past the replicated
+selects it could only be shortened with the RAM output register (`DO_REG`, read latency 2 → 3:
+one more cycle per instruction, PR of section 8.3), which P10 does not do. The precomputed operand checks
 (15 levels) and the AXI4-Lite paths from the PS7 keep more than 0.3 ns at 100 MHz.
