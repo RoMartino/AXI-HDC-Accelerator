@@ -95,6 +95,7 @@ architecture rtl of hdc_core is
   signal bundle_res, bind_res, sim_res, clip_res, search_res : std_logic_vector(ROW-1 downto 0);
   signal bundle_wr, bind_wr, sim_wr, clip_wr, search_wr : std_logic;
   signal start                                     : std_logic;   -- accept pulse
+  signal fu_start                                  : std_logic := '0';   -- the same, one cycle later
   signal dist_valid, dist_end, dist_final         : std_logic;
   signal dist_index                                : std_logic_vector(31 downto 0);
   -- stream engines <-> scratchpad
@@ -157,6 +158,25 @@ begin
       bundle_wr_i => bundle_wr, bind_wr_i => bind_wr, sim_wr_i => sim_wr, clip_wr_i => clip_wr,
       search_wr_i => search_wr);
 
+  -- The functional units restart (BUNDLE step counter, SIM sums, SEARCH best distance) one cycle
+  -- after the issue cycle t0 (P10): the accept of t0 comes from the selected operand check and
+  -- fanned out to their 32*SIMD-bit state (the issue pulse -> SIM lane sums, 5 levels, +0.43 ns
+  -- in the 100 MHz build at SIMD 16). The first row of an instruction reaches a unit in t0 + 3
+  -- at the earliest (read request in t1, the read latency, the read strobe), and the rows of
+  -- the previous instruction are done before t0 (it ends after its last write), so the unit
+  -- state at every row is the same.
+  fu_start_reg : process (clk_i, rst_ni)
+  begin
+    if rst_ni = '0' then
+      fu_start <= '0';
+    elsif rising_edge(clk_i) then
+      fu_start <= start;
+      assert not ((start = '1' or fu_start = '1') and
+                  (bundle_valid = '1' or sim_valid = '1' or dist_valid = '1'))
+        report "hdc_core: a row reaches a functional unit before it restarts" severity failure;
+    end if;
+  end process;
+
   u_fu_bind : entity work.hdc_fu_bind
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
@@ -167,7 +187,7 @@ begin
   u_fu_bundle : entity work.hdc_fu_bundle
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
-      clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => bundle_en, sel_i => bundle_sel,
+      clk_i => clk_i, rst_ni => rst_ni, start_i => fu_start, en_i => bundle_en, sel_i => bundle_sel,
       valid_i => bundle_valid, last_i => '0', scalar_i => (others => '0'),
       a_i => rdata0, b_i => rdata1, result_o => bundle_res, valid_o => bundle_wr, done_o => open,
       overflow_o => overflow_set_o);
@@ -182,7 +202,7 @@ begin
   u_fu_sim : entity work.hdc_fu_sim
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
-      clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => sim_en, sel_i => sim_sel,
+      clk_i => clk_i, rst_ni => rst_ni, start_i => fu_start, en_i => sim_en, sel_i => sim_sel,
       valid_i => sim_valid, last_i => tag_last, final_i => tag_final, scalar_i => tag_index,
       a_i => rdata0, b_i => rdata1, result_o => sim_res, valid_o => sim_wr, done_o => open,
       dist_valid_o => dist_valid, dist_end_o => dist_end, dist_final_o => dist_final,
@@ -192,7 +212,7 @@ begin
   u_fu_search : entity work.hdc_fu_search
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
-      clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => search_en, sel_i => '0',
+      clk_i => clk_i, rst_ni => rst_ni, start_i => fu_start, en_i => search_en, sel_i => '0',
       valid_i => dist_valid, last_i => dist_end, final_i => dist_final, scalar_i => dist_index,
       a_i => sim_res, b_i => (others => '0'), result_o => search_res, valid_o => search_wr,
       done_o => open, dist_o => search_dist_o, index_o => search_idx_o);
