@@ -611,6 +611,28 @@ begin
     end if;
   end process;
 
+  -- What makes perm_ahead exact (simulation only): the values INIT loads in the issue cycle t0
+  -- are k < R and RD + k rows of the operands of t0. Checked in t1, the first EXEC cycle, where
+  -- the operand view shows the operands captured in t0, against the values perm_ahead held in t0.
+  check_perm_ahead : process (clk_i)
+    variable near_t0 : std_logic := '0';
+    variable rd_k_t0 : unsigned(ADDR_WIDTH-1 downto 0) := (others => '0');
+    variable init_t0 : boolean := false;
+  begin
+    if rising_edge(clk_i) then
+      if rst_ni = '1' and init_t0 and state_i = HDC_EXEC then
+        assert (near_t0 = '1') = (unsigned(rs2_i) < v_rows) and
+               rd_k_t0 = unsigned(rd_i(ADDR_WIDTH-1 downto 0))
+                         + shift_left(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), ROW_LSB)
+          report "hdc_sequencer: perm_ahead differs from the operands of the issue cycle"
+          severity failure;
+      end if;
+      near_t0 := perm_near;
+      rd_k_t0 := perm_rd_k;
+      init_t0 := rst_ni = '1' and state_i = HDC_INIT;
+    end if;
+  end process;
+
   -- The end flags are the compares they replace, in every cycle (the counters and the flags
   -- load together in INIT and step together in EXEC); simulation only.
   check_flags : process (clk_i)

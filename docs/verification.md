@@ -706,12 +706,17 @@ Every RTL change of P10 (docs/microarchitecture.md section 13) keeps the results
 Each one was checked, in its own commit, by the same gate: on SIMD 4 / CB 4 and SIMD 16 / CB 16
 (AW 16) the suites bsc, e2e (Iris), cycles, contract, smoke, bugs, golden, regs, char
 (`CASES=200`, with `check_cycles.py`) and the five functional units, plus `make lint` at both
-configurations and `make structure`. The conditions that make each change exact are
-simulation assertions in the RTL (`check_writes`, `check_flags` and `check_gates` in
-`hdc_sequencer`, the start assertions of `hdc_stream_if`, the restart assertion of
-`hdc_core`, `check_widths` in `hdc_fu_sim`), so every suite also checks them in every cycle. The
-rebalanced operand checks were also compared, in every cycle and for each opcode, with the
-function they replace (a temporary assertion, commit `8d50922`, removed in the next one). On the
+configurations and `make structure`. Where a change is exact only in the states the design
+can reach, the condition is a simulation assertion in the RTL (`check_writes`, `check_flags`,
+`check_gates` and `check_perm_ahead` in `hdc_sequencer`, the start assertions of
+`hdc_stream_if`, the restart assertion and `check_core` in `hdc_core`, the stage-1 assertion of
+`hdc_issue`, `check_widths` in `hdc_fu_sim`), so every suite also checks it in every cycle; each
+of them was shown to fire on a mutant of its change (P10 report). The lane-sum tree and the
+BUNDLE multiplexer are identities and the replicated selects a synthesis attribute: no condition
+to assert. The rebalanced operand checks were also compared, in every cycle and for each opcode,
+with the function they replace (a temporary assertion, commit `8d50922`, removed in the next
+one). The equivalence is at the pins: the switching activity differs (docs/microarchitecture.md
+section 13). On the
 final RTL of P10 (`fb785d8`) bsc, e2e, cycles and contract also ran on the whole v2 matrix (SIMD
 {4, 8, 16, 32} x CB {4, 8, 16, 32} x AW {16, 20}, `CASES=200`): 1696 tests in 128 result files,
 0 failed.

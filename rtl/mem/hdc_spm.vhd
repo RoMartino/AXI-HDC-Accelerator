@@ -45,6 +45,8 @@ entity hdc_spm is
     rdata0_o      : out std_logic_vector(32*SIMD-1 downto 0);     -- read data register, port 0
     rdata1_o      : out std_logic_vector(32*SIMD-1 downto 0);     -- read data register, port 1
     rd_gnt_o      : out std_logic;                                -- some read request this cycle
+    rdata0_read_o : out std_logic;                                -- rdata0_o holds a row read (simulation)
+    rdata1_read_o : out std_logic;                                -- rdata1_o holds a row read (simulation)
     wr_gnt_o      : out std_logic;                                -- some write request this cycle
     -- stream side
     strm_rsel_i   : in  std_logic_vector(SPM_NUM-1 downto 0);     -- bank of the running MEMSTR
@@ -202,6 +204,20 @@ begin
     if rising_edge(clk_i) then
       rdata0_o <= rdata0_nxt;
       rdata1_o <= rdata1_nxt;
+    end if;
+  end process;
+
+  -- Whether each read data register holds a row read from a bank (some previous reader set in
+  -- the cycle it loaded), for the assertions of hdc_core; nothing else reads them, so synthesis
+  -- removes them.
+  read_flags : process (clk_i, rst_ni)
+  begin
+    if rst_ni = '0' then
+      rdata0_read_o <= '0';
+      rdata1_read_o <= '0';
+    elsif rising_edge(clk_i) then
+      rdata0_read_o <= or prev0;
+      rdata1_read_o <= or prev1;
     end if;
   end process;
 

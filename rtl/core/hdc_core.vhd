@@ -104,6 +104,8 @@ architecture rtl of hdc_core is
   signal st_ren, st_wen, st_rhit                   : std_logic;
   signal st_raddr, st_waddr                        : std_logic_vector(ADDR_WIDTH-1 downto 0);
   signal st_rdata, st_wdata                        : std_logic_vector(ROW-1 downto 0);
+  -- simulation only (check_read_data): the read data registers hold a row read in the cycle before
+  signal rdata0_read, rdata1_read                  : std_logic;
 
 begin
 
@@ -235,6 +237,7 @@ begin
       req_i => spm_req, to_sc_i => spm_to_sc, raddr0_i => spm_raddr0, raddr1_i => spm_raddr1,
       we_i => spm_we, we_word_i => spm_we_word, waddr_i => spm_waddr, wdata_i => spm_wdata,
       rdata0_o => rdata0, rdata1_o => rdata1, rd_gnt_o => open, wr_gnt_o => open,
+      rdata0_read_o => rdata0_read, rdata1_read_o => rdata1_read,
       strm_rsel_i => st_rsel, strm_ren_i => st_ren, strm_raddr_i => st_raddr,
       strm_rhit_o => st_rhit, strm_rdata_o => st_rdata,
       strm_wsel_i => st_wsel, strm_wen_i => st_wen, strm_waddr_i => st_waddr,
@@ -258,6 +261,32 @@ begin
       busy_o => strm_busy, tlast_error_o => strm_tlast_error);
 
   load_store_busy_o <= strm_busy;
+
+  -- What makes the P10 changes of the core exact (simulation only):
+  --   * CLIP reads N from the capture register: whenever the unit is armed, the operand view is
+  --     that register (the view of the sequencer and the other units);
+  --   * the read data registers have no reset and no enable (hdc_spm): every row a unit takes
+  --     (its read strobe; the PERM write) is a row read from a bank, two cycles after its request,
+  --     never what the registers hold during or right after a reset.
+  check_core : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      if rst_ni = '1' then
+        assert clip_en = '0' or c_rs2 = cap_rs2
+          report "hdc_core: CLIP armed while the operand view differs from the captured RS2"
+          severity failure;
+        if bundle_valid = '1' or bind_valid = '1' or sim_valid = '1' or clip_valid = '1' or
+           ((or spm_we) = '1' and opcode(HVPERM_bit_position) = '1') then
+          assert rdata0_read = '1'
+            report "hdc_core: a unit takes read data port 0 that no bank read" severity failure;
+        end if;
+        if bundle_valid = '1' or bind_valid = '1' or sim_valid = '1' then
+          assert rdata1_read = '1'
+            report "hdc_core: a unit takes read data port 1 that no bank read" severity failure;
+        end if;
+      end if;
+    end if;
+  end process;
 
 
 end architecture;

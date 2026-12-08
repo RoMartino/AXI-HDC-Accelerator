@@ -197,6 +197,27 @@ async def test_contract_operands_captured(dut):
         "the RD written during the BUNDLE untouched"
 
 
+@cocotb.test()
+async def test_contract_clip_n_captured(dut):
+    """RS2 (N) rewritten while a CLIP runs: the CLIP keeps the N of its issue cycle (P10: the
+    unit reads N from the capture register, check_core in hdc_core)."""
+    env = await setup(dut)
+    cfg = env.cfg
+    d = long_bundle_d(env)
+    n0, n1 = (1 << cfg.cb) - 2, 0                         # thresholds 2**(CB-1) - 1 and 0
+    acc = env.random_words(d * cfg.cb // 32)
+    await env.load_region(addr(env, 0), acc)
+    await clear_flags(env)
+    await env.issue_raw("clip", addr(env, 1), addr(env, 0), n0, d=d)
+    await env.write_reg(rm.RS2, n1)                       # while the CLIP runs
+    assert env.busy_now(), "the CLIP still runs after the write"
+    word = await wait_not_busy(env)
+    assert flags(word)["done"] == 1 and flags(word)["error"] == 0, f"{flags(word)}"
+    got = await env.store_region(addr(env, 1), d // 8)
+    assert np.array_equal(got, ops.clip(acc, n0, cfg.cb, env.layout)), \
+        "CLIP used the N of its issue cycle"
+
+
 # --- P4.2.3 -----------------------------------------------------------------------------------
 
 def isa_config(env: HdcEnv) -> isa.Config:

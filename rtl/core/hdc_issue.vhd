@@ -447,9 +447,13 @@ begin
   ---------------------------------------------------------------------------------------------
   precheck : process (clk_i)
     constant BANK_BYTES : unsigned(39 downto 0) := to_unsigned(2**ADDR_WIDTH, 40);
-    variable offs : ends_t;
+    variable offs, p_off : ends_t;
+    variable primed      : boolean := false;               -- stage 1 loaded out of reset
   begin
     if rising_edge(clk_i) then
+      p_off(0) := resize(unsigned(p_rs1(ADDR_WIDTH-1 downto 0)), 40);
+      p_off(1) := resize(unsigned(p_rs2(ADDR_WIDTH-1 downto 0)), 40);
+      p_off(2) := resize(unsigned(p_rd(ADDR_WIDTH-1 downto 0)), 40);
       offs(0) := resize(unsigned(rs1_i(ADDR_WIDTH-1 downto 0)), 40);
       offs(1) := resize(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), 40);
       offs(2) := resize(unsigned(rd_i(ADDR_WIDTH-1 downto 0)), 40);
@@ -480,6 +484,17 @@ begin
         chk(op) <= check_operands(op, p_hvsize, p_rs1, p_rs2, p_rd, p_hvclass, p_wsize, p_rsize,
                                   p_cls_len, p_end_hv, p_end_cnt, p_end_word, p_end_bw, p_end_br);
       end loop;
+      -- what makes the rebalanced stages exact (simulation only): the stage-1 ends are offset +
+      -- footprint of the stage-1 operands, the values stage 2 added itself before P10
+      for k in 0 to 2 loop
+        assert not primed or (p_end_hv(k) = p_off(k) + resize(unsigned(p_hvsize), 40) and
+               p_end_cnt(k) = p_off(k) + resize(unsigned(p_hvsize) * to_unsigned(COUNTER_BITS, 8), 40) and
+               p_end_word(k) = p_off(k) + 4 and
+               p_end_bw(k) = p_off(k) + resize(unsigned(p_wsize), 40) and
+               p_end_br(k) = p_off(k) + resize(unsigned(p_rsize), 40))
+          report "hdc_issue: a stage-1 operand end differs from offset + footprint" severity failure;
+      end loop;
+      primed := rst_ni = '1';
       -- for the assertion: the operands the outcome was computed from
       q_hvsize  <= p_hvsize;
       q_rs1     <= p_rs1;
