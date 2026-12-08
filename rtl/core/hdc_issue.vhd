@@ -63,6 +63,7 @@ entity hdc_issue is
     rs2_o          : out std_logic_vector(31 downto 0);
     rd_o           : out std_logic_vector(31 downto 0);
     hvclass_o      : out std_logic_vector(31 downto 0);
+    rs2_cap_o      : out std_logic_vector(31 downto 0);             -- RS2 captured at issue
     instr_rep_o    : out std_logic_vector(7 downto 0);
     -- from the sequencer: next state and busy while in EXEC
     seq_next_i     : in  std_logic_vector(1 downto 0);
@@ -335,6 +336,7 @@ begin
   hvsize_o    <= v_hvsize;
   rs1_o       <= v_rs1;
   rs2_o       <= v_rs2;
+  rs2_cap_o   <= cap_rs2;
   rd_o        <= v_rd;
   hvclass_o   <= v_hvclass;
   instr_rep_o <= v_instr_rep;

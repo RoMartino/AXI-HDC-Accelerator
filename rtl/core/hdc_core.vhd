@@ -72,6 +72,7 @@ architecture rtl of hdc_core is
   signal rs1_bank, rs2_bank, rd_bank               : std_logic_vector(SPM_NUM-1 downto 0);
   signal rs1_dec, rs2_dec, rd_dec                  : std_logic_vector(SPM_NUM-1 downto 0);
   signal c_hvsize, c_rs1, c_rs2, c_rd, c_hvclass   : std_logic_vector(31 downto 0);
+  signal cap_rs2                                   : std_logic_vector(31 downto 0);
   signal c_instr_rep                               : std_logic_vector(7 downto 0);
   signal bundle_en, bind_en, sim_en, clip_en, perm_en, search_en : std_logic;
   signal seq_next                                  : std_logic_vector(1 downto 0);
@@ -114,6 +115,7 @@ begin
       hvsize_i => hvsize_i, rs1_i => rs1_i, rs2_i => rs2_i, rd_i => rd_i, hvclass_i => hvclass_i,
       instr_i => instr_i, instr_rep_i => instr_rep_i, rsize_i => rsize_i, wsize_i => wsize_i,
       hvsize_o => c_hvsize, rs1_o => c_rs1, rs2_o => c_rs2, rd_o => c_rd, hvclass_o => c_hvclass,
+      rs2_cap_o => cap_rs2,
       instr_rep_o => c_instr_rep,
       seq_next_i => seq_next, seq_busy_i => seq_busy,
       state_o => state, exec_o => exec, busy_o => busy, 
@@ -192,11 +194,15 @@ begin
       a_i => rdata0, b_i => rdata1, result_o => bundle_res, valid_o => bundle_wr, done_o => open,
       overflow_o => overflow_set_o);
 
+  -- CLIP takes N from the capture register itself, not from the operand view (P10): the view
+  -- is the register file in INIT, where the gate of the unit is closed (N gated to 0), and the
+  -- captured value in EXEC, so the unit sees the same N in every cycle, without the path from
+  -- the RS2 register of the register file through the view multiplexer to its comparators.
   u_fu_clip : entity work.hdc_fu_clip
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
       clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => clip_en, sel_i => clip_sel,
-      valid_i => clip_valid, last_i => '0', scalar_i => c_rs2,      -- N: RS2 captured at issue
+      valid_i => clip_valid, last_i => '0', scalar_i => cap_rs2,    -- N: RS2 captured at issue
       a_i => rdata0, b_i => rdata1, result_o => clip_res, valid_o => clip_wr, done_o => open);
 
   u_fu_sim : entity work.hdc_fu_sim
