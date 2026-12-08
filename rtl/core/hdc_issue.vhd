@@ -160,6 +160,10 @@ architecture rtl of hdc_issue is
   signal q_hvsize, q_rs1, q_rs2, q_rd, q_hvclass, q_wsize, q_rsize : std_logic_vector(31 downto 0)
     := (others => '0');
   signal p_cls_len : unsigned(39 downto 0) := (others => '0');
+  -- stage 1 also adds each operand offset to the footprints it can have (P10), so that stage 2
+  -- only compares: end = offset + footprint, per operand (RS1, RS2, RD)
+  type ends_t is array (0 to 2) of unsigned(39 downto 0);
+  signal p_end_hv, p_end_cnt, p_end_word, p_end_bw, p_end_br : ends_t := (others => (others => '0'));
   signal chk       : checks_t := (others => CHECK_OK);
   signal sel       : check_t;
 
@@ -179,6 +183,150 @@ architecture rtl of hdc_issue is
   -- The checks of rtl/regmap.yaml for the opcode of bit op (python/hdcref/isa.py is the same
   -- rules in Python): the first failing check in the order of the exc_code priority.
   function check_operands(op : natural;
+                          hvsize, rs1, rs2, rd, hvclass, wsize, rsize : std_logic_vector(31 downto 0);
+                          cls_len : unsigned(39 downto 0);
+                          end_hv, end_cnt, end_word, end_bw, end_br : ends_t) return check_t is
+    constant BANK_BYTES : unsigned(39 downto 0) := to_unsigned(2**ADDR_WIDTH, 40);
+    type role_t is (NONE, HV, COUNTERS, CLASSES, WORD, BUFFER_W, BUFFER_R);
+    type roles_t is array (0 to 2) of role_t;                         -- RS1, RS2, RD
+    type addrs_t is array (0 to 2) of std_logic_vector(31 downto 0);
+    type lens_t is array (0 to 2) of unsigned(39 downto 0);
+    constant OPERAND_OF : regmap_operands_t := (EXC_OPERAND_RS1, EXC_OPERAND_RS2, EXC_OPERAND_RD);
+    variable roles   : roles_t := (NONE, NONE, NONE);
+    variable size    : unsigned(31 downto 0) := unsigned(hvsize);
+    variable size_op : std_logic_vector(3 downto 0) := EXC_OPERAND_HVSIZE;
+    variable addrs   : addrs_t := (rs1, rs2, rd);
+    variable lens    : lens_t;
+    variable addr    : std_logic_vector(31 downto 0);
+    variable result  : check_t := CHECK_OK;
+
+    -- footprint in bytes of an operand of role r (no wrap-around: 40 bits)
+    function footprint(r : role_t) return unsigned is
+    begin
+      case r is
+        when HV       => return resize(unsigned(hvsize), 40);
+        when COUNTERS => return resize(unsigned(hvsize) * to_unsigned(COUNTER_BITS, 8), 40);
+        when CLASSES  => return cls_len;
+        when WORD     => return to_unsigned(4, 40);
+        when BUFFER_W => return resize(unsigned(wsize), 40);
+        when BUFFER_R => return resize(unsigned(rsize), 40);
+        when NONE     => return to_unsigned(0, 40);
+      end case;
+    end function;
+
+    function offset(a : std_logic_vector(31 downto 0)) return unsigned is
+    begin
+      return resize(unsigned(a(ADDR_WIDTH-1 downto 0)), 40);
+    end function;
+
+    -- offset of operand k (RS1, RS2, RD) + its footprint of role r: precomputed in stage 1,
+    -- except the SEARCH classes (their footprint HVCLASS * HVSIZE is itself a stage-1 register)
+    function role_end(k : natural; r : role_t) return unsigned is
+      variable a : std_logic_vector(31 downto 0);
+    begin
+      case k is
+        when 0      => a := rs1;
+        when 1      => a := rs2;
+        when others => a := rd;
+      end case;
+      case r is
+        when HV       => return end_hv(k);
+        when COUNTERS => return end_cnt(k);
+        when CLASSES  => return offset(a) + cls_len;
+        when WORD     => return end_word(k);
+        when BUFFER_W => return end_bw(k);
+        when BUFFER_R => return end_br(k);
+        when NONE     => return offset(a);
+      end case;
+    end function;
+
+    function same_bank(a, b : std_logic_vector(31 downto 0)) return boolean is
+    begin
+      return a(31 downto ADDR_WIDTH) = b(31 downto ADDR_WIDTH);
+    end function;
+
+    -- footprints [a, ea) and [b, eb), of lengths la and lb, share a byte
+    function overlap(a : std_logic_vector(31 downto 0); la, ea : unsigned;
+                     b : std_logic_vector(31 downto 0); lb, eb : unsigned) return boolean is
+    begin
+      return same_bank(a, b) and la /= 0 and lb /= 0 and offset(a) < eb and offset(b) < ea;
+    end function;
+
+    procedure raise(code, opnd : std_logic_vector) is
+    begin
+      if result.code = EXC_CODE_NONE then
+        result := (code => code, opnd => opnd);
+      end if;
+    end procedure;
+  begin
+    -- roles of RS1, RS2, RD and the size operand of the opcode (regmap.yaml, uses)
+    case op is
+      when OPCODE_BIND_BIT   => roles := (HV, HV, HV);
+      when OPCODE_BUNDLE_BIT => roles := (COUNTERS, HV, COUNTERS);
+      when OPCODE_CLIP_BIT   => roles := (COUNTERS, NONE, HV);
+      when OPCODE_PERM_BIT   => roles := (HV, NONE, HV);
+      when OPCODE_SIM_BIT    => roles := (HV, HV, WORD);
+      when OPCODE_SEARCH_BIT => roles := (HV, CLASSES, WORD);
+      when OPCODE_MEMLD_BIT  =>
+        roles   := (BUFFER_W, NONE, NONE);
+        size    := unsigned(wsize);
+        size_op := EXC_OPERAND_WSIZE;
+      when others            =>                                     -- MEMSTR
+        roles   := (BUFFER_R, NONE, NONE);
+        size    := unsigned(rsize);
+        size_op := EXC_OPERAND_RSIZE;
+    end case;
+    for k in 0 to 2 loop
+      lens(k) := footprint(roles(k));
+    end loop;
+    -- ILLEGAL_VECTOR_SIZE: zero, not a whole number of rows, or larger than a bank
+    if size = 0 or size(ROW_LSB-1 downto 0) /= (ROW_LSB-1 downto 0 => '0') or
+       resize(size, 40) > BANK_BYTES then
+      raise(EXC_CODE_ILLEGAL_VECTOR_SIZE, size_op);
+    end if;
+    -- ILLEGAL_ADDRESS: an address operand outside the banks or not aligned to the row
+    for k in 0 to 2 loop
+      addr := addrs(k);
+      if roles(k) /= NONE and (unsigned(addr(31 downto ADDR_WIDTH)) > SPM_NUM - 1 or
+                               addr(ROW_LSB-1 downto 0) /= (ROW_LSB-1 downto 0 => '0')) then
+        raise(EXC_CODE_ILLEGAL_ADDRESS, OPERAND_OF(k));
+      end if;
+    end loop;
+    -- SCRATCHPAD_OVERFLOW: a footprint beyond the end of its bank
+    for k in 0 to 2 loop
+      if roles(k) /= NONE and role_end(k, roles(k)) > BANK_BYTES then
+        raise(EXC_CODE_SCRATCHPAD_OVERFLOW, OPERAND_OF(k));
+      end if;
+    end loop;
+    -- ILLEGAL_OPERAND: CLIP with N >= 2**CB (N does not fit a counter), SEARCH over no class
+    if op = OPCODE_CLIP_BIT and not fits_counter(rs2) then
+      raise(EXC_CODE_ILLEGAL_OPERAND, EXC_OPERAND_RS2);
+    end if;
+    if roles(1) = CLASSES and unsigned(hvclass) = 0 then
+      raise(EXC_CODE_ILLEGAL_OPERAND, EXC_OPERAND_HVCLASS);
+    end if;
+    -- READ_SAME_SCRATCHPAD: the two sources in one bank
+    if roles(1) /= NONE and same_bank(rs1, rs2) then
+      raise(EXC_CODE_READ_SAME_SCRATCHPAD, EXC_OPERAND_RS2);
+    end if;
+    -- WRITE_SAME_SCRATCHPAD: RD overlaps a source, except the allowed exact aliases
+    if roles(2) /= NONE then
+      for k in 0 to 1 loop
+        if roles(k) /= NONE and overlap(rd, lens(2), role_end(2, roles(2)),
+                                        addrs(k), lens(k), role_end(k, roles(k))) and
+           not (rd = addrs(k) and (op = OPCODE_BIND_BIT or op = OPCODE_SIM_BIT or
+                                   op = OPCODE_SEARCH_BIT or (op = OPCODE_BUNDLE_BIT and k = 0))) then
+          raise(EXC_CODE_WRITE_SAME_SCRATCHPAD, EXC_OPERAND_RD);
+        end if;
+      end loop;
+    end if;
+    return result;
+  end function;
+
+  -- TEMPORARY (equivalence check): the function as it was before P10, simulation only
+  -- The checks of rtl/regmap.yaml for the opcode of bit op (python/hdcref/isa.py is the same
+  -- rules in Python): the first failing check in the order of the exc_code priority.
+  function check_operands_ref(op : natural;
                           hvsize, rs1, rs2, rd, hvclass, wsize, rsize : std_logic_vector(31 downto 0);
                           cls_len : unsigned(39 downto 0)) return check_t is
     constant BANK_BYTES : unsigned(39 downto 0) := to_unsigned(2**ADDR_WIDTH, 40);
@@ -415,8 +563,12 @@ begin
   ---------------------------------------------------------------------------------------------
   precheck : process (clk_i)
     constant BANK_BYTES : unsigned(39 downto 0) := to_unsigned(2**ADDR_WIDTH, 40);
+    variable offs : ends_t;
   begin
     if rising_edge(clk_i) then
+      offs(0) := resize(unsigned(rs1_i(ADDR_WIDTH-1 downto 0)), 40);
+      offs(1) := resize(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), 40);
+      offs(2) := resize(unsigned(rd_i(ADDR_WIDTH-1 downto 0)), 40);
       -- stage 1: the operands, and the footprint of the SEARCH classes (HVCLASS * HVSIZE)
       p_hvsize  <= hvsize_i;
       p_rs1     <= rs1_i;
@@ -431,10 +583,24 @@ begin
         p_cls_len <= resize(unsigned(hvclass_i(CLASS_W-1 downto 0)) *
                             unsigned(hvsize_i(ADDR_WIDTH downto 0)), 40);
       end if;
+      -- the operand ends, offset + footprint (the footprints of check_operands)
+      for k in 0 to 2 loop
+        p_end_hv(k)   <= offs(k) + resize(unsigned(hvsize_i), 40);
+        p_end_cnt(k)  <= offs(k) + resize(unsigned(hvsize_i) * to_unsigned(COUNTER_BITS, 8), 40);
+        p_end_word(k) <= offs(k) + 4;
+        p_end_bw(k)   <= offs(k) + resize(unsigned(wsize_i), 40);
+        p_end_br(k)   <= offs(k) + resize(unsigned(rsize_i), 40);
+      end loop;
       -- stage 2: the outcome for each opcode
       for op in 0 to OPCODE_WIDTH-1 loop
         chk(op) <= check_operands(op, p_hvsize, p_rs1, p_rs2, p_rd, p_hvclass, p_wsize, p_rsize,
-                                  p_cls_len);
+                                  p_cls_len, p_end_hv, p_end_cnt, p_end_word, p_end_bw, p_end_br);
+        -- TEMPORARY: the same outcome as before P10 (simulation only)
+        assert check_operands(op, p_hvsize, p_rs1, p_rs2, p_rd, p_hvclass, p_wsize, p_rsize,
+                              p_cls_len, p_end_hv, p_end_cnt, p_end_word, p_end_bw, p_end_br) =
+               check_operands_ref(op, p_hvsize, p_rs1, p_rs2, p_rd, p_hvclass, p_wsize, p_rsize,
+                                  p_cls_len)
+          report "hdc_issue: precheck differs from the reference" severity failure;
       end loop;
       -- for the assertion: the operands the outcome was computed from
       q_hvsize  <= p_hvsize;
