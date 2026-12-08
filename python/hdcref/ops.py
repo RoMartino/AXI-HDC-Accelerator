@@ -55,7 +55,7 @@ WORD_BITS = 32
 """Width of a scratchpad word and of every ``uint32`` element of an HV."""
 
 SUPPORTED_COUNTER_BITS = (4, 8, 16, 32)
-"""Counter widths modelled. The v2 RTL guarantees 4, 8 and 16; 32 only if its tests pass."""
+"""Counter widths modelled; the v2 RTL accepts all four (32 since P4.3, after its matrix)."""
 
 SUPPORTED_SIMD = (1, 2, 4, 8, 16, 32)
 """Row widths (in 32-bit words) modelled: powers of two up to 32."""

@@ -2,9 +2,10 @@
 <!-- Copyright (c) 2025-2026 Rocco Martino -->
 # Verification
 
-**Status: draft (work package P2).** This page describes the RTL simulation environment and
-what it shows about the v1 RTL in `hdl/`. The sections on xsim, the v2 RTL, the C++ library
-and the board are filled in by later work packages (list at the end).
+**Status: draft (work packages P2 to P4.4).** This page describes the RTL simulation environment,
+what it shows about the v1 RTL in `hdl/` and about the v2 RTL in `rtl/` (sections 12 to 15: BSC
+algebra, control contract, configuration matrix, xsim). The sections on the C++ library and the
+board are filled in by later work packages (list at the end).
 
 ## 1. The idea in one paragraph
 
@@ -51,8 +52,15 @@ make -C sim contract RTL=v2          # the v2 control contract on the top level 
 make -C sim regs RTL=v2              # unit tests of the register file (section 13)
 make -C sim e2e RTL=v2               # Iris end to end, RTL = hdcref bit by bit (section 13.1)
 make -C sim structure                # no v1 leftovers in rtl/ (P4.2.10)
-make -C sim generics                 # the elaboration checks of the generics (P4.2.9)
+make -C sim generics                 # the elaboration checks of the generics (P4.2.9, P4.3)
+make -C sim cycles RTL=v2            # cycles per instruction = the formulas (section 14.2)
+make -C sim -j3 matrix-v2 RTL=v2 CASES=1000   # every v2 suite on the v2 matrix (section 14)
+make -C sim xsim RTL=v2              # smoke + bsc replayed on xsim, rtl/ (section 15)
+make -C sim xsim-netlist RTL=v2      # the same on the post-synthesis netlist (section 15)
 ```
+
+`<suite>@s<SIMD>_cb<CB>_aw<AW>` runs one suite on one configuration, for example
+`make -C sim bsc@s8_cb32_aw20 RTL=v2`.
 
 Parameters: `SIMD` (16), `CB` = COUNTER_BITS (16), `AW` = ADDR_WIDTH (16), `SPM_NUM` (4),
 `SEED` (1, the cocotb random seed), `CASES` (200 random cases per operation), `RTL` (`v1` =
@@ -72,8 +80,10 @@ run name and in the log.
 
 | Suite | Configurations |
 |---|---|
-| smoke, char, bugs, golden | SIMD {4, 8, 16, 32} x CB {4, 8, 16} x AW 16, plus AW 20 with SIMD 16 and CB {4, 8, 16} (15) |
-| unit | SIMD {4, 8, 16, 32} x CB {4, 8, 16} (12; the units do not depend on AW) |
+| v1 (`hdl/`, `make full`): smoke, char, bugs, golden | SIMD {4, 8, 16, 32} x CB {4, 8, 16} x AW 16, plus AW 20 with SIMD 16 and CB {4, 8, 16} (15) |
+| v1: unit | SIMD {4, 8, 16, 32} x CB {4, 8, 16} (12; the units do not depend on AW) |
+| v2 (`rtl/`, `make matrix-v2 RTL=v2`, P4.3): bsc, e2e, cycles, regs, smoke, contract, bugs, golden, char | SIMD {4, 8, 16, 32} x CB {4, 8, 16, 32} x AW {16, 20} (32) |
+| v2: unit (FU) | SIMD {4, 8, 16, 32} x CB {4, 8, 16, 32} x AW 16 (16; the units have no AW generic) |
 
 SPM_NUM is 4 everywhere (the deployed value). The clock period is 11 ns (90.909 MHz, FCLK0 of
 the Zybo design); both v1 clock ports get the same clock, as in the V9 block design.
@@ -547,14 +557,150 @@ seed 1; with CB = 4 each class trains on its first 15 samples (a counter holds 1
 SIMD 4/CB 4 (45 training samples) 28/30 = 93.3 %, SIMD 16/CB 16 (120) 27/30 = 90.0 %, the RTL
 equal to `hdcref` sample by sample (v1 on the V9 board: 3.3 %, audit, because of pi).
 
-## 14. To be completed
+## 14. The v2 configuration matrix (P4.3)
 
-* The full configuration matrix of v2 with 1000 random cases per operation and the cycle
-  formulas checked against `docs/microarchitecture.md` section 12: P4.3.
-* xsim: the same top-level regression on the Zybo configuration, and the post-synthesis netlist
-  on a subset (design spec 10.3).
-* Top-level random valid/ready and backpressure on stores, exceptions with codes and recovery,
-  1000 cases per operation: on v2 (design spec 10.2).
+`make -C sim -j3 matrix-v2 RTL=v2 CASES=1000` runs every v2 suite on SIMD {4, 8, 16, 32} x
+COUNTER_BITS {4, 8, 16, 32} x ADDR_WIDTH {16, 20} (32 configurations; SPM_NUM 4, performance
+counters on): bsc, e2e (Iris), cycles, regs, smoke, contract, bugs, golden, char, and the unit
+tests of the five functional units on the 16 AW 16 configurations (the units have no AW
+generic). Order: the BSC algebra and Iris first (the user ruling of 7 December), the long
+characterisation last.
+
+### 14.1 What the suites check on v2 (design spec 10.2)
+
+| Requirement | Where |
+|---|---|
+| >= 1000 random cases per operation and configuration | char with `CASES=1000`: 1000 cases of each of the six compute operations, 1000 mixed instructions, against `hdcref` over whole scratchpad spans (results, sources, guard rows) |
+| random valid/ready and backpressure | char on v2: every batch loads and reads back its spans with TVALID bubbles and TREADY backpressure, probability 0, 0.1 or 0.3 each, drawn per batch; contract: transfers with bubbles and backpressure, whole-bank transfers, TLAST mismatches |
+| sequences without reset | `V2Protocol` never resets; char mixed sequence; BSC class 0 after another instruction |
+| allowed and forbidden aliases | char (exact aliases of BIND, BUNDLE, SIM, SEARCH); contract `allowed_aliases_run`, `random_exceptions` (`CASES` = 1000 random operand sets, each for a random one of the eight opcodes, against `hdcref.isa`, overlaps included; every outcome is seen) |
+| every exception, with code and recovery | contract `exceptions`, `random_exceptions`, `first_exception_kept`, `illegal_instruction`, `clip_n_range` |
+| cycles = formulas | cycles (section 14.2) and `check_cycles.py` after char |
+| BSC rules | bsc (21 tests, section 12) |
+| end to end | e2e: Iris, RTL = `hdcref` sample by sample |
+
+On v2 the characterisation lifts the restrictions that only avoided v1 defects: CLIP with the
+counters in any bank (bank 0 included) and any N < 2^CB, PERM with R >= 1 and any 32-bit k
+(k >= R in about a third of the cases: R, R + 1, multiples of R plus an offset, 2^32 - 1,
+random), SEARCH with R >= 1.
+
+### 14.2 Cycles per instruction (`sim/top/test_cycles.py`, `sim/scripts/check_cycles.py`)
+
+The formulas of `docs/microarchitecture.md` section 12 are in `sim/cocotb/hdc_tb/cycles.py`:
+BIND R + 5, BUNDLE and CLIP R·CB + 5, PERM R + 4 (k < R) and R + 4 + 33 (k >= R), SIM R + 7,
+SEARCH R·C + 8, an instruction that raises at issue 1 (ILLEGAL_INSTRUCTION, raised by the
+register file, 0). Two checks use them on every configuration:
+
+* `make cycles`: for every compute instruction, the length of the `busy_o` pulse (from its
+  rising to its falling edge, a whole number of clock periods) and the increment of its
+  PERF_* counter must both equal the formula; R from 1 to a whole bank (BIND, PERM, SIM: R =
+  2^AW / (4·SIMD), up to 65536 rows at SIMD 4 / AW 20; BUNDLE, CLIP: R·CB = a whole bank of
+  counter rows; SEARCH: R·C = a whole bank with C = 1 and with R = 1), 15 small values and 6
+  random values up to 1024; PERM with k = 0, R − 1, R, R + 1, 2R, multiples of R plus an
+  offset, 2^32 − 1 and random k >= R; operands in random banks and rows, RD aliased where the
+  ISA allows it; one exception per opcode (unaligned RD).
+* `check_cycles.py`, run by `make char RTL=v2`: every (operation, D[, C][, k >= R]) point the
+  characterisation measured over its random cases must have exactly one busy-cycle count, the
+  one of the formula. The timing therefore depends on the opcode, R, CB, C and k >= R only,
+  never on the data, the banks, the rows or the aliases.
+
+### 14.3 Generics (`make generics`)
+
+Every configuration of the matrix is legal: `ADDR_WIDTH >= log2(4·SIMD·CB)` (at most 12, for
+SIMD 32 / CB 32), `ADDR_WIDTH + log2(SPM_NUM) <= 32`, `2·ADDR_WIDTH − log2(4·SIMD) <= 37` (36 at
+SIMD 4 / AW 20, the tightest). There is no illegal combination inside the matrix; the matrix
+runs show that each one elaborates and works. `make generics` checks the nearest illegal
+neighbours stop on their own assertion message: COUNTER_BITS 2, 5, 64; ADDR_WIDTH one below its
+lower bound (SIMD 4 / CB 4 / AW 5, SIMD 32 / CB 16 / AW 10, SIMD 32 / CB 32 / AW 11) next to the
+legal AW 6, 11, 12; the 40-bit bound on both sides at AW 20 (SIMD 2: 37, runs; SIMD 1: 38,
+stops). The neighbours of that bound at AW 21 to 23 are not elaborated: GHDL allocates the four
+banks before the assertion runs (about 10 GB of memory per MiB of bank; 28 GB measured at AW 22
+before it was stopped).
+
+### 14.4 COUNTER_BITS = 32
+
+The design spec allows COUNTER_BITS = 32 "if the tests pass"; P4.2 left it out of the generic
+check. Running the matrix at CB 32 found two defects, both latent behind that check (each fixed
+in its own commit with a test, `docs/piani/axi-v2/P4.3-report.md` in the project notes):
+
+* `hdc_fu_clip` compared each counter with floor(N/2) on 31 bits: at CB 32 bit 31 of the
+  counter was dropped (counter 2^31, N = 0 gave 0). Unit test `test_clip_top_counters`.
+* `hdc_issue` checked N < 2^CB as `unsigned(rs2(31 downto COUNTER_BITS)) /= 0`: at CB 32 the
+  slice is null and numeric_std's `/=` returns TRUE for a null argument, so every CLIP raised
+  ILLEGAL_OPERAND. Covered by `test_contract_clip_n_range` and the BSC CLIP rules at CB 32.
+
+With both fixed, the generic check accepts 4, 8, 16 and 32. The tests where N >= 2^CB matters
+are written so that they hold at CB 32 (no 32-bit N reaches 2^32: `clip_n_range` checks that
+N = 2^32 − 1 runs; `A10_clip_threshold_truncated` has nothing to check and says so). The golden
+vectors of P1 have no CB 32 BUNDLE/CLIP files (`hdcref.vectors.COUNTER_BITS` is (4, 8, 16)): at
+CB 32 the golden test covers BIND, PERM, SIM and SEARCH; BUNDLE and CLIP at CB 32 are checked
+against `hdcref` by char, bsc and e2e.
+
+### 14.5 Results
+
+Full matrix on commit `a58ad9d` (RTL of `645be27`), seed 1, `CASES=1000`, 8 December 2026:
+**4960 tests in 368 result files, 0 failed** (704 skipped: the FU module registers the tests of
+all five units and each unit run skips the other units' tests, as in P4.2); 4 h 28 min with 3
+parallel jobs on a shared 8-core PC (46 620 s of CPU).
+
+| Suite | Configurations | Tests | Result |
+|---|---|---|---|
+| bsc (BSC algebra) | 32 | 672 | all pass, no expected failure |
+| e2e (Iris, RTL = `hdcref` sample by sample) | 32 | 32 | all pass: CB 4 28/30 (45 training samples), CB 8, 16, 32 27/30 (120) |
+| cycles | 32 | 224 | all pass: 9336 measured points, 4120 of them PERM with k >= R |
+| regs | 32 | 416 | all pass |
+| smoke | 32 | 128 | all pass |
+| contract (`random_exceptions` with 1000 operand sets) | 32 | 736 | all pass |
+| bugs (audit reproductions, none expected to fail on v2) | 32 | 1440 | all pass |
+| golden (P1 vectors) | 32 | 32 | all pass: 357-758 vector cases per configuration, 18 528 in all |
+| char (1000 cases per operation, 1000 mixed) | 32 | 384 | all pass; `check_cycles.py`: 7801 (operation, D) points, each on its formula |
+| FU (five units) | 16 | 896 (192 run) | all pass |
+
+`make generics`: every check passes (section 14.3). GHDL `-Wall` lint clean at SIMD 16/CB 32 and
+SIMD 4/CB 4/AW 20. `make structure` clean; `hdl/` identical to `v1.0.0`.
+
+Before the CB 32 work (RTL of `bab7752`, CB {4, 8, 16}, 24 configurations) bsc and e2e had
+already passed on every configuration (24/24 each).
+
+## 15. xsim (P4.4)
+
+cocotb 1.9 does not support the Vivado simulator, so the top-level suites cannot run on xsim
+directly. They are recorded on GHDL and replayed:
+
+* `TRACE=1` (`sim/cocotb/hdc_tb/trace.py`) records the pins of `hdc_accel_top` during a GHDL
+  run: every input at the end of each time step in which one changed (`I` lines) and every
+  output at every falling clock edge (`O` lines), bit by bit, times in units of 100 ps.
+* `sim/xsim/hdc_replay_tb.vhd` applies the inputs at the same times (the clock first, the other
+  inputs one delta cycle later, because cocotb writes after the design has sampled the edge)
+  and checks every output 1 ns after each recorded falling edge. Data that AXI marks as not
+  valid are masked (BRESP without BVALID, RDATA/RRESP without RVALID, TDATA/TLAST without
+  TVALID), and so are the outputs before the first rising edge under the AXI reset (power-up
+  values: GHDL and xsim resolve the metavalues of numeric_std differently there).
+* `sim/xsim/run_xsim.sh rtl|netlist|ghdl <trace>`: `rtl/` compiled with `xvhdl --2008`; the
+  functional netlist of an out-of-context synthesis on the xc7z020 (`synth_netlist.tcl`,
+  `write_vhdl -mode funcsim`, UNISIM library); or GHDL, as a self-check of the replay.
+* `make -C sim xsim RTL=v2` and `make -C sim xsim-netlist RTL=v2` record smoke and bsc on the
+  configuration of the run (default: the Zybo one) and replay them.
+
+Results, 8 December 2026, Vivado 2022.1 (RTL of `645be27`), on the Zybo configuration and on
+SIMD 4 / CB 4 / AW 16:
+
+| Configuration | Trace | Cycles | Output checks | GHDL replay | xsim, `rtl/` | xsim, post-synthesis netlist |
+|---|---|---|---|---|---|---|
+| SIMD 16, CB 16, AW 16 | smoke (4 tests) | 2 427 | 25 251 | pass | pass (9 s) | pass (57 s with the compilation) |
+| SIMD 16, CB 16, AW 16 | bsc (21 tests) | 30 093 | 314 190 | pass (30 s) | pass (11 s) | pass (2 min 18 s) |
+| SIMD 4, CB 4, AW 16 | smoke | 2 283 | 23 739 | — | pass (9 s) | pass (36 s) |
+| SIMD 4, CB 4, AW 16 | bsc | 30 705 | 320 634 | — | pass (10 s) | pass (63 s) |
+
+The netlists (SIMD 16/CB 16: 14 630 LUT, 9 107 FF, 64 BRAM; SIMD 4/CB 4: 5 425 LUT, 3 558 FF, 64
+BRAM; both synthesised with 0 errors and 0 critical warnings) give the same outputs as `rtl/`
+on GHDL at every falling edge of every trace. Self-check: a
+trace with one RDATA bit flipped fails the replay on xsim (one mismatch reported, with its line
+and time). Not covered: the other suites (their traces are longer but the mechanism is the same,
+`XSIM_SUITES=...`), the other configurations, simulation after place and route or with delays.
+
+## 16. To be completed
+
 * C++ library tests and the hdcref <-> C++ parity (`sw/tests`), including the order in which
   bulk sub-cases draw their inputs (contract of `hdcref.vectors`), and the dataset tests that
   run only with the dataset cache: P9.3.
