@@ -112,10 +112,10 @@ mark_timing = if grep -q '^ALLOWED' $(TIMING_OK); then cp $(TIMING_OK) $(1)/TIMI
 
 .PHONY: help ip project synth impl bitstream xsa reports check check-ps7 \
         check-timing check-warnings compare-v9 bd-check boot bitbin all index \
-        ps7-tcl test clean
+        paths ps7-tcl test clean
 
 help:
-	@echo "Targets: ip project synth impl reports bitstream xsa check boot all bd-check index ps7-tcl test clean"
+	@echo "Targets: ip project synth impl reports bitstream xsa check boot all bd-check index paths ps7-tcl test clean"
 	@echo "Variables: RTL=$(RTL) SIMD=$(SIMD) CB=$(CB) AW=$(AW) PROFILE=$(PROFILE) THREADS=$(THREADS)"
 	@echo "           IMPL_STRATEGY=$(IMPL_STRATEGY) POST_ROUTE_PHYS_OPT=$(POST_ROUTE_PHYS_OPT) ALLOW_TIMING_FAILURE=$(ALLOW_TIMING_FAILURE)"
 	@echo "Output: $(OUT)"
@@ -245,6 +245,11 @@ $(OUT)/boot/BOOT.BIN: $(BIT) $(TIMING_OK) $(REPO)/scripts/release/make_bootbin.s
 	VIVADO_SETTINGS=$(VIVADO_SETTINGS) $(REPO)/scripts/release/make_bootbin.sh \
 	  --ref $(V9_BOOTBIN) --bit $(BIT) --out $(OUT)/boot
 	@$(call mark_timing,$(OUT)/boot)
+
+# Setup paths by region (accelerator / rest of the platform), for timing work:
+# reports/paths_by_region.tsv and reports/paths_lt_1ns.tsv (not part of all).
+paths: $(OUT)/.impl.done
+	$(call vivado,$(OUT),$(LOGS)/paths.log,$(BOARD_DIR)/tcl/paths.tcl,$(TCLARGS))
 
 # ---- Index of the builds ------------------------------------------------------
 # build/INDEX.md: configuration, commit, timing, resources, power and SHA-256
