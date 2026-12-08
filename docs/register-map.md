@@ -123,7 +123,9 @@ response of `INSTR` sees either `busy` = 1 or the outcome of that instruction (`
 the next read sees `busy` = 0 and the flags cleared.
 
 Every accepted instruction ends with exactly one of `done` or `error`. A write to `INSTR`
-while `busy` = 1 sets `rejected` and is otherwise ignored; a correct driver never does it.
+while `busy` = 1, or while the core is held in reset (`rst_ni` low, the two cycles of its
+release, the cycle after a soft reset), sets `rejected` and is otherwise ignored: the
+instruction is not accepted; a correct driver never does it.
 
 ## Exceptions
 
@@ -140,8 +142,8 @@ value reports `EXC_INFO.opcode` = 0 and leaves the read value of `INSTR` unchang
 
 ## Recovery and diagnostics
 
-* An instruction that stays busy much longer than its cycle count (the formulas will be in
-  `docs/microarchitecture.md`, added with the v2 RTL) is recovered by writing 1 to
+* An instruction that stays busy much longer than its cycle count (the formulas are in
+  `docs/microarchitecture.md`, section 12) is recovered by writing 1 to
   `CONTROL.soft_reset`; the core needs no other reset. `INSTR` (read) tells which
   instruction was running and the performance counter of its type tells for how long.
 * A MEMLD waits for its data: if the DMA was never started it stays busy until a soft reset.
@@ -529,7 +531,7 @@ State of the core. busy is live; the other bits are sticky flags: set by the har
 | 1 | `done` | W1C | 0 | clear | An instruction completed without exception. |
 | 2 | `error` | W1C | 0 | clear | An instruction raised an exception (EXC_CODE, EXC_INFO). The instruction had no effect (except a MEMLD ended by TLAST_MISMATCH, which wrote the beats it received) and is discarded: it never runs later. The core is idle and accepts the next instruction without a reset. Read EXC_CODE and EXC_INFO before clearing this flag: clearing it clears them too. While it is 1, a further exception is not recorded in EXC_CODE and EXC_INFO (they keep the first one). |
 | 3 | `overflow` | W1C | 0 | clear | A BUNDLE wrapped at least one counter (the wrap modulo 2^COUNTER_BITS is the defined result). |
-| 4 | `rejected` | W1C | 0 | clear | INSTR was written while busy. That write was discarded; the running instruction is not affected. |
+| 4 | `rejected` | W1C | 0 | clear | INSTR was written while busy, or while the core was held in reset (rst_ni low, the two cycles of its release, the cycle after a soft reset). That write was discarded and the instruction not accepted (no done or error follows); a running instruction is not affected. |
 
 Other bits are reserved: they read 0 and writes to them are ignored.
 

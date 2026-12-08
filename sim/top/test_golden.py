@@ -33,6 +33,8 @@ from typing import Dict, Iterator, List, Tuple
 import cocotb
 import numpy as np
 from hdc_tb import Allocator, HdcEnv, Mismatch
+from hdc_tb.bugs import expected_to_fail, pending_output
+from hdcref import regmap as rm
 from hdcref import vectors
 
 REPO = Path(os.environ.get("HDC_REPO") or Path(__file__).resolve().parents[2])
@@ -80,17 +82,25 @@ def items(env: HdcEnv, vf, skipped: Dict[str, int]) -> Iterator[Item]:
 
 
 def v1_unsafe(env: HdcEnv, op: str, params: Dict[str, int], expected, d: int) -> str:
-    """Why a case is outside the v1 safe conditions ('' if it is inside)."""
+    """Why a case is outside the v1 safe conditions ('' if it is inside).
+
+    A reason applies only while the RTL under test still has the defect behind it, that is
+    while its bug reproduction is still an expected failure there (``hdc_tb.bugs``).
+    """
     if env.protocol.name != "v1safe":
         return ""
     rows = d // env.cfg.row_bits
-    if op == "permute" and (params["k"] >= rows or rows < 2):
-        return "PERM k >= R (A.7)" if rows >= 2 else "PERM R = 1 (AS1)"
-    if op == "search" and rows < 2:
+    if op == "permute" and params["k"] >= rows and rows >= 2 and \
+            expected_to_fail("test_bug_A7_perm_k_ge_r"):
+        return "PERM k >= R (A.7)"
+    if op == "permute" and rows < 2 and expected_to_fail("test_bug_AS1_perm_single_row"):
+        return "PERM R = 1 (AS1)"
+    if op == "search" and rows < 2 and expected_to_fail("test_bug_N2_search_single_row"):
         return "SEARCH R = 1 (N2)"
-    if op == "search" and int(expected["distance"]) >= 8192:
+    if op == "search" and int(expected["distance"]) >= 8192 and \
+            expected_to_fail("test_bug_A2_search_d_over_8192"):
         return "SEARCH minimum distance >= 8192 (A.2)"
-    if op == "clip":
+    if op == "clip" and expected_to_fail("test_bug_A3_false_exception_clip_scalar"):
         # v1 checks the scalar N like an address (exception_ctrl.vhd:145-213): its "bank"
         # must exist and differ from the counters' bank (1 here), and N + HVSIZE must not
         # cross the end of that bank.
@@ -161,6 +171,11 @@ async def check_status_outputs(env: HdcEnv, where: str, op: str, expected,
     st = await env.status()
     if st is None:
         key = f"{op.upper()} {names[op]} (no status register on v1)"
+        unobserved[key] = unobserved.get(key, 0) + 1
+        return
+    await env.write_reg(rm.STATUS, rm.BY_NAME["STATUS"].w1c_mask)     # sticky flags
+    if pending_output(f"{op} {names[op]}"):
+        key = f"{op.upper()} {names[op]} (not in this RTL yet)"
         unobserved[key] = unobserved.get(key, 0) + 1
         return
     if op == "bundle" and bool(st.overflow) != bool(expected["overflow"]):

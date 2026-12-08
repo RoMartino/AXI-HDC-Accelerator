@@ -2,7 +2,9 @@
 -- Copyright (c) 2025-2026 Rocco Martino
 --
 -- CLIP functional unit: one result bit per counter, '1' if the counter is greater than the
--- threshold floor(N/2), N = scalar_i (v1 truncates the threshold to CB bits, audit A.10).
+-- threshold floor(N/2), N = scalar_i (the operand captured at issue). The compare is exact for
+-- every N (v1 truncated the threshold to CB bits, audit A.10); the issue stage raises
+-- ILLEGAL_OPERAND for N >= 2**CB, so the core only ever runs N < 2**CB (P4.2.7).
 --
 -- Every counter row gives SIMD*32/CB result bits; after CB counter rows the output register
 -- holds one full hypervector row and valid_o asks the sequencer to write it. The new bits
@@ -30,14 +32,12 @@ entity hdc_fu_clip is
     sel_i       : in  std_logic;
     valid_i     : in  std_logic;
     last_i      : in  std_logic;                               -- unused in P3
-    scalar_i    : in  std_logic_vector(31 downto 0);           -- N (P3: the live RS2 register)
+    scalar_i    : in  std_logic_vector(31 downto 0);           -- N, number of bundled HVs
     a_i         : in  std_logic_vector(32*SIMD-1 downto 0);    -- counter row (rs1)
     b_i         : in  std_logic_vector(32*SIMD-1 downto 0);    -- unused
     result_o    : out std_logic_vector(32*SIMD-1 downto 0);    -- hypervector row
     valid_o     : out std_logic;
-    done_o      : out std_logic;
-    v1_stall_i  : in  std_logic;
-    v1_replay_i : in  std_logic
+    done_o      : out std_logic
   );
 end entity;
 
@@ -78,21 +78,20 @@ begin
   counters <= a_i      when sel_i = '1' else (others => '0');
   n        <= scalar_i when sel_i = '1' else (others => '0');
 
-  do_step <= '1' when (v1_stall_i = '0' and en_i = '1' and (valid_i = '1' or v1_replay_i = '1'))
-             else '0';
+  do_step <= '1' when en_i = '1' and valid_i = '1' else '0';
 
   compare : process (all)
-    variable thr : unsigned(COUNTER_BITS-1 downto 0);
+    variable thr : unsigned(30 downto 0);
     variable blk : std_logic_vector(BLOCK_W-1 downto 0);
     variable idx : integer;
     variable c   : unsigned(COUNTER_BITS-1 downto 0);
   begin
-    thr := resize(unsigned(n(31 downto 1)), COUNTER_BITS);     -- floor(N/2), truncated to CB bits
+    thr := unsigned(n(31 downto 1));                           -- floor(N/2), all its bits
     idx := 0;
     for i in 0 to SIMD-1 loop
       for k in 0 to CN-1 loop
         c := unsigned(counters(32*i + COUNTER_BITS*(k+1) - 1 downto 32*i + COUNTER_BITS*k));
-        if c <= thr then
+        if resize(c, 31) <= thr then
           blk(idx) := '0';
         else
           blk(idx) := '1';

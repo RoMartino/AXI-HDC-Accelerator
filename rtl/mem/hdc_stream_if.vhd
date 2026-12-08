@@ -2,20 +2,36 @@
 -- Copyright (c) 2025-2026 Rocco Martino
 --
 -- The two stream engines: MEMLD (AXI4-Stream in -> scratchpad) and MEMSTR (scratchpad ->
--- AXI4-Stream out). One row per beat.
+-- AXI4-Stream out). One row per beat. A transfer is an instruction: it starts when the core
+-- accepts it (start_i, with the operands captured at issue: bank, address, bytes) and the core
+-- stays busy until busy_o falls.
 --
--- Port of the DMA part of hdl/HDC_Scratchpad_Memory_Interface.vhd (lines 173-311, 356-375,
--- 418-439, 482-487) with the same behaviour cycle by cycle, defects included (they are fixed
--- one by one in P4):
---   * a transfer starts on the opcode pulse with the address, size and bank of that cycle,
---     but in the start cycle the engine still uses the bank of the previous transfer (A.4);
---   * MEMLD counts the beats with TVALID, not with TVALID and TREADY (A.4); TLAST ends it
---     early and leaves the beat counter full (board-lab finding);
---   * MEMSTR reads one row ahead whatever TREADY does, so backpressure loses data (A.5).
+-- MEMLD:
+--   * TREADY is high exactly while the transfer runs (registered state of this transfer, never
+--     the bank of the previous one: audit A.4);
+--   * a beat counts when TVALID and TREADY are both high (A.4: v1 counted TVALID alone);
+--   * every accepted beat is registered and written one cycle later (data, address and enable
+--     come from registers: the stream never drives the RAMs combinationally);
+--   * the transfer ends at the first of the last declared beat (WSIZE) and a beat with TLAST;
+--     if they do not coincide, tlast_error_o is high when busy_o falls (TLAST_MISMATCH): the
+--     beats received are written, the beats after WSIZE of a longer packet stay in the stream.
+--
+-- MEMSTR:
+--   * rows are read ahead into a 3-entry output FIFO (one cycle of RAM latency); a read is
+--     issued only when the FIFO has room for it, so TDATA and TLAST stay stable while TVALID is
+--     high and TREADY low (A.5: v1 read one row ahead whatever TREADY did and lost rows);
+--   * TVALID, TDATA, TLAST come from registers; TLAST is on the last beat;
+--   * the transfer ends when the last beat has been accepted.
+--
+-- Both engines restart their counters at every start (v1 kept the MEMLD beat counter after a
+-- packet that ended on TLAST, so the next load of the same size ended at once). Port of the
+-- DMA part of hdl/HDC_Scratchpad_Memory_Interface.vhd, rewritten in P4.2.5.
 
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+
+use work.hdc_pkg.all;
 
 entity hdc_stream_if is
   generic (
@@ -26,18 +42,20 @@ entity hdc_stream_if is
   port (
     clk_i           : in  std_logic;
     rst_ni          : in  std_logic;
-    -- transfer command (from hdc_issue; combinational from the registers, as in v1)
-    start_i         : in  std_logic;                                -- opcode pulse of MEMLD or MEMSTR
+    -- transfer command (from hdc_issue, the cycle an instruction is accepted)
+    start_i         : in  std_logic;                                -- accepted MEMLD or MEMSTR
     rd_i            : in  std_logic;                                -- MEMSTR
     rd_addr_i       : in  std_logic_vector(ADDR_WIDTH-1 downto 0);
     rd_sel_i        : in  std_logic_vector(SPM_NUM-1 downto 0);
-    rd_size_i       : in  std_logic_vector(ADDR_WIDTH-1 downto 0);  -- bytes
+    rd_size_i       : in  std_logic_vector(ADDR_WIDTH downto 0);    -- bytes, whole rows, <= bank
     wr_i            : in  std_logic;                                -- MEMLD
     wr_addr_i       : in  std_logic_vector(ADDR_WIDTH-1 downto 0);
     wr_sel_i        : in  std_logic_vector(SPM_NUM-1 downto 0);
-    wr_size_i       : in  std_logic_vector(ADDR_WIDTH-1 downto 0);  -- bytes
-    -- AXI4-Stream (TDATA in goes straight to the scratchpad)
+    wr_size_i       : in  std_logic_vector(ADDR_WIDTH downto 0);    -- bytes, whole rows, <= bank
+    -- AXI4-Stream
+    s_axis_tdata_i  : in  std_logic_vector(32*SIMD-1 downto 0);
     s_axis_tvalid_i : in  std_logic;
+    s_axis_tready_o : out std_logic;
     s_axis_tlast_i  : in  std_logic;
     m_axis_tdata_o  : out std_logic_vector(32*SIMD-1 downto 0);
     m_axis_tvalid_o : out std_logic;
@@ -52,139 +70,174 @@ entity hdc_stream_if is
     spm_wsel_o      : out std_logic_vector(SPM_NUM-1 downto 0);
     spm_wen_o       : out std_logic;
     spm_waddr_o     : out std_logic_vector(ADDR_WIDTH-1 downto 0);
+    spm_wdata_o     : out std_logic_vector(32*SIMD-1 downto 0);
     -- status
-    busy_o          : out std_logic                                 -- a transfer is running
+    busy_o          : out std_logic;                                -- a transfer is running
+    tlast_error_o   : out std_logic                                 -- the MEMLD ended on a TLAST mismatch
   );
 end entity;
 
 architecture rtl of hdc_stream_if is
 
-  -- MEMSTR (read) engine
-  signal reading      : std_logic;
-  signal reading_c    : std_logic;                                  -- v1 DMA_reading_int
-  signal r_addr       : std_logic_vector(ADDR_WIDTH-1 downto 0);
-  signal r_size       : std_logic_vector(ADDR_WIDTH-1 downto 0);
-  signal r_sel        : std_logic_vector(SPM_NUM-1 downto 0);
-  signal r_count      : integer;                                    -- bytes sent
-  signal data_valid   : std_logic;
-  signal m_tvalid     : std_logic;
-  -- MEMLD (write) engine
-  signal writing      : std_logic;
-  signal writing_c    : std_logic;                                  -- v1 DMA_writing_int
-  signal w_addr       : std_logic_vector(ADDR_WIDTH-1 downto 0);
-  signal w_size       : std_logic_vector(ADDR_WIDTH-1 downto 0);
-  signal w_sel        : std_logic_vector(SPM_NUM-1 downto 0);
-  signal w_count      : integer;                                    -- bytes received
+  constant ROW      : natural := 32*SIMD;
+  constant ROW_LSB  : natural := log2(4*SIMD);
+  constant BEATS_W  : natural := ADDR_WIDTH - ROW_LSB + 1;        -- beats <= rows of a bank
+  constant QDEPTH   : natural := 3;
+
+  -- MEMLD
+  signal writing     : std_logic := '0';
+  signal w_sel       : std_logic_vector(SPM_NUM-1 downto 0) := (others => '0');
+  signal w_addr      : unsigned(ADDR_WIDTH-1 downto 0) := (others => '0');
+  signal w_left      : unsigned(BEATS_W-1 downto 0) := (others => '0');   -- beats still expected
+  signal w_mismatch  : std_logic := '0';
+  signal w_wen       : std_logic := '0';                          -- registered write port
+  signal w_waddr     : unsigned(ADDR_WIDTH-1 downto 0) := (others => '0');
+  signal w_wdata     : std_logic_vector(ROW-1 downto 0) := (others => '0');
+  signal s_ready     : std_logic;
+
+  -- MEMSTR
+  type queue_t is array (0 to QDEPTH-1) of std_logic_vector(ROW downto 0);   -- TLAST & data
+  signal reading     : std_logic := '0';
+  signal r_sel       : std_logic_vector(SPM_NUM-1 downto 0) := (others => '0');
+  signal r_addr      : unsigned(ADDR_WIDTH-1 downto 0) := (others => '0');
+  signal r_reads     : unsigned(BEATS_W-1 downto 0) := (others => '0');   -- rows still to read
+  signal r_beats     : unsigned(BEATS_W-1 downto 0) := (others => '0');   -- beats still to send
+  signal r_inflight  : std_logic := '0';                          -- a row read last cycle
+  signal r_inflast   : std_logic := '0';                          -- ... and it is the last one
+  signal q           : queue_t := (others => (others => '0'));
+  signal q_count     : natural range 0 to QDEPTH := 0;
+  signal r_ren       : std_logic;
+  signal m_valid     : std_logic;
+
+  function rows(bytes : std_logic_vector) return unsigned is
+  begin
+    return resize(unsigned(bytes(bytes'high downto ROW_LSB)), BEATS_W);
+  end function;
 
 begin
 
-  busy_o          <= reading or writing;
-  m_axis_tvalid_o <= m_tvalid;
-  spm_rsel_o      <= r_sel;
-  spm_ren_o       <= reading_c;
-  spm_raddr_o     <= r_addr;
-  spm_wsel_o      <= w_sel;
-  spm_wen_o       <= writing_c;
-  spm_waddr_o     <= w_addr;
+  ---------------------------------------------------------------------------------------------
+  -- MEMLD
+  ---------------------------------------------------------------------------------------------
+  s_ready         <= writing;
+  s_axis_tready_o <= s_ready;
 
-  engines : process (clk_i, rst_ni)
+  memld : process (clk_i, rst_ni)
+    variable last_declared : boolean;
   begin
     if rst_ni = '0' then
-      reading    <= '0';
       writing    <= '0';
-      r_addr     <= (others => '0');
-      r_size     <= (others => '0');
-      r_sel      <= (others => '0');
-      r_count    <= 0;
-      w_addr     <= (others => '0');
-      w_size     <= (others => '0');
-      w_count    <= 0;
       w_sel      <= (others => '0');
-      data_valid <= '0';
+      w_addr     <= (others => '0');
+      w_left     <= (others => '0');
+      w_mismatch <= '0';
+      w_wen      <= '0';
+      w_waddr    <= (others => '0');
+      w_wdata    <= (others => '0');
     elsif rising_edge(clk_i) then
-
-      -- MEMSTR
-      if (r_count >= to_integer(unsigned(r_size))) and (reading = '1') then
-        reading    <= '0';                                          -- end of transfer
-        r_count    <= 0;
-        r_addr     <= (others => '0');
-        data_valid <= '0';
-      elsif (start_i and rd_i and (not reading)) then
-        reading    <= '1';                                          -- start
-        r_addr     <= rd_addr_i;
-        r_size     <= rd_size_i;
-        r_sel      <= rd_sel_i;
-        data_valid <= '0';
-      elsif (reading_c) then
-        if (reading = '1') and (data_valid = '0') then
-          data_valid <= '1';                                        -- first row read, ask the next
-          r_addr     <= std_logic_vector(unsigned(r_addr) + 4*SIMD);
-        end if;
-        if m_axis_tready_i = '1' and m_tvalid = '1' and (r_count < to_integer(unsigned(r_size))) then
-          r_count <= r_count + 4*SIMD;                              -- beat accepted
-          r_addr  <= std_logic_vector(unsigned(r_addr) + 4*SIMD);
-        end if;
-      end if;
-
-      -- MEMLD
-      if (w_count >= to_integer(unsigned(w_size))) and (writing = '1') then
-        writing <= '0';                                             -- end of transfer
-        w_addr  <= (others => '0');
-        w_size  <= (others => '0');
-        w_count <= 0;
-      elsif (start_i and wr_i and (not writing)) then
-        writing <= '1';                                             -- start
-        w_addr  <= wr_addr_i;
-        w_size  <= wr_size_i;
-        w_sel   <= wr_sel_i;
-      elsif (writing_c) then
-        if s_axis_tvalid_i = '1' then                               -- counted on TVALID alone
-          w_count <= w_count + 4*SIMD;
-          w_addr  <= std_logic_vector(unsigned(w_addr) + 4*SIMD);
-          if s_axis_tlast_i = '1' then                              -- early end, counter kept
-            writing <= '0';
-            w_size  <= std_logic_vector(to_unsigned(w_count + 4*SIMD, ADDR_WIDTH));
+      w_wen <= '0';
+      if start_i = '1' and wr_i = '1' then
+        writing    <= '1';
+        w_sel      <= wr_sel_i;
+        w_addr     <= unsigned(wr_addr_i);
+        w_left     <= rows(wr_size_i);
+        w_mismatch <= '0';
+      elsif writing = '1' and s_axis_tvalid_i = '1' then          -- a beat is accepted
+        w_wen         <= '1';
+        w_waddr       <= w_addr;
+        w_wdata       <= s_axis_tdata_i;
+        w_addr        <= w_addr + 4*SIMD;
+        w_left        <= w_left - 1;
+        last_declared := w_left = 1;
+        if last_declared or s_axis_tlast_i = '1' then
+          writing <= '0';
+          if last_declared /= (s_axis_tlast_i = '1') then
+            w_mismatch <= '1';
           end if;
         end if;
       end if;
-
     end if;
   end process;
 
-  -- "Transfer active in this cycle": already in the start cycle, no longer in the last.
-  activity : process (all)
+  spm_wsel_o  <= w_sel;
+  spm_wen_o   <= w_wen;
+  spm_waddr_o <= std_logic_vector(w_waddr);
+  spm_wdata_o <= w_wdata;
+
+  ---------------------------------------------------------------------------------------------
+  -- MEMSTR: read a row when the output FIFO has room for it (count + read in flight < 3).
+  ---------------------------------------------------------------------------------------------
+  r_ren   <= '1' when reading = '1' and r_reads /= 0 and
+                      ((r_inflight = '0' and q_count < QDEPTH) or
+                       (r_inflight = '1' and q_count < QDEPTH - 1)) else '0';
+  m_valid <= '1' when q_count /= 0 else '0';
+
+  memstr : process (clk_i, rst_ni)
+    variable count : natural range 0 to QDEPTH;
+    variable pop   : boolean;
   begin
-    reading_c <= reading;
-    if (r_count >= to_integer(unsigned(r_size))) and (reading = '1') then
-      reading_c <= '0';
-    elsif (start_i and rd_i and (not reading)) then
-      reading_c <= '1';
-    end if;
-    writing_c <= writing;
-    if (w_count >= to_integer(unsigned(w_size))) and (writing = '1') then
-      writing_c <= '0';
-    elsif (start_i and wr_i and (not writing)) then
-      writing_c <= '1';
+    if rst_ni = '0' then
+      reading    <= '0';
+      r_sel      <= (others => '0');
+      r_addr     <= (others => '0');
+      r_reads    <= (others => '0');
+      r_beats    <= (others => '0');
+      r_inflight <= '0';
+      r_inflast  <= '0';
+      q          <= (others => (others => '0'));
+      q_count    <= 0;
+    elsif rising_edge(clk_i) then
+      if start_i = '1' and rd_i = '1' then
+        reading    <= '1';
+        r_sel      <= rd_sel_i;
+        r_addr     <= unsigned(rd_addr_i);
+        r_reads    <= rows(rd_size_i);
+        r_beats    <= rows(rd_size_i);
+        r_inflight <= '0';
+        r_inflast  <= '0';
+        q_count    <= 0;
+      else
+        count := q_count;
+        -- a beat leaves
+        pop := m_valid = '1' and m_axis_tready_i = '1';
+        if pop then
+          for k in 0 to QDEPTH-2 loop
+            q(k) <= q(k+1);
+          end loop;
+          count := count - 1;
+          r_beats <= r_beats - 1;
+          if r_beats = 1 then
+            reading <= '0';                                        -- the last beat is taken
+          end if;
+        end if;
+        -- the row read last cycle arrives (RAM output)
+        if r_inflight = '1' then
+          assert spm_rhit_i = '1'
+            report "hdc_stream_if: a MEMSTR row read was not granted" severity failure;
+          q(count) <= r_inflast & spm_rdata_i;
+          count := count + 1;
+        end if;
+        q_count <= count;
+        -- a row is read this cycle
+        r_inflight <= r_ren;
+        r_inflast  <= '1' when r_reads = 1 else '0';
+        if r_ren = '1' then
+          r_addr  <= r_addr + 4*SIMD;
+          r_reads <= r_reads - 1;
+        end if;
+      end if;
     end if;
   end process;
 
-  -- Output stream: the RAM output of the row read in the previous cycle.
-  output : process (all)
-  begin
-    m_tvalid       <= '0';
-    m_axis_tdata_o <= (others => '0');
-    if spm_rhit_i = '1' and reading_c = '1' and data_valid = '1' then
-      if r_count < to_integer(unsigned(r_size)) then
-        m_tvalid <= '1';
-      end if;
-      m_axis_tdata_o <= spm_rdata_i;
-    end if;
-    m_axis_tlast_o <= '0';
-    if reading_c = '1' and data_valid = '1' then
-      if r_count + 4*SIMD >= to_integer(unsigned(r_size)) then
-        m_axis_tlast_o <= '1';
-      end if;
-    end if;
-  end process;
+  spm_rsel_o      <= r_sel;
+  spm_ren_o       <= r_ren;
+  spm_raddr_o     <= std_logic_vector(r_addr);
+  m_axis_tvalid_o <= m_valid;
+  m_axis_tdata_o  <= q(0)(ROW-1 downto 0);
+  m_axis_tlast_o  <= q(0)(ROW) and m_valid;
+
+  -- busy until the last row is written (MEMLD) or the last beat is taken (MEMSTR)
+  busy_o        <= writing or w_wen or reading;
+  tlast_error_o <= w_mismatch;
 
 end architecture;

@@ -5,8 +5,9 @@
 --
 -- Each bank has one read port and one write port. The core has two read ports (port 0 for
 -- RS1, port 1 for RS2) and one write port; the stream engines (hdc_stream_if) have one read
--- and one write port. The core always wins: a stream access to a bank the core uses in the
--- same cycle is not performed (a stream write beat is then dropped, v1 audit A.4).
+-- and one write port. The core has priority, but since P4.2.5 a transfer is an instruction and
+-- never overlaps a compute instruction, so the two never meet (v1 dropped a stream beat that
+-- met the core, audit A.4).
 --
 -- Read data reach the core two cycles after the address: one cycle in the RAM, one in the
 -- read data register of this entity. For the stream the RAM output is passed on directly.
@@ -51,11 +52,9 @@ entity hdc_spm is
     strm_rhit_o   : out std_logic;                                -- the stream read of the previous cycle took place
     strm_rdata_o  : out std_logic_vector(32*SIMD-1 downto 0);     -- its data (RAM output)
     strm_wsel_i   : in  std_logic_vector(SPM_NUM-1 downto 0);     -- bank of the running MEMLD
-    strm_wen_i    : in  std_logic;                                -- MEMLD writing this cycle
+    strm_wen_i    : in  std_logic;                                -- MEMLD writes a beat this cycle
     strm_waddr_i  : in  std_logic_vector(ADDR_WIDTH-1 downto 0);
-    strm_wvalid_i : in  std_logic;                                -- s_axis_tvalid
-    strm_wdata_i  : in  std_logic_vector(32*SIMD-1 downto 0);     -- s_axis_tdata
-    strm_wready_o : out std_logic                                 -- s_axis_tready
+    strm_wdata_i  : in  std_logic_vector(32*SIMD-1 downto 0)      -- registered by hdc_stream_if
   );
 end entity;
 
@@ -105,7 +104,7 @@ begin
     variable v_we     : std_logic_vector(SPM_NUM*SIMD-1 downto 0);
     variable v_p0, v_p1, v_ps : std_logic_vector(SPM_NUM-1 downto 0);
     variable v_rd0, v_rd1, v_srd : std_logic_vector(ROW-1 downto 0);
-    variable v_hit, v_ready : std_logic;
+    variable v_hit : std_logic;
   begin
     v_raddr := (others => '0');
     v_waddr := (others => '0');
@@ -118,7 +117,6 @@ begin
     v_rd1   := (others => '0');
     v_srd   := (others => '0');
     v_hit   := '0';
-    v_ready := '0';
 
     for i in 0 to SPM_NUM-1 loop
       -- read address: core first, then the stream
@@ -151,12 +149,9 @@ begin
         v_waddr((i+1)*ROW_AW-1 downto i*ROW_AW) := waddr_i(ADDR_WIDTH-1 downto ROW_LSB);
         v_wdata((i+1)*ROW-1 downto i*ROW) := wdata_i;
       elsif strm_wsel_i(i) = '1' and strm_wen_i = '1' then
-        v_ready := '1';
         v_waddr((i+1)*ROW_AW-1 downto i*ROW_AW) := strm_waddr_i(ADDR_WIDTH-1 downto ROW_LSB);
-        if strm_wvalid_i = '1' then
-          v_we((i+1)*SIMD-1 downto i*SIMD) := (others => '1');
-          v_wdata((i+1)*ROW-1 downto i*ROW) := strm_wdata_i;
-        end if;
+        v_we((i+1)*SIMD-1 downto i*SIMD) := (others => '1');
+        v_wdata((i+1)*ROW-1 downto i*ROW) := strm_wdata_i;
       end if;
     end loop;
 
@@ -171,7 +166,6 @@ begin
     rdata1_nxt    <= v_rd1;
     strm_rhit_o   <= v_hit;
     strm_rdata_o  <= v_srd;
-    strm_wready_o <= v_ready;
   end process;
 
   -- Previous-reader registers and the core read data register (v1 SPM_Interface:173-227).

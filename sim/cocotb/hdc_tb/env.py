@@ -55,10 +55,9 @@ class Ports:
 
 PORTS: Dict[str, Ports] = {
     "v1": Ports(),
-    # P3 keeps the port names of the v1 wrapper until P4 renames them (single clock); P4
-    # replaces this entry. The lockstep harness of P3 exposes the same names.
-    "v2": Ports(),
-    "lockstep": Ports(),
+    # rtl/hdc_accel_top.vhd since P4.2.9: one clock, the AXI reset resets everything, rst_ni the
+    # core; irq_o is the interrupt, busy_o is STATUS.busy.
+    "v2": Ports(clk="s00_axi_aclk", axi_clk=None, busy="busy_o", done="irq_o"),
 }
 """Port names of each RTL under test, selected by HDC_RTL (sim/Makefile ``RTL=``)."""
 
@@ -152,6 +151,10 @@ class HdcEnv:
         if self.axi_rst_n is not None:
             self.axi_rst_n.value = 1
         await self.clocks(8)
+        harness_rows = _handle(self.dut, "checked_rows_o")
+        if harness_rows is not None:      # results-only lockstep harness: show its progress
+            self.dut._log.info("results harness: %d rows and %d output beats compared so far",
+                               int(harness_rows.value), int(self.dut.stream_beats_o.value))
         await self.protocol.init(self)
 
     async def set_axi_clock(self, period_ns: float) -> None:
@@ -179,7 +182,11 @@ class HdcEnv:
         await self.clocks(4)
 
     async def axi_reset(self, cycles: int = 8) -> None:
-        """Pulse the AXI-Lite reset (``s00_axi_aresetn``): clears the register file only."""
+        """Pulse the AXI-Lite reset (``s00_axi_aresetn``).
+
+        On v1 it clears the register file only; on v2 everything (register file, core, stream
+        engines).
+        """
         if self.axi_rst_n is None:
             raise RuntimeError("this top level has no separate AXI reset")
         await RisingEdge(self.clk)
@@ -329,7 +336,8 @@ class HdcEnv:
         if d is not None:
             await self.set_hvsize(d)
         if classes is not None:
-            await self.write_reg(regs.HVCLASS, classes * (d or 8 * (self._hvsize or 0)) // 8)
+            await self.write_reg(regs.HVCLASS,
+                                 self.protocol.hvclass(classes, d or 8 * (self._hvsize or 0)))
         await self.write_reg(regs.RD, rd)
         await self.write_reg(regs.RS1, rs1)
         await self.write_reg(regs.RS2, rs2)

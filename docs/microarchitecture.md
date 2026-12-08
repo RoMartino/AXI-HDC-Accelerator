@@ -2,9 +2,10 @@
 <!-- Copyright (c) 2025-2026 Rocco Martino -->
 # Microarchitecture
 
-**Status: P3 done (3 December 2026), review fixes 7 December 2026.** `rtl/` is the
-restructured RTL: one entity per file (section 2.2), with exactly the behaviour of the v1 RTL
-in `hdl/`, cycle by cycle, defects included (section 6). This page describes v1 as measured in simulation (section 3), where every
+**Status: P3 done (3 December 2026), review fixes 7 December 2026; P4.2 in progress (section
+11 lists the fixes so far, each with what it changed in the structure and the timing).** Up to
+P3 `rtl/` was the restructured RTL: one entity per file (section 2.2), with exactly the
+behaviour of the v1 RTL in `hdl/`, cycle by cycle, defects included (section 6). This page describes v1 as measured in simulation (section 3), where every
 piece of v1 went (section 4), the interface of the functional units (section 5), how the
 restructuring was done and checked (sections 6 and 7), and the timing work ahead (section 8).
 P4 corrects the defects; from then on the page becomes the reference for the v2 timing: cycles
@@ -22,6 +23,7 @@ Contents:
 8. [Timing: paths that will limit 100 MHz and where the pipeline stages go](#8-timing-paths-that-will-limit-100-mhz-and-where-the-pipeline-stages-go)
 9. [Risks](#9-risks)
 10. [Open points for P4](#10-open-points-for-p4)
+11. [P4.2: the fixes, one by one](#11-p42-the-fixes-one-by-one)
 
 ## 1. Terms
 
@@ -84,8 +86,9 @@ Data path of one compute row in v1 (two read ports, one write port):
 
 ### 2.2 v2 structure (spec §6), as built in P3
 
-Every box is one entity in one file under `rtl/`. P3 keeps the v1 port names on `hdc_accel_top`
-and the two clock ports (see §6 and §10). Widths: `ROW = 32·SIMD`, `AW = ADDR_WIDTH`.
+Every box is one entity in one file under `rtl/`. P3 kept the v1 port names on `hdc_accel_top`
+and the two clock ports (see §6 and §10); P4.2.9 moved to one clock and the v2 port names
+(§11.9). Widths: `ROW = 32·SIMD`, `AW = ADDR_WIDTH`.
 
 ```
  hdc_accel_top  (v1 wrapper ports in P3)
@@ -536,7 +539,9 @@ that v1 never resets would change behaviour once it wraps (risk 5 in §9), so it
 ### 5.3 Compatibility ports in P3 only
 
 To be cycle-exact with v1, some FUs need signals that v2 will not have. They have names that
-start with `v1_`, so that P4 can delete them one by one:
+start with `v1_`, so that P4 can delete them one by one. All of them are gone after P4.2
+(the last two, `v1_stall_i` and `v1_replay_i`, in P4.2.10; `make -C sim structure` checks that
+no `v1_` identifier is left in `rtl/`):
 
 | Port | FUs | v1 signal | Removed in |
 |---|---|---|---|
@@ -773,7 +778,7 @@ already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isola
 
 * The `v1_*` ports and the live register reads go away as P4 fixes the defects (section 5.3).
 * `done_o` of BIND, BUNDLE and CLIP needs the last-row tag (P4 sequencer, section 8.4).
-* `hdc_accel_top` keeps the v1 wrapper ports and the two clocks until P4.2.9.
+* `hdc_accel_top` keeps the v1 wrapper ports and the two clocks until P4.2.9 (done: §11.9).
 * The exception code (`exc_code_o` of `hdc_issue`) is computed but not stored, as in v1. The
   first P3 report assumed it could not be checked against v1; since the review fixes the
   lockstep harness compares it with the v1 value at every cycle. P4.2.3 stores it in
@@ -786,7 +791,8 @@ already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isola
 * Deferred to P4.2.9 (no change in P3, where every v1 value had to stay): assertions on the
   generics (SIMD a power of two from 4 to 32, CB dividing 32, SPM_NUM at most 4, rows per bank
   at least 1) and names for the magic constants that remain (the initial best distance 8192 of
-  SEARCH, the 32-bit widths of section 5.2, the AXI address bits).
+  SEARCH, the 32-bit widths of section 5.2, the AXI address bits). Done: the assertions in
+  §11.9; the 8192 went with the SEARCH rewrite (P4.2.2), the AXI address bits with P4.2.8.
 * `RTL=v2` in `sim/` selects `rtl/` (the name P2 gave it); the FPGA flow of P5 calls the same
   sources `RTL=rtl`. One name should be chosen when P4 touches both.
 * The lockstep harness (`sim/lockstep/`) is not in the final layout of the plan (K1). Proposal:
@@ -795,4 +801,390 @@ already has `valid_o`, `last_i` and `start_i`, and the v1-only signals are isola
   (docs/verification.md section 10.4) up to the removal of π (P4.2.6); after that it has no
   reference and is not run; it is deleted with `hdl/` in P9.3.
 * The out-of-context synthesis does not see the block design; one implementation run through the
-  P5 flow on `rtl/` remains to be done (P5.5).
+  P5 flow on `rtl/` remains to be done (P5.5). Since P4.2.9 the top has one clock
+  (`s00_axi_aclk`, no `clk_i`) and the outputs `irq_o`, `busy_o`: `fpga/zybo-z7-20/bd.tcl`,
+  which still requires `clk_i` and uses `done_hdc_o` as the interrupt, is adapted in P5.5
+  (noted in docs/hardware-build.md).
+
+## 11. P4.2: the fixes, one by one
+
+Each P4.2 commit fixes one defect of the audit (list and order in the P4.2 report). This section
+says, per fix, what changed in the structure and in the timing; the sections above describe the
+v1 behaviour that P3 ported. Order of the commits: P4.2.1, P4.2.3, P4.2.4, P4.2.2, then P4.2.5 to
+P4.2.10 (the reason is in the P4.2 report).
+
+### 11.1 P4.2.1: operands captured at issue, STATUS, instructions rejected while busy
+
+```
+ hdc_axil_regs ── HVSIZE RS1 RS2 RD HVCLASS (registers) ─────────────┐
+   │  INSTR write: running? ── yes ──> STATUS.rejected (sticky)       │ live
+   │                └─ no ───> instr pulse + INSTR read value         ▼
+   │                                                     hdc_issue: view = INIT ? live : captured
+   │  STATUS.busy  <── status_busy (busy or EXEC)           │ capture at accept (INIT -> EXEC)
+   │  STATUS.done  <── done_set (status_busy falls)         ▼
+   └──────────────────────────────────────────────── sequencer, FUs, decode see only the view
+```
+
+* **Capture.** `hdc_issue` loads HVSIZE, RS1, RS2, RD, HVCLASS and the opcode into capture
+  registers in the cycle it accepts an instruction (INIT with the next state EXEC). From the
+  next cycle to the end of the instruction every consumer (bank decode, sequencer, the CLIP
+  threshold, the SIM partial-row mask) sees the captured copies; in INIT it sees the registers,
+  as v1 (that keeps every v1 behaviour that depends on what the idle core loads, for example N1
+  and N3, until their own fix).
+* **Banks of the issue cycle.** The sequencer latches the banks of RS1, RS2, RD from the
+  combinational decode of the issue cycle instead of the decode registered one cycle earlier;
+  the READ_SAME_SCRATCHPAD check uses the same decode. Before, the first instruction after an AXI
+  reset (the registered decode still zero) read its first row from no bank (AS2) and skipped the
+  READ_SAME check.
+* **STATUS.** `busy` = the core busy of v1 or the state EXEC (it also covers the last write of a
+  PERM, which v1 makes after its busy has fallen); `done` is set when it falls and shows in the
+  same cycle, so a read never sees `busy` = 0 and `done` = 0 for an instruction that ended;
+  `rejected` is set by an INSTR write while an accepted instruction runs (EXEC). The flags are
+  sticky and W1C, a set in the cycle of the clearing write wins (unit test
+  `sim/unit/v2/test_regs_v2.py`). The v1 done flag of `hdc_issue` (cleared by INTERRUPT bit 1)
+  is gone: `done_hdc_o` is STATUS.done until P4.2.8 adds the interrupt enables.
+* **Register map.** `hdc_axil_regs` now decodes the map of `rtl/regmap.yaml` through the
+  generated `hdc_regmap_pkg`: ID, VERSION, CONFIG, STATUS, CONTROL (enable bits stored), INSTR
+  reads the last accepted opcode; HVTYPE, HDC_REQ, INTERRUPT and 0x70-0x78 are reserved (read 0,
+  writes ignored); EXC_CODE, EXC_INFO, SEARCH_DIST and SEARCH_IDX read 0 until P4.2.3 and
+  P4.2.2. The AXI channels are still those of v1 (A.8, fixed in P4.2.8).
+* **The A.3 waiting state is not "running".** When a check fails, v1 keeps the core in INIT with
+  busy high and re-checks the registers in every cycle (A.3, N5). An INSTR write in that state is
+  accepted and replaces the waiting instruction, as in v1: rejection applies to accepted
+  instructions only. P4.2.3 removes the waiting state.
+* **Timing.** No change to the cycles of any instruction; the halt/recover path of v1 (§3.12
+  point 5) needs RD rewritten during an instruction and can no longer fire (removed in P4.2.10).
+
+### 11.2 P4.2.3: exceptions per opcode, error end state, EXC_CODE and EXC_INFO
+
+```
+ INSTR write ── running? ── yes ──> rejected
+                 └─ no ── one of the 8 opcodes? ── no ──> ILLEGAL_INSTRUCTION (regs), INSTR kept
+                                └─ yes ──> pulse ──> hdc_issue checks (t0, combinational):
+     size (HVSIZE | WSIZE | RSIZE) -> address banks (RS1, RS2, RD) -> footprints in the bank
+     -> ILLEGAL_OPERAND (SEARCH HVCLASS = 0) -> READ_SAME (two sources) -> WRITE_SAME (aliases)
+                 pass ──> accept: capture, arm the FU (or start the transfer), EXEC
+                 fail ──> exc_set + code + operand: STATUS.error, EXC_CODE, EXC_INFO; INIT
+```
+
+* **Roles of the operands.** The checks look only at the operands the opcode uses (the `uses`
+  of `rtl/regmap.yaml`): MEMLD and MEMSTR check WSIZE/RSIZE and RS1 (v1 checked them against the
+  leftover RS2, RD and HVSIZE); CLIP's N and PERM's k are scalars, not addresses (v1 checked N
+  as an address in bank 0); SIM and SEARCH write 4 bytes at RD (v1 checked `RD + HVSIZE - 1`).
+  Footprints: HVSIZE, `HVSIZE * COUNTER_BITS` for counter blocks, HVCLASS for the classes of
+  SEARCH (bytes until P4.2.2), 4 for a SIM/SEARCH result, WSIZE/RSIZE for a transfer; computed
+  on 40 bits, so a product never wraps; a footprint ending exactly at the end of the bank is
+  legal.
+* **Aliasing.** RD may equal the base address of a source where the ISA allows it (BIND either
+  source, BUNDLE RS1, SIM and SEARCH either source); any other overlap of the RD footprint with a
+  source footprint raises WRITE_SAME_SCRATCHPAD. The same rules are in `python/hdcref/isa.py`.
+* **End state.** A failed check raises the exception in the pulse cycle (busy high for that
+  cycle only) and leaves the core in INIT: v1 kept busy high and re-checked the registers in
+  every cycle, so the instruction either hung (A.3) or ran later with other operands (N5). The FU
+  is armed and a transfer is started only for an accepted instruction.
+* **Where the exception is kept.** `hdc_axil_regs`: STATUS.error (sticky, W1C) and EXC_CODE,
+  EXC_INFO, which keep the first exception until error is cleared, are cleared with it, and are
+  overwritten by an exception that comes in the cycle of the clearing write (the flag then stays
+  1): EXC_CODE != 0 if and only if error = 1. ILLEGAL_INSTRUCTION is raised by the register file
+  itself: an INSTR value that is not one of the eight opcodes never reaches the core.
+* **STATUS.done** is now set in the last EXEC cycle (the transition to INIT), while busy is still
+  high; the next cycle shows busy = 0 and done = 1.
+* **Timing.** Accepted instructions: unchanged. An exception takes one cycle (the issue cycle).
+  The checks are one combinational cycle on the registers (path *h* of section 8.2, now larger:
+  40-bit footprints, overlap compares); the synthesis at the end of P4.2 says whether it needs
+  the issue register PI of section 8.3.
+
+### 11.3 P4.2.4: whole rows, row-aligned addresses, whole-bank footprints, PERM k mod R
+
+* **Checks.** ILLEGAL_VECTOR_SIZE also for a size that is not a whole number of rows or is
+  larger than a bank; ILLEGAL_ADDRESS also for an offset not aligned to the row (every address
+  operand, also the 4-byte result of SIM and SEARCH). From here every vector is a whole number of
+  rows, so the partial-row logic of v1 is gone: the lane mask of SEARCH in `hdc_fu_sim`
+  (`v1_hvsize_i`) and the partial-row pointer and counter arithmetic of SEARCH in the
+  sequencer. A SEARCH with classes shorter than a row, which stopped GHDL in v1, is now an
+  exception.
+* **Whole-bank footprints (N4).** The sequencer compared only the low ADDR_WIDTH bits of its
+  byte counters with zero, so a block of exactly 2^AW bytes (counters of a BUNDLE/CLIP, the
+  classes of a SEARCH, or HVSIZE = 2^AW) looked empty: nothing was written, and CLIP/SEARCH then
+  waited for ever. The counters are compared on their full width (they hold at most 2^AW).
+* **BUNDLE step.** The FU step counter (which slice of the hypervector row a counter row adds)
+  restarts at 0 with every instruction (`start_i` = the accept pulse; v1 cleared it only with
+  the reset, A.6). The sequencer counts the counter rows it reads to advance RS2 after CB rows,
+  instead of watching the FU step counter three cycles late (the "CB - 3" rule of section 3.6,
+  and the `v1_phase_o` port, are gone).
+* **PERM.**
+  ```
+   source row r (read in order 0 .. R-1)  ──►  destination row (r + k') mod R,  k' = k mod R
+   write pointer: RD + k'·row, then +row; after the last row of RD back to RD (row counter)
+  ```
+  k' = k when k < R (decided in the issue cycle). Otherwise k mod R is computed first by a
+  restoring division, one bit of k per cycle: 32 cycles plus one, in EXEC with busy high and
+  no read. Then the rows are read and written as for k < R. The write count is now R (v1 counted
+  R - 1 and wrote the last row after busy had fallen, which with R = 1 meant writing nothing,
+  AS1); the instruction ends after the R-th write.
+* **Timing.** PERM: the last write is now inside busy, and k >= R adds the 33 cycles of the
+  division. The other instructions: unchanged. (The measured cycles of every instruction after
+  P4.2 are in section 12.)
+
+### 11.4 P4.2.2: SEARCH and SIM state per instruction, rows and classes counted
+
+```
+ sequencer (SIM, SEARCH)                         read data + tags (SPM_READ_LATENCY later)
+   s_row 0..R-1, s_class 0..C-1  ── read ──►  rdata0/1, valid, last, final, class index
+   RS1: query row s_row (back to RS1 after the last row of a class)       │
+   RS2: class rows in order                                                ▼
+                                       hdc_fu_sim  S1 ─► S2 lane sums ─► S3 distance + tags
+                                         sums restart after "last" and at start_i
+                                                                           │
+                                       hdc_fu_search: at "last": dist < best ? update (strict)
+                                         at "final": write the index one cycle later
+                                         start_i: best = all ones, index 0
+```
+
+* **Counting.** The sequencer counts the rows of the current class (R = HVSIZE / row) and the
+  classes (C = HVCLASS for SEARCH, 1 for SIM) instead of decrementing byte counts and rebuilding
+  the class boundaries from delayed copies of them (v1 `AMSIZE_READ`, `AMSIZE_READ_lat`,
+  `HVSIZE_READ_lat` and its two special cases for two-row classes). Those delayed copies were
+  loaded in every idle cycle from whatever instruction came before: after a SEARCH, a BUNDLE or
+  a CLIP they held stale values and the first class of the next SEARCH was scored against a
+  misaligned query (N1, N3); with one row per class the class index never advanced (N2).
+* **Tags with the row.** Every SIM/SEARCH read carries, delayed exactly like its data, the tags
+  `last` (it closes a vector or class), `final` (the last row of the instruction) and the class
+  index; `hdc_fu_sim` carries them through its three stages, `hdc_fu_search` uses only them
+  (the `v1_rd_done_i`, `v1_class_end_i`, `v1_search_i`, `v1_last_s2_*` and `v1_class_step_o`
+  ports are gone).
+* **State per instruction.** The accept pulse (`start_i`) resets the best distance to all ones
+  and the best index to 0 (v1: 8192 and the previous index, kept until a reset: A.2, also wrong
+  for D > 8192) and clears the lane sums. A pause between rows no longer clears them (AS3).
+* **HVCLASS** is the number of classes (v1: their bytes). The footprint check multiplies it by
+  HVSIZE (HVCLASS above the rows of a bank is an overflow without multiplying).
+* **SEARCH_DIST, SEARCH_IDX.** `hdc_fu_search` outputs its best distance and index; the register
+  file stores them when the SEARCH writes its result (a SEARCH that raises does not run, so it
+  changes neither).
+* **Timing.** SIM and SEARCH read R x C rows back to back, as before; SEARCH writes its result
+  one cycle after the compare of the last class (v1 raised a two-cycle write pulse and relied
+  on the byte counter to drop the second one).
+
+### 11.5 P4.2.5: transfers as instructions, handshakes, output FIFO, TLAST
+
+```
+ MEMLD   s_axis ──(TVALID & TREADY)──► [data, address, enable registers] ──► bank write port
+                  TREADY = this transfer is running (registered)
+                  ends at the first of: last declared beat, TLAST  (mismatch -> TLAST_MISMATCH)
+
+ MEMSTR  bank read port ──(1 cycle RAM)──► 3-entry FIFO ──► m_axis (TVALID, TDATA, TLAST
+                  a row is read only if the FIFO has room for it      from registers)
+                  ends when the last beat is taken
+```
+
+* **Instructions.** An accepted MEMLD/MEMSTR keeps the core in EXEC (busy) until its stream
+  engine is done, then ends with done, or with error TLAST_MISMATCH (EXC_INFO: MEMLD, WSIZE) for
+  a MEMLD whose packet did not end on its last declared beat. An INSTR write meanwhile is
+  rejected; a compute instruction and a transfer never overlap, so the core and the stream never
+  meet on a bank (v1 gave the core priority and dropped the stream beat, A.4).
+* **MEMLD.** TREADY comes from the registered state of the running transfer (v1 used the bank
+  of the previous transfer in the start cycle: the first beat went to the previous bank, A.4);
+  beats are counted on TVALID and TREADY (v1: TVALID alone); counters restart at every start
+  (v1 kept the beat counter after an early TLAST, so the next load of the same size ended at
+  once). Every accepted beat is registered and written in the next cycle, so the stream data
+  never drive the lane RAMs combinationally (timing path *c* of section 8.1). A load waits for
+  its data with busy high: a MEMLD issued before its DMA starts is no longer lost.
+* **MEMSTR.** Rows are read ahead into a three-entry FIFO, and a row is read only when the FIFO
+  has room for it, counting the read still in flight: with TREADY always high it streams one
+  beat per cycle, and under backpressure TDATA/TLAST stay stable while TVALID is high (v1 read
+  one row ahead whatever TREADY did and lost rows, A.5). TVALID, TDATA, TLAST come from the FIFO
+  registers (path *j*).
+* **Sizes** are passed on AW + 1 bits: a transfer of a whole bank is legal.
+* **Timing.** MEMLD: one beat per cycle while TVALID is high, the instruction ends one cycle
+  after the last beat (its registered write). MEMSTR: the first beat is valid in t3 (t0 is the
+  issue cycle: read in t1, RAM output in t2, FIFO register in t3), then one per cycle while
+  TREADY is high.
+
+### 11.6 P4.2.6: natural counter layout (pi removed)
+
+```
+ hypervector row (SIMD words)        counter rows (CB per hypervector row), CN = 32/CB counters/word
+ word i, bits CN*k .. CN*k+CN-1  ──►  step p: counter k of lane i  <-  bit p*CN*SIMD + CN*i + k
+ v1: the CB groups of CN bits of every word reversed first (pi): CLIP(BUNDLE(0, x), 1) = pi(x)
+```
+
+* `hdc_fu_bundle` adds bit `p*CN*SIMD + CN*i + k` of the hypervector row to counter k of lane i
+  in step p, without the reversal: counter `j` of the block is dimension `j` (the layout of
+  design section 4), which is the order in which `hdc_fu_clip` already read them. pi made the
+  prototypes and the queries of a classifier live in two different bit orders (classification
+  at chance level, audit B.C1).
+* From here `hdcref` is used with the v2 layout everywhere (`LAYOUT=v2` for `RTL=v2`). The
+  results-only harness has no reference left (v1 keeps the pi layout) and is retired (its
+  targets run at commit `c03edc1`).
+* **Timing.** Unchanged (the reversal was wiring).
+
+### 11.7 P4.2.7: STATUS.overflow, the CLIP threshold
+
+* **Overflow.** `hdc_fu_bundle` marks the rows in which a counter at all ones adds a 1 (it wraps
+  to 0, the defined result modulo 2^CB) and raises `overflow_o` with that row's result; the
+  register file sets the sticky STATUS.overflow (W1C, set wins over clear). v1 wrapped silently
+  (A.10), so a class with too many samples became a wrong prototype without a trace.
+* **CLIP threshold.** N >= 2^CB raises ILLEGAL_OPERAND (operand RS2) at issue: N does not fit a
+  counter, so the majority of N vectors is not defined on CB-bit counters. `hdc_fu_clip` now
+  compares each counter with floor(N/2) on all its bits (v1 truncated floor(N/2) to CB bits, so
+  N = 2^(CB+1) + 4 clipped with threshold 2); with the check it only ever sees N < 2^CB, but the
+  unit is exact on its own.
+* With this fix every check of `python/hdcref/isa.py` is in the RTL: `test_contract_random_
+  exceptions` compares random operands of every opcode with it (200 cases per run).
+* **Timing.** Unchanged.
+
+### 11.8 P4.2.8: the AXI4-Lite slave, the interrupt, the soft reset
+
+* **Decode and responses.** `hdc_axil_regs` decodes the low 12 address bits (the 4 KiB segment;
+  `C_S00_AXI_ADDR_WIDTH` = 12, at least `REGMAP_DECODE_BITS`). v1 decoded 7 bits, so 0x80 was an
+  alias of 0x00. A write answers SLVERR and changes nothing when the word has no writable
+  field, when WSTRB is not `0b1111` (a partial INSTR write issues nothing) or at 0x80 and
+  above; a read at 0x80 and above answers SLVERR with data 0. v1 answered OKAY to everything and
+  merged byte strobes.
+* **ARREADY.** A read address is accepted only while no read response is waiting (RVALID = 0):
+  v1 accepted a second address while RVALID was high and RREADY low and lost one response
+  (audit A.8).
+* **Interrupt.** `done_hdc_o` (renamed `irq_o` in P4.2.9) = (STATUS.done and irq_en_done) or
+  (STATUS.error and irq_en_error), a level that W1C drops. v1 raised it on every completion,
+  whatever bit 0 of its INTERRUPT register said.
+* **Soft reset.** A write of 1 to CONTROL.soft_reset clears, in the cycle of the write, the
+  fields regmap.yaml marks "clear" (INSTR, STATUS flags, EXC_*, SEARCH_*; a set in that cycle
+  loses) and raises `soft_reset_o` for one cycle, which resets the core like `rst_ni`: the
+  running instruction stops where it is (the rows it wrote stay written), a MEMLD drops TREADY,
+  a MEMSTR drops TVALID in the middle of the packet without TLAST (the DMA must be reset too, as
+  regmap.yaml says for TLAST_MISMATCH). Operands, CONTROL, TEST and the scratchpad are kept.
+  `perf_clear_o` (CONTROL.perf_clear) is wired in P4.2.9 with the counters.
+* **Timing.** One more comparator on the read address (12 bits) and the RVALID gate on ARREADY.
+
+### 11.9 P4.2.9: one clock, reset synchronisers, generic checks, performance counters
+
+* **Ports of `hdc_accel_top`** (the FPGA flow follows in P5.5: `bd.tcl` still expects `clk_i`
+  and `done_hdc_o`, see section 10). One clock, `s00_axi_aclk`, for the register file, the core and
+  the stream engines (v1 also had `clk_i`, with no synchronisation between the two: audit A.9;
+  with the AXI clock three times faster the one-cycle opcode pulse was missed). Outputs
+  `irq_o` (was `done_hdc_o`), `busy_o` (was `busy_hdc_o`, now STATUS.busy, which also covers the
+  last write of a PERM) and `load_store_busy_o`. The AXI4-Lite and AXI4-Stream names are those
+  of v1 (`s00_axi_*`, `s_axis_*`, `m_axis_*`), so that the IP packager infers the interfaces.
+* **Resets.** `s00_axi_aresetn` resets everything (v1: the register file only, so a PS reset
+  left the datapath as it was); `rst_ni` (the GPIO of the Zybo design) resets the core and the
+  stream engines and keeps the register file and the performance counters. Each is asserted at
+  once and released two cycles after its input rises (a two-stage synchroniser per reset); the
+  core reset flop also takes the soft reset, so a soft reset resets the core in the cycle after
+  the CONTROL write, and the register file ignores the core's status pulses until then. An
+  INSTR written while the core is held in reset (`rst_ni` low, the cycles of its release, the
+  cycle after a soft reset) is rejected (STATUS.rejected): its pulse would be lost in the reset
+  core, and an instruction that is not accepted must not leave software waiting for a done or
+  an error (review of P4.2).
+
+```
+ s00_axi_aresetn ──►[sync]──────────────────────────► register file (sync. reset)
+        │
+        └──AND──►[sync]──►[ff: and not soft_reset]──► core, stream engines (async. reset)
+ rst_ni ──┘                         ▲
+                   CONTROL.soft_reset (one cycle)
+```
+
+* **Generic checks** (`assert ... severity failure`, at time 0): SIMD a power of two from 1 to
+  32; COUNTER_BITS 4, 8 or 16 (32 is left out until the P4.3 matrix tests it); SPM_NUM from 2 to
+  32; `ADDR_WIDTH >= log2(4·SIMD) + log2(COUNTER_BITS)` (a bank holds the counters of one
+  hypervector row) and `ADDR_WIDTH + log2(SPM_NUM) <= 32`; `2·ADDR_WIDTH - log2(4·SIMD) <= 37`
+  (added after the review: the operand checks add a bank offset and the SEARCH footprint
+  HVCLASS·HVSIZE, below 2^(2·AW - log2(4·SIMD) + 2), in 40 bits; AW <= 19 at SIMD 1, AW <= 21
+  at SIMD 16); 32-bit AXI4-Lite data and at least 12 address bits (with another width the
+  register file is not elaborated, so the simulation reaches the assertion and stops with its
+  message instead of a vector-length error).
+  `make -C sim generics` runs every illegal case and two legal ones.
+* **Performance counters** (regmap.yaml PERF_*), in `hdc_axil_regs`: every cycle with
+  STATUS.busy = 1 adds one to the counter of the type of the last accepted opcode (the
+  instruction that runs, those ending with an exception included; MEMLD and MEMSTR have no
+  counter), modulo 2^32. Cleared by `s00_axi_aresetn` and CONTROL.perf_clear only (rst_ni and a
+  soft reset keep them). v1 kept, per type, the cycles its functional unit was enabled during
+  the last instruction (and the counters lived in the core clock domain).
+* **Timing.** Six 32-bit incrementers moved from the core to the register file; three reset
+  flops. No change on the datapath.
+
+### 11.10 P4.2.10: dead code removed
+
+Removed only after the regression showed it unreachable or equivalent: before the removal, the
+suites (contract, bugs, BSC, golden, char, smoke at SIMD 4/CB 4 and SIMD 16/CB 16) ran with
+temporary assertions, severity failure, that (a) the halt/recover path never fires, (b) the v1
+guard "opcode pulse or busy in the previous cycle" is true in every EXEC cycle, (c) the write
+data gated by "write strobe or busy in the previous cycle" equal the data gated by EXEC alone.
+None fired. Then:
+
+* `hdc_sequencer`: the halt/recover path of v1 (a write due while RD decodes to no bank; RD is
+  checked at issue since P4.2.3 and captured since P4.2.1), with `recover_state`, the saved
+  write data, `halt`/`halt_lat` and the outputs `stall_o`, `replay_o`; the operand gate of the
+  FUs and the write-data mux are gated by EXEC alone.
+* `hdc_issue`: `busy_lat` (the EXEC branch no longer needs it, `exec_o` = EXEC).
+* the five FUs: the inputs `v1_stall_i`, `v1_replay_i` (a step is `en_i and valid_i`).
+* `hdc_pkg`: the v1 exception constants (`*_EXCEPT_CODE`, replaced by `hdc_regmap_pkg` in
+  P4.2.3), the unused state `HDC_HALT_HART` and `HDC_UNIT_INSTR_SET_SIZE`.
+* `hdc_axil_regs`: the byte-strobe merge (a write with WSTRB /= 0b1111 has no effect since
+  P4.2.8).
+* `make -C sim structure` (`sim/scripts/check_structure.py`): one unit per file named as the
+  file, SPDX header, and none of the identifiers above (nor the 8192 of v1 SEARCH) in the code.
+* **Timing.** Unchanged, cycle for cycle (same simulated times in every suite).
+
+### 11.11 Timing closure after P4.2
+
+The out-of-context synthesis at the Zybo configuration (SIMD 16, CB 16, AW 16, 11 ns) of the RTL
+after P4.2.10 failed timing: WNS -5.878 ns, 4325 failing endpoints. The path: the operand
+checks of P4.2.3/P4.2.4/P4.2.7 computed in the pulse cycle from the registers (HVCLASS·HVSIZE in
+a DSP, 40-bit sums and compares, the priority chain), then the accept signal and its fanout
+(operand capture, FU starts, stream command, EXC_CODE in the register file): 16.6 ns, 24 logic
+levels. Two changes, both exact (same results and same cycles in every suite):
+
+* **Checks computed ahead.** `hdc_issue` computes the outcome of the checks for each of the
+  eight opcodes in a two-stage pipeline fed by the operand registers (stage 1: the operands and
+  the footprint of the SEARCH classes; stage 2: code and operand per opcode) and the opcode
+  pulse only selects one. The outcome used in t0 comes from the registers of t0-2: exact because
+  the AXI4-Lite slave stores at most one write every three cycles (AWREADY is not raised again
+  before the write response, `aw_en`), so no operand changes in the cycle before the INSTR
+  write. The condition, stated in `hdc_axil_regs` (aw_channel), is exactly that: no operand
+  register written in the cycle immediately before the INSTR write. Two assertions
+  (simulation only) check it, in the register file at every INSTR write and in `hdc_issue` at
+  every pulse; `test_regs_write_spacing` measures the spacing of back-to-back writes (3 cycles)
+  and fails if the channel is changed to accept them faster.
+
+```
+ registers ─►[stage 1: operands, HVCLASS·HVSIZE]─►[stage 2: check(op) for op = 0..7]─► chk(0..7)
+                                                                                         │
+ INSTR pulse (one-hot) ─────────────────────────────────────────────── select ──► code ─┴─► accept / exception
+```
+
+* **BUNDLE wrap detection** (`hdc_fu_bundle`, P4.2.7): computed on the operands before the
+  operand gate and gated once at the end (a step only happens with the gate open), which takes
+  the gate off the path from the opcode register to `overflow_r`.
+
+Result (same flow, commit in the P4.2 report): WNS +1.290 ns (P3: +1.394 ns, v1: +1.281 ns),
+LUT 14 630, FF 9 106, BRAM 64, DSP 1. The worst path is now the write enable of the scratchpad
+from the sequencer byte counter, as in P3.
+
+## 12. Cycles per instruction after P4.2 (measured)
+
+STATUS.busy cycles of every compute instruction (the cycles with `busy_o` high, the issue
+cycle t0 included; they are also what PERF_* adds per instruction), measured by the
+characterisation suite (`make -C sim char RTL=v2`, `build/sim/cycles/char_v2_*.json`) on the
+final P4.2 RTL. R = rows of the vector (`HVSIZE / (4·SIMD)`), CB = COUNTER_BITS, C = classes
+(HVCLASS). Points are the distinct R (distinct (R, C) pairs for SEARCH) the suite measured.
+Every measured point lies on the formula, at both configurations:
+
+| Instruction | Busy cycles | SIMD 4 / CB 4: points, range | SIMD 16 / CB 16: points, range |
+|---|---|---|---|
+| BIND | R + 5 | 34, R = 1..128 | 10, R = 1..32 |
+| BUNDLE | R·CB + 5 | 34, R·CB = 4..512 | 9, R·CB = 16..256 |
+| CLIP | R·CB + 5 | 33, R·CB = 4..512 | 9, R·CB = 16..256 |
+| PERM, k < R | R + 4 | 32, R = 2..128 | 9, R = 2..32 |
+| PERM, k >= R | R + 4 + 33 (the division of section 11.3; by construction, not in the suite) | — | — |
+| SIM | R + 7 | 34, R = 1..128 | 10, R = 1..32 |
+| SEARCH | R·C + 8 | 102 (R, C) pairs, R·C = 2..390 | 49 (R, C) pairs, R·C = 2..112 |
+| an instruction that raises at issue | 1 (t0) | contract suite | contract suite |
+
+One row is read per cycle (BUNDLE and CLIP read CB counter rows per hypervector row); the
+constant is the issue cycle, the read latency (2), the FU stages and the last write. SIM and
+SEARCH write one word after the three stages of `hdc_fu_sim` (and the compare stage of
+`hdc_fu_search`). MEMLD and MEMSTR last one cycle per beat when the stream never stalls, plus
+the start and the last write (MEMLD) or the FIFO fill (MEMSTR); they are not in the table
+because their time depends on the stream. P4.3 turns this table into checks on every
+configuration of the matrix.

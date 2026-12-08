@@ -30,9 +30,7 @@ entity hdc_fu_bind is
     b_i         : in  std_logic_vector(32*SIMD-1 downto 0);    -- rs2 row
     result_o    : out std_logic_vector(32*SIMD-1 downto 0);
     valid_o     : out std_logic;                               -- write result_o now
-    done_o      : out std_logic;                               -- P4 (needs the last-row tag)
-    v1_stall_i  : in  std_logic;                               -- v1 halt_hdc_lat (P3 only)
-    v1_replay_i : in  std_logic                                -- v1 recover_state_wires (P3 only)
+    done_o      : out std_logic                               -- P4 (needs the last-row tag)
   );
 end entity;
 
@@ -50,7 +48,7 @@ begin
     if rst_ni = '0' then
       result_o <= (others => '0');
     elsif rising_edge(clk_i) then
-      if v1_stall_i = '0' and en_i = '1' and (valid_i = '1' or v1_replay_i = '1') then
+      if en_i = '1' and valid_i = '1' then
         result_o <= a xor b;
       end if;
     end if;

@@ -6,8 +6,9 @@
 #
 #   vivado -mode batch -source ooc.tcl -tclargs <out_dir> <top> <period_ns> <generics> <files...>
 #
-# <generics> is a comma-separated list NAME=VALUE. Both clocks of the top (clk_i and
-# s00_axi_aclk) get the same period, as in the Zybo block design where both are FCLK0.
+# <generics> is a comma-separated list NAME=VALUE. Every clock input of the top gets the same
+# period: s00_axi_aclk (the only clock of rtl/ since P4.2.9) and, on hdl/, clk_i too (both are
+# FCLK0 in the Zybo block design).
 # Outputs in <out_dir>: utilization.rpt, utilization_hier.rpt, timing_summary.rpt,
 # summary.tsv (LUT, FF, BRAM, DSP, WNS, TNS, WHS), synth.dcp is not written (disk space).
 
@@ -28,8 +29,10 @@ foreach g $gens {
 }
 synth_design -top $top -part xc7z020clg400-1 -mode out_of_context {*}$generic_args
 
-create_clock -name clk -period $period [get_ports clk_i]
 create_clock -name aclk -period $period [get_ports s00_axi_aclk]
+if {[llength [get_ports -quiet clk_i]]} {
+  create_clock -name clk -period $period [get_ports clk_i]
+}
 
 report_utilization -file $out_dir/utilization.rpt
 report_utilization -hierarchical -file $out_dir/utilization_hier.rpt

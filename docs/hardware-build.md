@@ -73,7 +73,10 @@ Profile keys, overridable as `KEY=VALUE` on the `make` command line:
 The `v2` values of `ACCEL_IRQ` and `IP_VLNV` are provisional until the v2 top
 level (`rtl/hdc_accel_top.vhd`) exists; `bd.tcl` requires that top to have the
 ports `clk_i`, `rst_ni`, `s00_axi_aclk`, `s00_axi_aresetn` and the interfaces
-`S00_AXI`, `S_AXIS`, `M_AXIS`, and stops otherwise. The `v2` platform can be
+`S00_AXI`, `S_AXIS`, `M_AXIS`, and stops otherwise. Since P4.2.9 the v2 top has a
+single clock, `s00_axi_aclk` (no `clk_i`), the resets `s00_axi_aresetn` and
+`rst_ni`, and the outputs `irq_o`, `busy_o`, `load_store_busy_o`: `bd.tcl` must be
+adapted to it before a build with `RTL=rtl` (P5.5). The `v2` platform can be
 built around the legacy RTL, whose spare output `done_hdc_o` stands in for the
 interrupt:
 

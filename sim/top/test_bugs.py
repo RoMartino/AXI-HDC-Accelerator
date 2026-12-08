@@ -21,9 +21,10 @@ from typing import List, Optional, Tuple
 import cocotb
 import numpy as np
 from cocotb.triggers import ReadOnly, RisingEdge
-from hdc_tb import HdcEnv, regs
+from hdc_tb import HdcEnv, is_v2_hardware, regs
 from hdc_tb.bugs import bug_test, check_expected_names, control, verdict
 from hdcref import ops
+from hdcref import regmap as rm
 
 # --- helpers ------------------------------------------------------------------------------------
 
@@ -182,8 +183,7 @@ async def test_bug_A1_back_to_back_dropped(dut):
     for ad, w in ((rs1, acc), (rs2, hv), (x, a), (y, b), (rd2, canary2)):
         await env.load_region(ad, w)
     await env.issue_raw("bundle", rd1, rs1, rs2, d=d)
-    await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_CLEAR_DONE)    # hvbundle() ends here
-    await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_ENABLE)
+    await env.protocol.clear_done(env)                                # hvbundle() ends here
     await env.issue_raw("bind", rd2, x, y)                            # hvbind(), no wait
     control(stuck(env), "the BUNDLE is still running when the BIND opcode is written")
     st = await settled_status(env, "bundle", d)
@@ -940,9 +940,15 @@ async def test_bug_A8_interrupt_enable_ignored(dut):
     d = d_std(env)
     await bind_operands(env, d)
 
+    v2 = await is_v2_hardware(env)
+
     async def run_bind(enable: int) -> bool:
-        await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_CLEAR_DONE)
-        await env.write_reg(regs.INTERRUPT, enable)
+        if v2:      # v2: clear STATUS.done (W1C), interrupt enable in CONTROL
+            await env.write_reg(rm.STATUS, rm.STATUS_DONE.mask())
+            await env.write_reg(rm.CONTROL, rm.CONTROL_IRQ_EN_DONE.put(enable))
+        else:
+            await env.write_reg(regs.INTERRUPT, regs.INTERRUPT_CLEAR_DONE)
+            await env.write_reg(regs.INTERRUPT, enable)
         await env.issue_raw("bind", addr(env, 2), addr(env, 0), addr(env, 1), d=d)
         await env.protocol.settle(env, "bind", d)
         await ReadOnly()
@@ -953,7 +959,7 @@ async def test_bug_A8_interrupt_enable_ignored(dut):
     control(await run_bind(regs.INTERRUPT_ENABLE), "with the enable bit set the line rises")
     raised = await run_bind(0)
     verdict(dut._log, "A.8 interrupt enable", not raised, signature=raised,
-            observed=f"INTERRUPT = 0 (enable clear): done/interrupt line "
+            observed=f"interrupt enable clear: done/interrupt line "
                      f"{'high' if raised else 'low'} after the instruction")
 
 
@@ -1006,9 +1012,9 @@ async def test_bug_A10_bundle_overflow_not_flagged(dut):
     await env.load_region(addr(env, 0), full)
     await env.load_region(addr(env, 1), ones)
     _, overflow = await env.bundle(addr(env, 2), addr(env, 0), addr(env, 1), d)
+    st = await env.status()        # before the store: the v2 driver clears the flags first
     await env.check(addr(env, 2), d * cfg.cb // 8, "the counters wrap to 0")
     control(overflow, "hdcref reports an overflow")
-    st = await env.status()
     verdict(dut._log, "A.10 overflow flag", st is not None and st.overflow,
             signature=not (st is not None and st.overflow),
             observed=f"every counter wrapped to 0: {status_text(st)}")

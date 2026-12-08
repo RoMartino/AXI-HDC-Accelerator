@@ -37,16 +37,25 @@ EXPECTED_TESTS = {
     "unit_clipping": 2,
     "unit_similarity": 3,
     "unit_search": 2,
-    # P3: lockstep harness (sim/lockstep) and the functional units of rtl/fu/. The FU module
+    # P3: lockstep harness (sim/lockstep) and the functional units of rtl/fu/ (suites fu_*,
+    # named apart from the v1 unit suites: unit_search exists for both). The FU module
     # registers every test for every unit and skips those of the other units, so each unit
-    # run lists all of them (8, or 9 on the SIM unit, which adds the AS3 bug test).
+    # run lists all of them (10, or 11 on the SIM unit, which adds the AS3 bug test).
     "fuzz": 2,
     "fuzzself": 1,
-    "unit_bind": 8,
-    "unit_bundle": 8,
-    "unit_clip": 8,
-    "unit_sim": 9,
-    "unit_search": 8,
+    "fu_bind": 10,
+    "fu_bundle": 10,
+    "fu_clip": 10,
+    "fu_sim": 11,
+    "fu_search": 10,
+    # P4.2: BSC algebra on the top level; checks of the results-only lockstep harness (the
+    # module has one test for the normal build and one for the SELF_TEST build).
+    "bsc": 21,
+    "contract": 23,
+    "e2e": 1,
+    "regs": 13,
+    "lockres_self": 2,
+    "lockres_fault": 2,
 }
 """Tests per suite. Update it in the commit that adds or removes a test."""
 

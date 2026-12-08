@@ -45,18 +45,18 @@ make -C sim unit                     # unit tests of the functional units (secti
 make -C sim ci                       # CI-reduced suite (< 10 minutes on one core)
 make -C sim -j4 full                 # every suite on every configuration (section 4)
 make -C sim report                   # one line per JUnit file
-make -C sim fuzz                     # register fuzzer on the lockstep harness (section 10.1)
-make -C sim lockstep                 # fuzzer, characterisation and bugs on the harness
-make -C sim lockstep-selftest        # the lockstep checker must catch an injected fault
-make -C sim -j3 gate                 # the check of every P3 step (self-test + lockstep, 2 configs)
 make -C sim lint                     # GHDL -Wall on rtl/; any warning fails
-make -C sim fuzz-batch               # fuzzer seeds 1-50 on the gate configurations, coverage
-make -C sim mutants                  # mutation test of the verification (section 10.2)
+make -C sim bsc                      # BSC algebra on the top level (section 12)
+make -C sim contract RTL=v2          # the v2 control contract on the top level (section 13)
+make -C sim regs RTL=v2              # unit tests of the register file (section 13)
+make -C sim e2e RTL=v2               # Iris end to end, RTL = hdcref bit by bit (section 13.1)
+make -C sim structure                # no v1 leftovers in rtl/ (P4.2.10)
+make -C sim generics                 # the elaboration checks of the generics (P4.2.9)
 ```
 
 Parameters: `SIMD` (16), `CB` = COUNTER_BITS (16), `AW` = ADDR_WIDTH (16), `SPM_NUM` (4),
 `SEED` (1, the cocotb random seed), `CASES` (200 random cases per operation), `RTL` (`v1` =
-`hdl/`, `v2` = `rtl/`, `lockstep` = both side by side), `TESTCASE` (run one test), `PERF`
+`hdl/`, `v2` = `rtl/`; the lockstep harnesses of P3 and P4.2 run at `d9bbd04` and `c03edc1`), `TESTCASE` (run one test), `PERF`
 (performance counters, `true`), `FUZZ_ACTIONS` (400). With `RTL=v2`, `make -C sim unit` tests
 the functional units of `rtl/fu/` instead of the v1 ones.
 
@@ -231,7 +231,12 @@ turns the run red. A run of a single test (`TESTCASE=...`) is not counted.
 ## 10. The restructured RTL: lockstep harness, fuzzer, mutation test (P3)
 
 P3 rewrote the RTL into `rtl/` (one entity per file, docs/microarchitecture.md) without changing
-its behaviour, cycle by cycle. The evidence:
+its behaviour, cycle by cycle. The cycle-by-cycle harness, the fuzzer and the mutation test of
+this section were retired by the first fix of P4.2 (P4.2.1), which changes `rtl/` on purpose:
+their make targets (`fuzz`, `lockstep`, `lockstep-selftest`, `gate`, `fuzz-batch`, `mutants`,
+`lockstep-full`) run at commit `d9bbd04`, the last commit before that fix; the files stay in
+`sim/lockstep/` until P9.3 removes `hdl/`. From P4.2.1 the reference is the results-only harness
+of section 10.4. The evidence of P3:
 
 * every suite of this page runs on `rtl/` with `RTL=v2`, with the same expected failures as v1;
 * the **lockstep harness** `sim/lockstep/hdc_lockstep.vhd` runs `hdl/` (compiled into library
@@ -309,19 +314,43 @@ Outside that run the self-check test is reported as skipped.
 ### 10.4 During P4: "end of instruction, results only"
 
 From P4.2.1 on, `rtl/` changes behaviour on purpose, so the cycle-by-cycle comparison no longer
-holds. Until π is removed (P4.2.6) the harness is used in a second mode, to be added by the first
-P4.2 commit:
+holds. Until π is removed (P4.2.6) a second harness compares the two designs on their results
+only: `sim/lockstep/hdc_lockstep_results.vhd`, selected with `RTL=lockres` (built by the first
+P4.2 commit, before any fix, and checked then on the unchanged `rtl/`).
 
-* stimulus: only the P2 characterisation suite with `V1SafeProtocol` (safe conditions: operands
+* Stimulus: only the P2 characterisation suite with `V1SafeProtocol` (safe conditions: operands
   written before the opcode, a wait long enough for both designs, a reset after every
-  transfer), never the fuzzer;
-* comparison: no per-cycle check; every write of either side updates a shadow copy of its
-  scratchpad kept in the harness, and when both cores are idle and no transfer runs, the rows
-  written since the last check must be equal on the two sides;
-* a P4.2 fix that changes a result under the safe conditions is a regression, not a fix.
+  transfer), never the fuzzer. The AXI4-Lite outputs, `done_hdc_o` and the stream outputs of
+  the harness are those of v1; `busy_hdc_o` and `load_store_busy_o` are the OR of the two
+  designs, so the computed waits of the protocol must cover both (a design still busy after
+  the wait is a timeout, a red run).
+* Input stream: v1 takes the beats from the test bench; every beat v1 accepts is queued in a
+  FIFO of the harness that feeds `rtl/` with its own handshake, so `rtl/` receives exactly the
+  beats v1 consumed, whenever it is ready.
+* Output stream: both designs see the TREADY of the test bench; their beats are queued and
+  compared in order (data and TLAST).
+* Scratchpads: every write of either side (lane RAM write ports, through external names)
+  updates a shadow copy of that side's scratchpad and marks the row dirty; when both designs
+  have been idle for 8 cycles (busy and transfer flags low on both, input FIFO empty, no write)
+  every dirty row is compared on the two sides. Both scratchpads start at zero, so equal dirty
+  rows at every check mean equal contents.
+* The first difference stops the simulation with bank, row, lane and time.
+* A P4.2 fix that changes a result under the safe conditions is a regression, not a fix.
+
+`make -C sim lockres` runs `sim/lockstep/test_lockstep_results.py` (one instruction of every
+kind: the harness must have compared at least the rows written and some output beats, and found
+no difference) and the characterisation suite on the harness. `make -C sim lockres-selftest`
+builds the harness with `SELF_TEST` (bit 0 of every beat given to `rtl/` inverted): the checker
+must report the first load. `make -C sim -j2 gate-p4` is the check of every P4.2 commit: `hdl/`
+unchanged, self-test, then `lockres` on the two gate configurations (SIMD 4/CB 4 and SIMD 16/
+CB 16, AW 16).
 
 From P4.2.6 the v1 counter layout differs from v2, so the harness has no reference left; the
-suites against `hdcref` (layout v2, `V2Protocol`) take over.
+suites against `hdcref` (layout v2, `V2Protocol`) take over. Its make targets (`lockres`,
+`lockres-selftest`, `gate-p4`) left the Makefile with P4.2.6 and run at commit `c03edc1`, the
+last commit before it; the files stay in `sim/lockstep/` until P9.3 removes `hdl/`. Over P4.2.1
+to P4.2.5 the gate was green after every commit at SIMD 4/CB 4 and SIMD 16/CB 16 (at SIMD 16
+the characterisation compared 81 065 scratchpad rows and 78 218 output beats).
 
 ## 11. Status on v1 (seed 1)
 
@@ -364,7 +393,10 @@ distinct value each (no aliasing); writes to the 8 read-only registers (SIMD, SP
 performance counters) change nothing. INSTR is not written by this test: it starts an
 instruction and reads 0 one cycle later.
 
-**Performance counters.** With `PERFORMANCE_COUNTER = true` (the `hdl/` wrapper default, `PERF=true`)
+**Performance counters.** v2 (since P4.2.9) accumulates the STATUS.busy cycles per type:
+`test_smoke_perf_counters_match_busy` compares the increment of each counter with the cycles
+`busy_o` is high, and the other counters must not move. The v1 text follows.
+With `PERFORMANCE_COUNTER = true` (the `hdl/` wrapper default, `PERF=true`)
 each counter equals the number of cycles `busy_hdc_o` is high for its instruction: in the
 cycle file, 2046 of 2046 (configuration, operation, D) entries agree after round 3 (2076 of 2076
 after round 1), and
@@ -423,9 +455,102 @@ is exact (section 7).
 A.11 (dead logic) is not a behaviour and has no test; P3 removes the dead code only where the
 regression shows it is unreachable.
 
-## 12. To be completed
+## 12. The BSC algebra (`sim/unit/v2/test_bsc_algebra.py`, P4.2)
 
-* v2 protocol (`V2Protocol`, STATUS register): P4.
+User ruling of 7 December 2026: the algebraic correctness of the Binary Spatter Code operations
+is the first acceptance criterion of v2. `make -C sim bsc` drives the accelerator top level
+through AXI with the protocol of the run and checks one rule per test, computing with the RTL
+only (the result of one instruction is the operand of the next) and comparing every result
+bit-exactly with `hdcref` in the **v2 specification** (natural counter layout), whatever the
+layout of the RTL under test. Statistical bounds are 6 standard deviations, with fixed seeds.
+
+| Test | Rule |
+|---|---|
+| `test_bsc_bind_xor_bitexact` | BIND is the XOR of every dimension (random, zero, all-ones, complementary, equal operands) |
+| `test_bsc_bind_involution` | `a ^ a = 0`, `(a ^ b) ^ b = a` |
+| `test_bsc_bind_commutative` | `a ^ b = b ^ a` (operands swapped between the read ports) |
+| `test_bsc_bind_associative` | `(a ^ b) ^ c = a ^ (b ^ c)` |
+| `test_bsc_bind_preserves_hamming` | `d(a ^ c, b ^ c) = d(a, b)`, both measured by SIM |
+| `test_bsc_random_quasi_orthogonal` | random HVs are `D/2 +- 6 sigma` apart (`sigma = sqrt(D)/2`), SIM = hdcref |
+| `test_bsc_bundle_counters_bitexact` | counter `i` + bit `i` in the natural layout, modulo `2^CB`, also in place |
+| `test_bsc_clip_threshold_rule` | bit = counter > floor(N/2); a tie (N even, counter = N/2) gives 0 |
+| `test_bsc_bundle_clip_same_group_order` | `CLIP(BUNDLE(0, x), 1) = x` (the same bit order in BUNDLE and CLIP) |
+| `test_bsc_bundle_majority` | `CLIP(BUNDLE of n HVs, n)` is the bitwise majority, ties to 0 |
+| `test_bsc_bundle_similar_to_addends` | the majority of 3 HVs is `D/4` from each addend, `D/2` from an unrelated HV |
+| `test_bsc_bind_distributes_over_bundle` | `c ^ maj(x1, x2, x3) = maj(c ^ x1, c ^ x2, c ^ x3)` |
+| `test_bsc_permute_rotation` | PERM by `k < R` rotates the D dimensions by `32 * SIMD * k` (bit by bit) |
+| `test_bsc_permute_inverse_and_isometry` | PERM by `R - k` undoes PERM by `k`; distances kept; `d(a, PERM a) ~ D/2` |
+| `test_bsc_permute_mod_d` | `k >= R` rotates by `32 * SIMD * k mod D` and writes nothing outside RD |
+| `test_bsc_permute_single_row` | with one row every rotation is the identity |
+| `test_bsc_search_min_hamming` | SEARCH = first class at minimum distance, the same as the SIM of every class |
+| `test_bsc_search_single_row` | one row per class, nearest class in every position |
+| `test_bsc_search_class0_back_to_back` | class 0 found right after a SEARCH, a BUNDLE or a CLIP, with no reset |
+| `test_bsc_search_large_d` | D = 16384, every distance above 8192 |
+| `test_bsc_search_tie_first_class` | ties at the minimum: the first class wins (any position, equal or different vectors, distance 0 and D, R = 1); SEARCH_DIST on v2 (added after the review of P4.2) |
+
+Where an RTL violates a rule, the test is a strict expected failure (`BSC_EXPECTED_FAILURES`
+in `sim/cocotb/hdc_tb/bsc.py`); only a rule violation or a scoreboard mismatch counts as that
+failure, and the log says which rule failed and how. On v1 (and on `rtl/` before the fixes)
+eleven tests fail: the five BUNDLE rules (π, A.13), PERM with `k >= R` (A.7) and with one row
+(AS1), SEARCH with one row per class (N2, also the R = 1 case of the tie test), right after
+another instruction (N1, N3, A.2) and with D > 8192 (A.2). The fix of each defect removes its names in the same commit.
+
+## 13. The v2 control contract (`sim/top/test_contract.py`, `sim/unit/v2/test_regs_v2.py`)
+
+`make -C sim contract RTL=v2` checks on the top level, through AXI as software would, the parts
+of the contract of `rtl/regmap.yaml` that P4.2 adds; it runs on v2 hardware only (recognised by
+the ID register). `make -C sim regs RTL=v2` runs the register file alone, with an AXI4-Lite
+driver that lines a register write up with a status pulse of the core in the same clock cycle
+(the "set wins over clear" rule of the sticky flags cannot be timed through the AXI master).
+Each test enters with the fix that implements its part:
+
+| Fix | Tests |
+|---|---|
+| P4.2.1 | `test_contract_status_done_w1c`, `test_contract_busy_visible_after_write_response`, `test_contract_reject_while_busy`, `test_contract_operands_captured`; `test_regs_done_sticky_set_wins`, `test_regs_instr_accept_and_reject` |
+| P4.2.3 | `test_contract_exceptions` (25 cases: every code and operand, predicted by `hdcref.isa`; scratchpad and stream untouched, nothing runs later), `test_contract_allowed_aliases_run`, `test_contract_first_exception_kept`, `test_contract_illegal_instruction`; `test_regs_exception_first_wins_and_clears_with_error`, `test_regs_illegal_instruction` |
+| P4.2.4 | `test_contract_rows_and_alignment` (sizes and alignment per operand vs `hdcref.isa`), `test_contract_whole_bank_footprints`, `test_contract_perm_any_k` (k up to 2^32 - 1, R = 3 and R = 1) |
+| P4.2.2 | `test_contract_search_registers` (SEARCH_IDX/DIST = hdcref for R = 1, 2, 3; unchanged by a SEARCH that raises; SEARCH right after every other instruction); FU tests of SIM (class tags, `start_i`) and SEARCH (model with `start_i`, first minimum across two instructions) |
+| P4.2.5 | `test_contract_transfers_are_instructions` (MEMLD waiting for data with busy, INSTR rejected meanwhile, bubbles and backpressure, whole-bank transfers), `test_contract_tlast_mismatch` (short and long packets, beats written, leftover beats taken by the next MEMLD) |
+| P4.2.7 | `test_contract_overflow_flag` (sticky across a later BUNDLE without wrap, W1C), `test_contract_clip_n_range` (2^CB - 1 runs, 2^CB and 2^32 - 1 raise), `test_contract_random_exceptions` (`CASES` random operand sets of every opcode vs `hdcref.isa`, every outcome covered); `test_regs_overflow_sticky_set_wins`; FU test `test_bundle_overflow_flag` |
+| P4.2.8 | `test_contract_bus_responses` (OKAY on 0x00-0x7C, SLVERR with data 0 on reads at 0x80-0xFFC, SLVERR and no change for writes there, to read-only and reserved words, with partial WSTRB, INSTR included), `test_contract_interrupt` (the line for every combination of enable and outcome, W1C drops it), `test_contract_soft_reset` (a running BUNDLE and a MEMLD waiting for data aborted: busy 0, flags/INSTR/EXC cleared, TREADY low, operands and enables kept, next instructions correct); `test_regs_bus_responses`, `test_regs_arready_waits_for_rvalid`, `test_regs_interrupt_enables`, `test_regs_soft_reset` |
+| P4.2.9 | `test_contract_resets` (rst_ni stops a running BUNDLE and keeps the registers, the AXI reset clears them, instructions run after both), `test_contract_instr_during_core_reset` and `test_regs_instr_rejected_during_core_reset` (INSTR while the core is in reset: rejected, nothing runs; added after the review), `test_contract_perf_counters` (busy cycles per type, an ILLEGAL_ADDRESS BIND counted, transfers not counted, kept by rst_ni and soft reset, perf_clear); `test_smoke_perf_counters_match_busy` (increments); `test_regs_perf_counters`, `test_regs_soft_reset_ignores_core_pulses`; `test_bug_A9_unsynchronised_clocks` (one clock); `make -C sim generics` (the elaboration checks) |
+| P4.2.10 | `make -C sim structure` (no v1 leftovers in `rtl/`); the equivalence of the removed code shown by temporary assertions over the suites (docs/microarchitecture.md section 11.10); every suite unchanged |
+
+The bug reproductions (section 7) and the BSC suite (section 12) also run on v2 hardware with
+`V1SafeProtocol`: it recognises v2 by the ID register, then reads STATUS and the exception and
+search registers for `status()` and does not write INTERRUPT (reserved in v2). From P4.2.5,
+when transfers became instructions, `rtl/` is driven by default with `V2Protocol` (`RTL=v2`
+sets `PROTOCOL=v2`): the driver sequence of `rtl/regmap.yaml` (W1C of the flags, operands,
+INSTR, STATUS read until busy = 0, done or error), no reset after transfers and no computed
+waits; an instruction that ends with error raises `HdcError` with EXC_CODE and EXC_INFO. The
+busy port is sampled only to measure cycles. `PROTOCOL=v1safe` still runs the v1 sequences on
+`rtl/` (the results-only harness uses them).
+`PENDING_V2` in `sim/cocotb/hdc_tb/bugs.py` listed the parts of the contract `rtl/` did not
+implement yet (BUNDLE overflow, SEARCH distance, HVCLASS counting classes): the golden-vector
+test counted those outputs as not observed, and the protocol wrote HVCLASS in bytes, until the
+fix that added them removed the name. It is empty since P4.2.7.
+
+`python/hdcref/isa.py` (P4.2.3) is the executable form of the operand checks (codes, priority,
+operands from `hdcref.regmap`); `python/tests/test_isa.py` pins it with hand-written cases.
+
+### 13.1 End to end: Iris (`sim/top/test_e2e_iris.py`)
+
+`make -C sim e2e RTL=v2` runs the whole classifier of `hdcref` (`encoder.encode`,
+`classifier.train`, `classifier.predict`, the instruction order of the v1 driver) twice, in
+Python and on the RTL through AXI with the v2 protocol, every step an instruction: per sample,
+MEMLD of a zero counter block, BIND and BUNDLE per feature, CLIP; per class, BUNDLE of its
+encoded samples and CLIP with N = its sample count; per test sample, SEARCH over the prototypes
+and SIM against each. It requires, for every sample, the encoded HV (read back), the
+prototypes, the predicted class with SEARCH_DIST and the SIM distances equal to `hdcref`, hence
+the same accuracy. Data `datasets/iris` (120 training, 30 test samples), D = 1024, 10 levels,
+seed 1; with CB = 4 each class trains on its first 15 samples (a counter holds 15). Results:
+SIMD 4/CB 4 (45 training samples) 28/30 = 93.3 %, SIMD 16/CB 16 (120) 27/30 = 90.0 %, the RTL
+equal to `hdcref` sample by sample (v1 on the V9 board: 3.3 %, audit, because of pi).
+
+## 14. To be completed
+
+* The full configuration matrix of v2 with 1000 random cases per operation and the cycle
+  formulas checked against `docs/microarchitecture.md` section 12: P4.3.
 * xsim: the same top-level regression on the Zybo configuration, and the post-synthesis netlist
   on a subset (design spec 10.3).
 * Top-level random valid/ready and backpressure on stores, exceptions with codes and recovery,
