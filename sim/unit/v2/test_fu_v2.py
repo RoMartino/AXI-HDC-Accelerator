@@ -172,6 +172,33 @@ async def test_clip_vs_hdcref(dut):
         assert np.array_equal(np.array(got, dtype=np.uint32), expected), f"trial {trial}, N={n}"
 
 
+@only("clip")
+async def test_clip_top_counters(dut):
+    """Counters at the top of their range (2**CB - 1, 2**(CB-1), 2**(CB-1) - 1) against small
+    and large N: the comparison with floor(N/2) uses every bit of the counter (P4.3: at
+    COUNTER_BITS = 32 a 31-bit comparison dropped bit 31 and gave 0 for counters >= 2**31)."""
+    bench = UnitBench(dut, INPUTS)
+    await bench.start()
+    top = (1 << CB) - 1
+    pattern = [top, 1 << (CB - 1), (1 << (CB - 1)) - 1, 0, top - 1, 1]
+    d = 32 * SIMD
+    values = np.array([pattern[i % len(pattern)] for i in range(d)], dtype=np.int64)
+    acc = ops.counters_from_list(values, CB, "v2")
+    for n in (0, 1, 2, 3, top - 1, top):
+        got = []
+        for c in range(CB + 1):
+            v = dict(en_i=1, sel_i=1, valid_i=int(c < CB), scalar_i=n)
+            if c < CB:
+                v.update(a_i=row(acc, c))
+            await bench.step(**v)
+            if bench.get("valid_o"):
+                got += int_to_words(bench.get("result_o"), SIMD)
+            await bench.next()
+        expected = ops.bits_to_hv((values > n // 2).astype(np.uint8))
+        assert np.array_equal(np.array(got, dtype=np.uint32), expected), \
+            f"N={n}: counters {pattern[:3]} vs floor(N/2) = {n // 2}"
+
+
 # --- SIM ---------------------------------------------------------------------------------------
 
 async def sim_rows(bench, a, b, rows):

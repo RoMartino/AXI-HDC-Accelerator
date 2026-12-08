@@ -91,7 +91,9 @@ begin
     for i in 0 to SIMD-1 loop
       for k in 0 to CN-1 loop
         c := unsigned(counters(32*i + COUNTER_BITS*(k+1) - 1 downto 32*i + COUNTER_BITS*k));
-        if resize(c, 31) <= thr then
+        -- the whole counter against the whole floor(N/2): at COUNTER_BITS = 32 a counter can
+        -- reach 2**31 and more, which a 31-bit comparison would drop (P4.3)
+        if resize(c, 32) <= resize(thr, 32) then
           blk(idx) := '0';
         else
           blk(idx) := '1';
