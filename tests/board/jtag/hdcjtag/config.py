@@ -3,7 +3,8 @@
 """Board configuration: bitstream, ps7_init, FCLK0, address and register map.
 
 A configuration is a JSON file (``configs/*.json``). Numbers may be written as
-hexadecimal strings. Paths are relative to the repository root unless
+hexadecimal strings. ``extends`` names another configuration (relative path) whose keys this
+one overrides, dictionaries merged key by key (``v2-simd4.json`` extends ``v2.json``). Paths are relative to the repository root unless
 absolute. ``xsa`` is unpacked into ``tests/board/jtag/build/<name>/xsa`` and
 supplies the bitstream and ``ps7_init.tcl`` unless ``bitstream`` /
 ``ps7_init`` are given explicitly.
@@ -53,10 +54,35 @@ def _vitis_from_env_files() -> Optional[str]:
     return val
 
 
+def _merge(base: Dict[str, Any], over: Dict[str, Any]) -> Dict[str, Any]:
+    """``base`` updated with ``over``: dictionaries merge key by key, other values replace."""
+    out = dict(base)
+    for key, value in over.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def load_raw(path: str, depth: int = 0) -> Dict[str, Any]:
+    """The JSON of a configuration, with ``extends`` (a configuration file, relative to this
+    one) resolved: the base first, then this file's keys on top (dictionaries merged)."""
+    with open(path, encoding="utf-8") as fh:
+        raw = json.load(fh)
+    base = raw.pop("extends", None)
+    if base is None:
+        return raw
+    if depth > 4:
+        raise SystemExit("%s: 'extends' nested too deep" % path)
+    if not os.path.isabs(base):
+        base = os.path.join(os.path.dirname(os.path.abspath(path)), base)
+    return _merge(load_raw(base, depth + 1), raw)
+
+
 class Config:
     def __init__(self, path: str, overrides: Optional[Dict[str, Any]] = None) -> None:
-        with open(path, encoding="utf-8") as fh:
-            raw = json.load(fh)
+        raw = load_raw(path)
         for key, value in (overrides or {}).items():
             node = raw
             parts = key.split(".")

@@ -68,3 +68,34 @@ def verdicts(records: List[Dict]) -> Dict[str, List[str]]:
     for r in records:
         out.setdefault(r["test"], []).append(r["verdict"])
     return out
+
+
+# -- v2 ---------------------------------------------------------------------------------------
+def v2_config(tmp: str, simd: int = 16) -> Config:
+    """configs/v2[-simdN].json with dummy hardware files (an ideal v2 build of that SIMD)."""
+    from hdcjtag.config import load_raw
+    name = "v2.json" if simd == 16 else "v2-simd%d.json" % simd
+    raw = load_raw(os.path.join(JTAG, "configs", name))
+    for f in ("bit", "tcl"):
+        open(os.path.join(tmp, "dummy." + f), "w").close()
+    raw.update({"name": "offline-" + raw["name"], "xsa": None, "xilinx_vitis": tmp,
+                "bitstream": os.path.join(tmp, "dummy.bit"),
+                "ps7_init": os.path.join(tmp, "dummy.tcl")})
+    path = os.path.join(tmp, "v2-simd%d.json" % simd)
+    with open(path, "w") as fh:
+        json.dump(raw, fh)
+    return Config(path)
+
+
+def run_v2(cfg: Config, suite, name: str, fn, mode: str = "ref",
+           mutate: Optional[Set[int]] = None, seed: int = 7, scale: float = 0.2):
+    """Run one test function of ``suite`` on a fresh fake v2 board with the v2 driver."""
+    from fakeboard import FakeBoardV2
+    board = FakeBoardV2(cfg, mode=mode, mutate=mutate)
+    out = tempfile.mkdtemp(prefix="offline-v2-")
+    ctx = Context(board, cfg, out, seed, scale)
+    ctx.tags = getattr(suite, "TAGS", {})
+    ctx.suite = suite.__name__.split(".")[-1]
+    ctx.guarded(name, fn)
+    ctx.close()
+    return ctx.records, board

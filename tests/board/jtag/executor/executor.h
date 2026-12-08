@@ -16,7 +16,7 @@
 #ifndef HDC_EXECUTOR_H
 #define HDC_EXECUTOR_H
 
-#define EXEC_VERSION 2u
+#define EXEC_VERSION 4u
 
 #define MBOX_ADDR 0x00100000u /* mailbox, 256 bytes, in DDR */
 
@@ -70,7 +70,8 @@
 #define OP_RD 0x02u       /* addr                     -> val */
 #define OP_POLL 0x03u     /* addr mask value timeout_us -> last_val ticks ok
                            * sub 0: until (rd & mask) == value
-                           * sub 1: until (rd & mask) != value */
+                           * sub 1: until (rd & mask) != value
+                           * a timeout is judged on one more read after the deadline */
 #define OP_DELAY_US 0x04u /* us */
 #define OP_TS 0x05u       /*                          -> lo hi */
 #define OP_MARK 0x06u     /* id                       -> id */
@@ -85,6 +86,8 @@
 #define OP_LDM 0x0Du      /* addr; sub = 2, 4 or 8: one LDM of sub words -> sub vals
                            * (a multi-beat read burst on the AXI port) */
 #define OP_STM 0x0Eu      /* addr; sub = 2, 4 or 8, then sub vals: one STM */
+#define OP_WRN 0x0Fu      /* addr val; sub = 1 (STRB) or 2 (STRH): a store narrower than a
+                           * word (WSTRB not 0b1111 on the AXI port) of the low bits of val */
 
 #define SEQ_MAX 256u
 

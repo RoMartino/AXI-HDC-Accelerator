@@ -271,6 +271,7 @@ on-chip memory (OCM), both volatile.
 
 ```sh
 tests/board/jtag/hdcboard.py all                       # every suite, V9 configuration
+tests/board/jtag/hdcboard.py all --config tests/board/jtag/configs/v2-simd4.json --seeds 1,2,3
 tests/board/jtag/hdcboard.py info diag                  # a quick health check and the V9 diagnostics
 tests/board/jtag/hdcboard.py regress --scale 0.1        # fewer random cases
 tests/board/jtag/hdcboard.py info --set fclk0.divisor0=10        # FCLK0 = 1000/10 = 100 MHz
@@ -299,9 +300,22 @@ How it works:
   divisors and expected frequency, address map, register offsets, opcodes,
   generics, counter layout (`accel.layout`), driver module (`driver`), rules of
   use (`protocol`), the defects present on the build (`defects`) and the
-  regression regions where those defects show (`risk_regions`). A v2 build
-  needs a new JSON file and a driver module for its register map (with its own
-  protocol: completion read from STATUS, no reset).
+  regression regions where those defects show (`risk_regions`). A
+  configuration may `extend` another one (dictionaries merged key by key).
+* v2 builds: `configs/v2.json` (SIMD 16), `v2-simd8.json`, `v2-simd4.json`
+  (bitstreams of `make -C fpga/zybo-z7-20 all RTL=rtl SIMD=<n>`, expected in
+  `build/fpga/rtl-simd<n>-cb16-aw16/`), driver `hdcjtag/accel_v2.py` with the
+  protocol of `docs/register-map.md`: wait for `STATUS.busy` = 0, clear the
+  flags (W1C `0x1E`), write the operands and INSTR, poll STATUS, read
+  EXC_CODE/EXC_INFO before the next clear; no reset, no settle delay. The host
+  checks every instruction against `hdcref.isa` (done, or the exact exception),
+  `rejected` = 0 and the growth of its PERF_* counter against the cycle
+  formulas. `defects` is empty: every v1 defect must give
+  `bug-not-reproduced`. Suites only for v2: `contract` (register map, bus
+  errors, flags, exceptions, soft reset, interrupt), `bsc` (the BSC rules),
+  `stress` (random instruction streams against a scratchpad model, XADC
+  temperature; `--set soak.minutes=M` for a long run); `all` runs every suite
+  the driver supports.
 * Expected verdicts: every result line carries a defect id or none. A line
   without one must pass; a line whose defect is listed in `defects` must be
   `bug-confirmed`; any other tagged line must be `bug-not-reproduced`. The run
@@ -313,6 +327,10 @@ How it works:
 Options: `--seeds A,B,C` (every suite once per seed), `--scale X`,
 `--set key=value`, `--only test,...` (debugging only), `--out DIR` (must not
 exist).
+
+Offline: `python3 -m pytest tests/board/jtag/tests -q` runs the suites on
+`tests/fakeboard.py` (an ideal accelerator, v1 map and v2) with fault
+injection, without board or Vivado.
 
 Results: `tests/board/jtag/results/<UTC>-<config>/` with `results.jsonl` (one
 line per verdict, with `expected` and `as_expected`), `summary.txt`,
@@ -331,3 +349,4 @@ line per verdict, with `expected` and `as_expected`), `summary.txt`,
 | `sudo: a password is required` | NOPASSWD rule missing | section 4 |
 | `/dev/ttyUSB0` vanished | `hw_server` took the JTAG interface | expected; the UART is interface 1 |
 | board frozen during a PL access | AXI transaction never answered | power cycle |
+| `no xc7z020 on the JTAG chain`, no `0403:6010` in `lsusb`, `error -71` in `dmesg` | the FT2232 of the board disconnected (board off, cable) | power switch / wall supply, re-plug the PROG/UART cable |

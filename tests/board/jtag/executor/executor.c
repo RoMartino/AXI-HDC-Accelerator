@@ -153,6 +153,7 @@ static int fixed_args(uint32_t op) {
     case OP_WRBLK: return 2;
     case OP_LDM: return 1;
     case OP_STM: return 1;
+    case OP_WRN: return 2;
     default: return -1;
   }
 }
@@ -230,6 +231,14 @@ void executor_main(void) {
           el = gt_now() - ts;
           ok = sub ? ((v & mask) != value) : ((v & mask) == value);
           if (ok || el > limit) break;
+        }
+        if (!ok) {
+          /* The deadline passed after a read that did not match. If the core was stopped
+           * between that read and the clock read (the debugger reads memory through the
+           * core while it runs: about 1.8 ms each time), the read is stale: judge the
+           * timeout on a read taken after the deadline. */
+          v = *p;
+          ok = sub ? ((v & mask) != value) : ((v & mask) == value);
         }
         PUT(v);
         PUT(el > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)el);
@@ -341,6 +350,16 @@ void executor_main(void) {
         next = pc + 2u + sub;
         break;
       }
+      case OP_WRN:
+        if (sub == 1u) {
+          *(volatile uint8_t*)(uintptr_t)a[0] = (uint8_t)a[1];
+        } else if (sub == 2u) {
+          *(volatile uint16_t*)(uintptr_t)a[0] = (uint16_t)a[1];
+        } else {
+          finish(mb, ST_BAD_PROGRAM, pc, nres, ops, timeouts, t0);
+          return;
+        }
+        break;
       default:
         finish(mb, ST_BAD_OPCODE, pc, nres, ops, timeouts, t0);
         return;

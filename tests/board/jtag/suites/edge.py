@@ -29,6 +29,7 @@ class Operands:
         rng = ctx.rng
         cb = ctx.cfg.generics["COUNTER_BITS"]
         self.cb = cb
+        self.simd = ctx.cfg.generics["SIMD"]
         self.layout = ctx.cfg.layout
         self.cw = HV * cb // 4
         self.x = rand_words(rng, reps * 32).reshape(reps, 32)        # SPM_A + 128 i
@@ -81,7 +82,7 @@ class Operands:
         if op == "CLIP":
             return ref_clip(self.cacc[i], self.N[i], self.cb, self.layout)
         if op == "PERM":
-            return ops.permute(self.x[i], self.k[i], 16)
+            return ops.permute(self.x[i], self.k[i], self.simd)
         if op == "SIM":
             return np.array([ops.hamming(self.x[i], self.y[i])], dtype=np.uint32)
         return np.array([ops.search(self.x[i], self.am[i])[0]], dtype=np.uint32)
@@ -106,7 +107,7 @@ def edge_pairs(ctx: Context) -> None:
                     a.gpio_reset()
                     rd1, rs1, rs2, hc = o.issue_args(op1, (i + 1) % reps, D * BANK + 0x8000)
                     if hc:
-                        a.set("HVCLASS", hc)
+                        a.set("HVCLASS", a.hvclass_value(HV, hc))
                     a.issue(op1, rd1, rs1, rs2)
                     prog.delay_us(a.settle_us(op1, HV, hc))
                     if mode == "reset":
@@ -114,7 +115,7 @@ def edge_pairs(ctx: Context) -> None:
                     rd2 = C * BANK + row * 2048
                     rd2, rs1, rs2, hc = o.issue_args(op2, i, rd2)
                     if hc:
-                        a.set("HVCLASS", hc)
+                        a.set("HVCLASS", a.hvclass_value(HV, hc))
                     a.issue(op2, rd2, rs1, rs2)
                     prog.delay_us(a.settle_us(op2, HV, hc))
                     slots.append((op2, i, row))
@@ -200,7 +201,7 @@ def edge_latency(ctx: Context) -> None:
             a.gpio_reset()
             a.set("HVSIZE", h)
             if op == "SEARCH":
-                a.set("HVCLASS", nclass * h)
+                a.set("HVCLASS", a.hvclass_value(h, nclass * h))
             # one back-to-back sequence: the instruction, k filler reads, the probe BIND.
             # The probe writes at SPM_D + 0x8000 + 0x100 j, out of reach of the instruction,
             # whose output may be redirected to SPM_D by the probe's RD write (A.1).
@@ -255,8 +256,13 @@ def edge_latency(ctx: Context) -> None:
 # =============================================================================== transfers
 def edge_transfers(ctx: Context) -> None:
     rng = ctx.rng
-    # (1) two packets queued in the PS->PL FIFO before their loads, GPIO reset between loads
-    p1, p2 = rand_words(rng, 512 * 16), rand_words(rng, 400 * 16)
+    # (1) two packets queued in the PS->PL FIFO before their loads, GPIO reset between loads.
+    # In the v2 block design the GPIO reset empties the FIFOs (gpio.flushes_stream): there the
+    # two loads follow each other with no reset, waiting for STATUS.busy = 0 in between.
+    flush = bool(ctx.cfg.gpio.get("flushes_stream"))
+    fifo_bytes = ctx.cfg.generics["FIFO_BEATS"] * 4 * ctx.cfg.generics["SIMD"]
+    n1, n2 = (fifo_bytes // 2 // 64, fifo_bytes * 2 // 5 // 64) if flush else (512, 400)
+    p1, p2 = rand_words(rng, n1 * 16), rand_words(rng, n2 * 16)
     prog, a = ctx.new()
     a.pl_reset()
     s1, s2 = a.tx_put(p1), a.tx_put(p2)
@@ -267,10 +273,16 @@ def edge_transfers(ctx: Context) -> None:
     x2 = a.mm2s_wait()
     a.memld_issue(A * BANK, p1.size * 4)
     prog.delay_us(100)
-    a.gpio_reset()
+    if flush:
+        prog.poll(a.reg("STATUS"), 1, 0, 1000)
+    else:
+        a.gpio_reset()
     a.memld_issue(B * BANK, p2.size * 4)
     prog.delay_us(100)
-    a.gpio_reset()
+    if flush:
+        prog.poll(a.reg("STATUS"), 1, 0, 1000)
+    else:
+        a.gpio_reset()
     sa = bulk_store(a, A * BANK, p1.size * 4)
     sb = bulk_store(a, B * BANK, p2.size * 4)
     r = ctx.run(prog)
@@ -280,8 +292,10 @@ def edge_transfers(ctx: Context) -> None:
         ga, gb = gather(r, sa), gather(r, sb)
         ok = np.array_equal(ga, p1) and np.array_equal(gb, p2)
         ctx.record("prefilled_fifo_two_loads", "pass" if ok else "fail",
-                   "two packets (32 KiB + 25 KiB) queued in the 64-KiB FIFO, then two HVMEMLD "
-                   "with a GPIO reset between: %s" % ("both exact" if ok else
+                   "two packets (%d B + %d B) queued in the %d-B FIFO, then two HVMEMLD %s: %s"
+                   % (p1.size * 4, p2.size * 4, fifo_bytes,
+                      "one after the other (STATUS.busy = 0 in between, no reset)" if flush else
+                      "with a GPIO reset between", "both exact" if ok else
                                                       "%s / %s" % (words_diff(ga, p1),
                                                                    words_diff(gb, p2))),
                    hypothesis="the first load after a reset is clean even with a pre-filled FIFO")
@@ -315,9 +329,10 @@ def edge_transfers(ctx: Context) -> None:
     recov = lx.ok(r) and l2.ok(r) and s3.ok(r) and np.array_equal(r.words(s3.name), data)
     ctx.record("dma_length_16_bits", "info",
                "MM2S with LENGTH=0x10040: %s, LENGTH reads back 0x%X (the register is %d bits "
-               "wide: a transfer of 64 KiB + 64 B moves 64 B)" % (
+               "wide; with 16 bits a transfer of 64 KiB + 64 B moves 64 B)" % (
                    xlen.describe(r), r.val(len_rb), ctx.cfg.dma["length_bits"]),
-               hypothesis="the AXI DMA length register is 16 bits (c_sg_length_width = 16)")
+               hypothesis="the AXI DMA length register is c_sg_length_width bits wide (V9: "
+                          "16; v2 block design: 23)")
     ctx.record("dma_s2mm_short_buffer", "pass" if recov else "fail",
                "S2MM buffer of 2 beats for a 4-beat HVMEMSTR: %s (DMASR 0x%X); after DMA + PL "
                "reset a load/store round trip is %s" % (

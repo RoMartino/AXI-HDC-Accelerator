@@ -56,10 +56,11 @@ def load_csv(path: str) -> Tuple[np.ndarray, np.ndarray]:
 
 
 class Model:
-    def __init__(self, cb: int) -> None:
-        d = 8 * HV
-        rng = Xoshiro128ss(SEED)
+    def __init__(self, cb: int, seed: int = SEED, d: int = 8 * HV) -> None:
+        rng = Xoshiro128ss(seed)
         self.cb = cb
+        self.d = d
+        self.seed = seed
         self.quant = encoder.Quantizer(LEVELS, np.zeros(4), np.ones(4))
         self.bv = encoder.make_base_vectors(rng, 4, d)
         self.lv = encoder.make_level_vectors(rng, LEVELS, d)
@@ -349,8 +350,145 @@ def safe_flow(ctx: Context, m: Model) -> Dict:
     return out
 
 
+# -- v2 flow on the board -----------------------------------------------------------------------
+def v2_flow(ctx: Context, m: Model) -> Dict:
+    """The pipeline of hdcref (encoder.encode, classifier.train, classifier.predict) on the
+    accelerator under the v2 protocol, one instruction after the other, no reset: the sequence
+    of ``sim/top/test_e2e_iris.py`` (encode: zero counters by MEMLD, BIND + BUNDLE in place per
+    feature, CLIP with N = features; train: BUNDLE into the class block, CLIP with N = class
+    count; predict: SEARCH over the prototypes, SIM against each)."""
+    prog, a = ctx.new()
+    a.pl_reset()
+    cb, d = m.cb, m.d
+    hv, cnt = d // 8, d * cb // 8
+    nf, ncls = m.bv.shape[0], 3
+    bv = [a.spm(0, f * hv) for f in range(nf)]
+    lv = [a.spm(1, v * hv) for v in range(LEVELS)]
+    protos = a.spm(1, LEVELS * hv)
+    acc = a.spm(2, 0)
+    classes = [a.spm(2, (c + 1) * cnt) for c in range(ncls)]
+    tmp, enc = a.spm(3, 0), a.spm(3, hv)
+    result = a.spm(0, nf * hv)
+    assert (ncls + 1) * cnt <= a.bank_bytes and (LEVELS + ncls) * hv <= a.bank_bytes
+    xs = bulk_load(a, a.spm(0), m.bv.reshape(-1)) + bulk_load(a, a.spm(1), m.lv.reshape(-1))
+    zero = np.zeros(cnt // 4, np.uint32)
+    zsrc = a.tx_put(zero)                       # one copy in DDR, loaded before every sample
+    for c in range(ncls):
+        xs.append(a._load_from(classes[c], zsrc, cnt, "safe", 0))
+
+    def encode(q):
+        xs.append(a._load_from(acc, zsrc, cnt, "safe", 0))
+        for f in range(nf):
+            a.execute("BIND", tmp, bv[f], lv[int(q[f])], hv)
+            a.execute("BUNDLE", acc, acc, tmp, hv)
+        a.execute("CLIP", enc, acc, nf, hv)
+
+    enc_tr = []
+    for q, y in zip(m.qtr, m.ytr):
+        encode(q)
+        enc_tr.append(a.store(enc, hv))
+        a.execute("BUNDLE", classes[int(y)], classes[int(y)], enc, hv)
+    counts = np.bincount(m.ytr, minlength=ncls)
+    for c in range(ncls):
+        a.execute("CLIP", protos + c * hv, classes[c], int(counts[c]), hv)
+    pst = a.store(protos, ncls * hv)
+    r = ctx.run(prog, timeout_s=900)
+    if r is None or not r.ok:
+        return {"error": "training: %s" % (ctx.last_hang if r is None else r.describe())}
+    bad = xfers_ok(r, xs + enc_tr + [pst])
+    probs = a.check(r)
+    if bad or probs:
+        return {"error": "training: %s" % (bad or probs[:3])}
+    out = {"enc_tr": np.stack([r.words(x.name) for x in enc_tr]),
+           "protos": r.words(pst.name).reshape(ncls, hv // 4), "train_run_s": r.run_s,
+           "instructions": len(a.log)}
+    # inference: the prototypes stay in the scratchpad
+    prog, a = ctx.new()
+    xs = []
+    encs, res, regs = [], [], []
+    zsrc2 = a.tx_put(zero)
+    for q in m.qte:
+        xs.append(a._load_from(acc, zsrc2, cnt, "safe", 0))
+        for f in range(nf):
+            a.execute("BIND", tmp, bv[f], lv[int(q[f])], hv)
+            a.execute("BUNDLE", acc, acc, tmp, hv)
+        a.execute("CLIP", enc, acc, nf, hv)
+        encs.append(a.store(enc, hv))
+        a.execute("SEARCH", result, enc, protos, hv, classes=ncls)
+        regs.append((prog.rd(a.reg("SEARCH_IDX")), prog.rd(a.reg("SEARCH_DIST"))))
+        for c in range(ncls):
+            a.execute("SIM", result + (c + 1) * a.row, enc, protos + c * hv, hv)
+        res.append(a.store(result, (ncls + 1) * a.row))
+    r = ctx.run(prog, timeout_s=900)
+    if r is None or not r.ok:
+        return {"error": "inference: %s" % (ctx.last_hang if r is None else r.describe())}
+    bad = xfers_ok(r, xs + encs + res)
+    probs = a.check(r)
+    if bad or probs:
+        return {"error": "inference: %s" % (bad or probs[:3])}
+    rows = np.stack([r.words(x.name).reshape(ncls + 1, a.row // 4)[:, 0] for x in res])
+    out.update({"enc_te": np.stack([r.words(x.name) for x in encs]),
+                "pred": rows[:, 0].astype(np.int64), "dist": rows[:, 1:].astype(np.int64),
+                "search_idx": np.array([r.val(i) for i, _ in regs]),
+                "search_dist": np.array([r.val(dd) for _, dd in regs]),
+                "infer_run_s": r.run_s, "instructions": out["instructions"] + len(a.log)})
+    return out
+
+
+ONLY_NAMES = ("iris_v2", "iris_v2_seed1", "iris_v2_d8192")
+
+
+def run_v2(ctx: Context) -> None:
+    """Iris on a v2 build: the accuracy and every intermediate result against hdcref."""
+    cb = ctx.cfg.generics["COUNTER_BITS"]
+    cases = [("iris_v2", SEED, 1024), ("iris_v2_seed1", 1, 1024), ("iris_v2_d8192", SEED, 8192)]
+    for name, seed, d in cases:
+        if ctx.only and name not in ctx.only and "iris" not in ctx.only:
+            continue
+        m = Model(cb, seed, d)
+        ref = reference(m)
+        n = len(m.yte)
+        acc_ref = float(np.mean(ref["pred"] == m.yte))
+        try:
+            fl = v2_flow(ctx, m)
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            ctx.record(name, "inconclusive", "test raised %s: %s" % (type(exc).__name__, exc),
+                       details={"traceback": traceback.format_exc()})
+            continue
+        if "error" in fl:
+            ctx.record(name, "fail", fl["error"])
+            continue
+        enc_tr_ref = np.stack([encoder.encode(q, m.bv, m.lv, cb) for q in m.qtr])
+        enc_ok = int(np.sum(np.all(fl["enc_tr"] == enc_tr_ref, axis=1)))
+        ete_ok = int(np.sum(np.all(fl["enc_te"] == ref["enc_te"], axis=1)))
+        proto_ok = bool(np.array_equal(fl["protos"], ref["protos"]))
+        same_pred = int(np.sum(fl["pred"] == ref["pred"]))
+        same_dist = int(np.sum(np.all(fl["dist"] == ref["dist"], axis=1)))
+        regs_ok = int(np.sum((fl["search_idx"] == ref["pred"]) &
+                             (fl["search_dist"] == ref["dist"].min(axis=1))))
+        acc = float(np.mean(fl["pred"] == m.yte))
+        ok = (enc_ok == len(m.ytr) and ete_ok == n and proto_ok and same_pred == n and
+              same_dist == n and regs_ok == n)
+        ctx.record(name, "pass" if ok else "fail",
+                   "D=%d, seed %d: accuracy on silicon %.1f%% (%d/%d), hdcref %.1f%%; training "
+                   "encodings identical %d/%d, prototypes identical %s, test encodings %d/%d, "
+                   "classes %d/%d, SIM distances %d/%d, SEARCH_IDX/SEARCH_DIST %d/%d; %d "
+                   "instructions, on-board time training %.2f s, inference %.2f s" % (
+                       d, seed, 100 * acc, int(np.sum(fl["pred"] == m.yte)), n, 100 * acc_ref,
+                       enc_ok, len(m.ytr), proto_ok, ete_ok, n, same_pred, n, same_dist, n,
+                       regs_ok, n, fl["instructions"], fl["train_run_s"], fl["infer_run_s"]),
+                   hypothesis="v2 under its own protocol computes the hdcref classifier bit for "
+                              "bit (v1: 3.3%% with the v1 driver, 90.0%% only in the safe flow)",
+                   details={"pred": fl["pred"], "ref_pred": ref["pred"], "truth": m.yte,
+                            "dist": fl["dist"][:5], "ref_dist": ref["dist"][:5],
+                            "accuracy": acc, "accuracy_ref": acc_ref})
+
+
 def run(ctx: Context) -> None:
     ctx.tags = {}
+    if ctx.cfg.driver == "accel_v2":
+        return run_v2(ctx)
     cb = ctx.cfg.generics["COUNTER_BITS"]
     m = Model(cb)
     ref = reference(m)

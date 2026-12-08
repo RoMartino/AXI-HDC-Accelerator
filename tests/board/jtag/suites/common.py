@@ -92,3 +92,36 @@ def ref_clip(acc: np.ndarray, n: int, cb: int, layout: str) -> np.ndarray:
 def fill_sentinel(a, addr: int, nbytes: int) -> List[Xfer]:
     """Write the sentinel over ``nbytes`` of scratchpad (pattern made by the executor)."""
     return [a.load_fill(addr + off, n, SENT) for off, n in chunks(nbytes, a.max_xfer)]
+
+
+def lone_access(ctx, kind: str, addr: int, value: int = 0x12345678, size: int = 4,
+                reads: Sequence[int] = ()):
+    """One access alone in a batch (``"w"`` or ``"r"``; ``size`` 1 or 2 for a narrow store),
+    then a pause and the reads of ``reads``. Returns ``(answer, values)``: ``"abort"`` only for
+    an external data abort at that address (synchronous, DFAR = address) or an asynchronous
+    external abort (writes: the error answer arrives after the store has retired), ``"OKAY"``
+    with the values read, ``"hang"`` if the board had to be recovered."""
+    p, _ = ctx.new()
+    if kind == "w":
+        if size == 4:
+            p.wr(addr, value)
+        else:
+            p.wrn(addr, value, size)
+    else:
+        p.rd(addr)
+    p.delay_us(20)                    # an asynchronous abort is taken during the delay
+    hs = [p.rd(x) for x in reads]
+    r = ctx.run(p)
+    if r is None:
+        return "hang", {}
+    if r.status == 4:
+        exc = r.mbox[P.MB["EXC_TYPE"]]
+        dfar = r.mbox[P.MB["EXC_DFAR"]]
+        dfsr = r.mbox[P.MB["EXC_DFSR"]] & 0x40F
+        external = dfsr in (0x008, 0x406)          # synchronous / asynchronous external
+        if exc == 4 and external and (dfar == addr or dfsr == 0x406):
+            return "abort", {}
+        return "other exception (type %d, DFSR 0x%X, DFAR 0x%08X)" % (exc, dfsr, dfar), {}
+    if not r.ok:
+        return "batch %s" % r.describe(), {}
+    return "OKAY", {"0x%08X" % x: r.val(h) for x, h in zip(reads, hs)}
