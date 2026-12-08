@@ -716,6 +716,7 @@ BUNDLE multiplexer are identities and the replicated selects a synthesis attribu
 to assert. The rebalanced operand checks were also compared, in every cycle and for each opcode,
 with the function they replace (a temporary assertion, commit `8d50922`, removed in the next
 one). The equivalence is at the pins: the switching activity differs (docs/microarchitecture.md
+section 13). MEMSTR busy until its last beat: `test_contract_memstr_busy_until_last_beat`. The equivalence is at the pins: the switching activity differs (docs/microarchitecture.md
 section 13). On the
 final RTL of P10 (`fb785d8`) bsc, e2e, cycles and contract also ran on the whole v2 matrix (SIMD
 {4, 8, 16, 32} x CB {4, 8, 16, 32} x AW {16, 20}, `CASES=200`): 1696 tests in 128 result files,

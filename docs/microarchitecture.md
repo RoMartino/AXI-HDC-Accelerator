@@ -1216,10 +1216,16 @@ same cycles. Every change below is exact: it computes the same values in the sam
 every state the design can reach. Where that depends on the reachable states, the condition is
 asserted in simulation (named in the last column); the lane-sum tree and the BUNDLE multiplexer
 are identities (the same function for every input) and the replicated selects a synthesis
-attribute, so they need none. The v2 suites (BSC algebra, Iris,
-cycles, contract, characterisation, golden, bugs, registers, units) passed after each one at
+attribute, so they need none. The v2 suites (BSC algebra, Iris, cycles, contract,
+characterisation, golden, bugs, registers, units) passed after each one at
 SIMD 4 / CB 4 and SIMD 16 / CB 16. Slacks below are those of the first 100 MHz build of the
 P5.5 RTL at SIMD 16 (`make paths`), unless said otherwise.
+
+Exact at the pins, not in the switching: TDATA while TVALID is low, the read data registers
+during a core reset, the cycle in which the units restart (t1 instead of t0), the end flags and
+the replicated registers make the design switch differently from the P5.5 RTL, cycle by cycle,
+with the same outputs. A power or leakage model built on the earlier RTL must be rebuilt on
+this one.
 
 | Change | Path it shortens (before) | How | Why it is exact |
 |---|---|---|---|
