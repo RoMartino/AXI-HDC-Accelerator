@@ -78,7 +78,12 @@ proc hdc_create_bd {name cfg} {
             processing_system7_0]
   set_property -dict [ps7_v9_config] $ps
   if {$FCLK0_MHZ ne "v9"} {
-    # Exploration only: the V9 FSBL programs FCLK0 = 90.909 MHz at boot.
+    # A FCLK0 other than V9's: the PS7 and its ps7_init change (only FCLK0, see
+    # expected/fclk0_mhz.txt); the V9 FSBL of BOOT.BIN still programs 90.909 MHz.
+    # Vivado picks the divisors: 100 MHz = IO PLL / 5 / 2 (FPGA0_CLK_CTRL
+    # 0x00200500).  Forcing 10 x 1 needs PCW_OVERRIDE_BASIC_CLOCK, which also
+    # rewrites the DDR controller timings of ps7_init: not done (the JTAG bench
+    # sets 0x00100A00 itself, docs/hardware-build.md).
     set_property CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ $FCLK0_MHZ $ps
   }
 

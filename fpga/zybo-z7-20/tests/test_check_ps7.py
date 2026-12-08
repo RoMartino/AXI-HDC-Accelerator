@@ -115,6 +115,48 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("ps7_init.tcl differs", out)
 
+    def doctor_ps7_init(self, dst, replacements):
+        """V9 XSA with (old, new) byte replacements in every ps7_init file."""
+        with zipfile.ZipFile(V9_XSA) as zin, zipfile.ZipFile(dst, "w") as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename.startswith("ps7_init"):
+                    for old, new in replacements:
+                        data = data.replace(old, new)
+                zout.writestr(item, data)
+
+    def test_ps7init_entries_tolerate_only_their_lines(self):
+        # FCLK0 = IO PLL / 5 / 2 (a 100 MHz build): the FPGA0_CLK_CTRL writes,
+        # their comments and the FPGA0_FREQ define change.
+        fclk = [(b"0x00100B00", b"0x00200500"), (b"DIVISOR0 = 0xb", b"DIVISOR0 = 0x5"),
+                (b"FPGA0_FREQ  90909088", b"FPGA0_FREQ  100000000")]
+        with tempfile.TemporaryDirectory() as tmp:
+            exp = os.path.join(tmp, "fclk0.txt")
+            with open(exp, "w") as f:
+                f.write("ps7init 0XF8000170\nps7init FPGA0_FREQ\n")
+            dut = os.path.join(tmp, "fclk0.xsa")
+            self.doctor_ps7_init(dut, fclk)
+            code, out = run_tool("compare", V9_XSA, dut)
+            self.assertEqual(code, 1, out)                       # no entries: differences
+            code, out = run_tool("compare", V9_XSA, dut, "--expected", exp)
+            self.assertEqual(code, 0, out)
+            self.assertIn("ignored ps7_init.tcl: 3 code lines differ", out)
+            self.assertIn("design:    mask_write 0XF8000170 0x03F03F30 0x00200500", out)
+            self.assertIn("ignored ps7_init.h: 1 code lines differ", out)
+            # a DDR timing that changes too (what PCW_OVERRIDE_BASIC_CLOCK does) is not
+            # tolerated: only the lines with the listed texts may differ
+            ddr = os.path.join(tmp, "ddr.xsa")
+            self.doctor_ps7_init(ddr, fclk + [(b"0x00001082", b"0x00001081")])
+            code, out = run_tool("compare", V9_XSA, ddr, "--expected", exp)
+            self.assertEqual(code, 1, out)
+            self.assertIn("ps7_init.tcl differs", out)
+            # a changed comment alone is not a difference once ps7init entries exist
+            com = os.path.join(tmp, "comment.xsa")
+            self.doctor_ps7_init(com, [(b"DIVISOR0 = 0xb", b"DIVISOR0 = 0x5")])
+            code, out = run_tool("compare", V9_XSA, com, "--expected", exp)
+            self.assertEqual(code, 0, out)
+            self.assertIn("ignored ps7_init.c: 0 code lines differ", out)
+
     def strip_ps7_init(self, src, dst):
         with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
             for item in zin.infolist():
