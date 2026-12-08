@@ -683,22 +683,38 @@ directly. They are recorded on GHDL and replayed:
 * `make -C sim xsim RTL=v2` and `make -C sim xsim-netlist RTL=v2` record smoke and bsc on the
   configuration of the run (default: the Zybo one) and replay them.
 
-Results, 8 December 2026, Vivado 2022.1 (RTL of `645be27`), on the Zybo configuration and on
-SIMD 4 / CB 4 / AW 16:
+Results on the final v2 RTL (`3027774`, after P10), 8 December 2026, Vivado 2022.1, AW 16. Each
+trace was recorded on GHDL (smoke 4 tests, bsc 22, contract 25: all pass) and replayed with
+`XSIM_SUITES="smoke bsc contract"`; times include the compilation:
 
 | Configuration | Trace | Cycles | Output checks | GHDL replay | xsim, `rtl/` | xsim, post-synthesis netlist |
 |---|---|---|---|---|---|---|
-| SIMD 16, CB 16, AW 16 | smoke (4 tests) | 2 427 | 25 251 | pass | pass (9 s) | pass (57 s with the compilation) |
-| SIMD 16, CB 16, AW 16 | bsc (21 tests) | 30 093 | 314 190 | pass (30 s) | pass (11 s) | pass (2 min 18 s) |
-| SIMD 4, CB 4, AW 16 | smoke | 2 283 | 23 739 | — | pass (9 s) | pass (36 s) |
-| SIMD 4, CB 4, AW 16 | bsc | 30 705 | 320 634 | — | pass (10 s) | pass (63 s) |
+| SIMD 16, CB 16, AW 16 | smoke | 2 427 | 25 251 | pass (3 s) | pass (14 s) | pass (56 s) |
+| SIMD 16, CB 16, AW 16 | bsc | 36 814 | 384 701 | pass (44 s) | pass (16 s) | pass (2 min 54 s) |
+| SIMD 16, CB 16, AW 16 | contract | 39 617 | 423 258 | pass (43 s) | pass (12 s) | pass (3 min 23 s) |
+| SIMD 4, CB 4, AW 16 | smoke | 2 283 | 23 739 | pass (2 s) | pass (12 s) | pass (31 s) |
+| SIMD 4, CB 4, AW 16 | bsc | 56 086 | 587 051 | pass (27 s) | pass (13 s) | pass (1 min 24 s) |
+| SIMD 4, CB 4, AW 16 | contract | 80 325 | 878 478 | pass (36 s) | pass (15 s) | pass (1 min 56 s) |
+| SIMD 8, CB 32, AW 16 | smoke | 2 619 | 27 267 | pass (3 s) | pass (11 s) | pass (36 s) |
+| SIMD 8, CB 32, AW 16 | bsc | 48 130 | 503 945 | pass (31 s) | pass (12 s) | pass (1 min 54 s) |
+| SIMD 8, CB 32, AW 16 | contract | 53 665 | 579 946 | pass (39 s) | pass (12 s) | pass (2 min 12 s) |
 
-The netlists (SIMD 16/CB 16: 14 630 LUT, 9 107 FF, 64 BRAM; SIMD 4/CB 4: 5 425 LUT, 3 558 FF, 64
-BRAM; both synthesised with 0 errors and 0 critical warnings) give the same outputs as `rtl/`
-on GHDL at every falling edge of every trace. Self-check: a
-trace with one RDATA bit flipped fails the replay on xsim (one mismatch reported, with its line
-and time). Not covered: the other suites (their traces are longer but the mechanism is the same,
-`XSIM_SUITES=...`), the other configurations, simulation after place and route or with delays.
+All 27 replays pass with no mismatch: 3 433 636 output checks on 321 966 clock edges per
+simulator. The netlists (SIMD 16/CB 16: 12 871 LUT, 8 925 FF; SIMD 4/CB 4: 5 011 LUT, 3 747 FF;
+SIMD 8/CB 32: 6 957 LUT, 5 456 FF; 64 BRAM and 1 DSP each) were synthesised with 0 errors and 0
+critical warnings. In the SIMD 16 netlist the read-data registers of P10 change O9 are flip-flops
+without reset or enable, and the bank selects are replicated in 774 instances (O15). The P10
+exactness assertions (section 16) are compiled by xvhdl and never fire. Self-check: a trace with
+one RDATA or TDATA bit flipped fails the replay with one mismatch, reported with its line, time
+and port (three traces on xsim `rtl/`, one on the netlist). The first run of this replay, on the
+RTL of `645be27` (before P10; smoke and bsc at SIMD 16/CB 16 and SIMD 4/CB 4), had passed in the
+same way.
+
+Not covered: AW 20 and SIMD 32; the suites char, e2e, cycles, bugs, golden and regs (the
+mechanism is the same, `XSIM_SUITES=...`); the netlist after implementation (the
+`Performance_ExtraTimingOpt` strategy of the 100 MHz builds may replicate or move registers after
+synthesis) and simulation with delays. The replay shows that xsim and the netlist give the same
+outputs as GHDL; correctness against `hdcref` comes from the cocotb suites on GHDL.
 
 ## 16. The timing changes of P10 (100 MHz)
 
@@ -715,8 +731,7 @@ of them was shown to fire on a mutant of its change (P10 report). The lane-sum t
 BUNDLE multiplexer are identities and the replicated selects a synthesis attribute: no condition
 to assert. The rebalanced operand checks were also compared, in every cycle and for each opcode,
 with the function they replace (a temporary assertion, commit `8d50922`, removed in the next
-one). The equivalence is at the pins: the switching activity differs (docs/microarchitecture.md
-section 13). MEMSTR busy until its last beat: `test_contract_memstr_busy_until_last_beat`. The equivalence is at the pins: the switching activity differs (docs/microarchitecture.md
+one). MEMSTR busy until its last beat: `test_contract_memstr_busy_until_last_beat`. The equivalence is at the pins: the switching activity differs (docs/microarchitecture.md
 section 13). On the
 final RTL of P10 (`fb785d8`) bsc, e2e, cycles and contract also ran on the whole v2 matrix (SIMD
 {4, 8, 16, 32} x CB {4, 8, 16, 32} x AW {16, 20}, `CASES=200`): 1696 tests in 128 result files,
