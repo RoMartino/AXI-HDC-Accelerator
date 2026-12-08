@@ -130,6 +130,10 @@ architecture rtl of hdc_issue is
 
   -- functional-unit enables
   signal bundle_en, bind_en, sim_en, clip_en, perm_en, search_en : std_logic := '0';
+  -- the arming registers are also the operand gates of the units (2 x 32*SIMD loads): replicated
+  -- by synthesis, at most 64 loads per copy (P10; a synthesis attribute only)
+  attribute max_fanout : integer;
+  attribute max_fanout of bundle_en, bind_en, sim_en, clip_en : signal is 64;
   signal bundle_en_n, bind_en_n, sim_en_n, clip_en_n, perm_en_n, search_en_n : std_logic := '0';
 
   -- operand capture (P4.2.1): loaded when an instruction is accepted, seen by the core in EXEC

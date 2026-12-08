@@ -79,6 +79,13 @@ architecture rtl of hdc_spm is
   signal prev0_nxt, prev1_nxt, prev_strm_nxt : std_logic_vector(SPM_NUM-1 downto 0);
   signal rdata0_nxt, rdata1_nxt              : std_logic_vector(ROW-1 downto 0);
 
+  -- Each previous-reader bit selects one bank for every bit of a row (32*SIMD loads), next to
+  -- RAMs spread over the die: synthesis replicates the registers, at most 32 loads per copy,
+  -- so that each copy can sit near its lanes (P10: one copy with 128 loads had an 8.6 ns net
+  -- to the read data register in a 100 MHz build at SIMD 8). A synthesis attribute only.
+  attribute max_fanout : integer;
+  attribute max_fanout of prev0, prev1, prev_strm : signal is 32;
+
 begin
 
   gen_banks : for b in 0 to SPM_NUM-1 generate
