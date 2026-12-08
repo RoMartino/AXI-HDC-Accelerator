@@ -143,6 +143,9 @@ architecture rtl of hdc_sequencer is
   signal perm_steps   : natural range 0 to 32 := 0;
   signal perm_ready   : std_logic := '0';
   signal perm_dst     : unsigned(ROWS_W-1 downto 0) := (others => '0');
+  -- k < R and RD + k rows, one cycle ahead of INIT (P10, see perm_ahead)
+  signal perm_near    : std_logic := '0';
+  signal perm_rd_k    : unsigned(ADDR_WIDTH-1 downto 0) := (others => '0');
   -- BUNDLE: counter rows read for the current hypervector row (0 .. CB-1)
   signal bundle_sub   : natural range 0 to COUNTER_BITS-1 := 0;
   -- SIM and SEARCH (P4.2.2): row of the class being read, rows per class R, class being read,
@@ -412,10 +415,9 @@ begin
           perm_rem   <= (others => '0');
           perm_steps <= 0;
           perm_dst   <= resize(unsigned(rs2_i), perm_dst'length);
-          if instr_rep_i(HVPERM_bit_position) = '1' and unsigned(rs2_i) < v_rows then
+          if instr_rep_i(HVPERM_bit_position) = '1' and perm_near = '1' then
             perm_ready <= '1';
-            AXI_RD_lat <= std_logic_vector(unsigned(rd_i(ADDR_WIDTH-1 downto 0))
-                          + shift_left(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), ROW_LSB));
+            AXI_RD_lat <= std_logic_vector(perm_rd_k);
           else
             perm_ready <= not instr_rep_i(HVPERM_bit_position);
             AXI_RD_lat <= rd_i(ADDR_WIDTH-1 downto 0);
@@ -587,6 +589,25 @@ begin
             report "hdc_sequencer: a write with less than a row left" severity failure;
         end if;
       end if;
+    end if;
+  end process;
+
+  -- PERM with k < R starts writing at row k of RD: k < R (32-bit compare with HVSIZE / row) and
+  -- RD + k rows, computed from the operands one cycle ahead (P10: in the INIT cycle itself the
+  -- path register file -> compare -> RD pointer had 12 levels). INIT uses them only in the
+  -- issue cycle t0, where they come from the operands of t0-1: the same values, because the
+  -- register file stores no operand in the cycle before an INSTR write (the rule hdc_issue's
+  -- operand checks rely on, asserted there), and in t0-1 the core is in INIT (an INSTR written
+  -- while it runs is rejected), so the operand view is the register file in both cycles.
+  perm_ahead : process (clk_i, rst_ni)
+  begin
+    if rst_ni = '0' then
+      perm_near <= '0';
+      perm_rd_k <= (others => '0');
+    elsif rising_edge(clk_i) then
+      perm_near <= '1' when unsigned(rs2_i) < v_rows else '0';
+      perm_rd_k <= unsigned(rd_i(ADDR_WIDTH-1 downto 0))
+                   + shift_left(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), ROW_LSB);
     end if;
   end process;
 
