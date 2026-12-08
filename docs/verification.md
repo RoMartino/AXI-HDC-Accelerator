@@ -699,7 +699,18 @@ trace with one RDATA bit flipped fails the replay on xsim (one mismatch reported
 and time). Not covered: the other suites (their traces are longer but the mechanism is the same,
 `XSIM_SUITES=...`), the other configurations, simulation after place and route or with delays.
 
-## 16. To be completed
+## 16. The timing changes of P10 (100 MHz)
+
+Every RTL change of P10 (docs/microarchitecture.md section 13) keeps the results and the cycles.
+Each one was checked, in its own commit, by the same gate: on SIMD 4 / CB 4 and SIMD 16 / CB 16
+(AW 16) the suites bsc, e2e (Iris), cycles, contract, smoke, bugs, golden, regs, char
+(`CASES=200`, with `check_cycles.py`) and the five functional units, plus `make lint` at both
+configurations and `make structure`. The conditions that make each change exact are
+simulation assertions in the RTL (`check_writes`, `check_flags` and `check_gates` in
+`hdc_sequencer`, the start assertions of `hdc_stream_if`, the restart assertion of
+`hdc_core`), so every suite also checks them in every cycle.
+
+## 17. To be completed
 
 * C++ library tests and the hdcref <-> C++ parity (`sw/tests`), including the order in which
   bulk sub-cases draw their inputs (contract of `hdcref.vectors`), and the dataset tests that

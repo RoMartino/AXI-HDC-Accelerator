@@ -73,7 +73,7 @@ Profile keys, overridable as `KEY=VALUE` on the `make` command line:
 | `ACCEL_IRQ` | `none` | `irq_o` | Accelerator output wired to `IRQ_F2P[2]` (`none`: only the two DMA interrupts, as V9). |
 | `FIFO_DEPTH` | 1024 | 1024 | Depth of the two AXI-Stream FIFOs. |
 | `DMA_BURST` | 32 | 32 | DMA MM2S/S2MM burst length. |
-| `FCLK0_MHZ` | `v9` | `v9` | `v9` keeps the V9 PS7 clock request (FCLK0 = 90.909 MHz). Any other value changes the PS7 and is for timing exploration only: the V9 FSBL programs 90.909 MHz at boot anyway. |
+| `FCLK0_MHZ` | `v9` | `v9` | `v9` keeps the V9 PS7 clock request (FCLK0 = 90.909 MHz). An integer number of MHz (`FCLK0_MHZ=100`: the v2 RTL at 100 MHz, see *Results of the v2 RTL at 100 MHz*) changes the PS7 in FCLK0 only (`expected/fclk0_mhz.txt`), constrains the design at that frequency and builds in its own directory, `<CONFIG>-<F>mhz`. The `BOOT.BIN` of such a build still holds the V9 FSBL, which programs 90.909 MHz at boot (the design meets timing there too); the JTAG test bench programs the build's own clock. |
 | `IP_VLNV` | `user.org:user:HDC_HW_Accelerator_v1_0_wrapper:1.0` | `RoMartino:hdc:hdc_accel:2.0` | VLNV given to the packaged IP. |
 | `STREAM_RESET` | `system` | `gpio` | What AXI GPIO bit 0 resets; see *Stream reset* below. |
 
@@ -228,10 +228,13 @@ make -C fpga/zybo-z7-20 check SIMD=16 RTL=hdl
 1. **`check-ps7`**: `check_ps7.py compare <V9.xsa> <build.xsa>` compares all
    876 `PCW_*` parameters of the PS7 and, byte for byte, the generated PS
    initialisation files (`ps7_init.c/.h/.tcl`, `ps7_init_gpl.c/.h`) of the two
-   exports (output in `reports/check_ps7.txt`).
-2. **`check-timing`**: WNS ≥ 0, WHS ≥ 0 and WPWS ≥ 0 (pulse width) at
-   FCLK0 = 90.909 MHz (`reports/summary.tsv`), whatever
-   `ALLOW_TIMING_FAILURE` says.
+   exports (output in `reports/check_ps7.txt`). With `ps7init <text>` entries
+   in the expected files (only `fclk0_mhz.txt` has them) a file may differ in
+   the code lines that hold the text on both sides; comments are then not
+   compared, and the differing lines are listed.
+2. **`check-timing`**: WNS ≥ 0, WHS ≥ 0 and WPWS ≥ 0 (pulse width) at the
+   FCLK0 of the build, 90.909 MHz unless `FCLK0_MHZ` says otherwise
+   (`reports/summary.tsv`), whatever `ALLOW_TIMING_FAILURE` says.
 3. **`compare-v9`**: `compare_hwh.py <V9.xsa> <build.xsa>` compares, between the
    two hardware handoffs, the IP cells and their VLNV, all IP parameters (PS7
    `PCW_*` excluded, `Component_Name` ignored), port connections (as a set of
@@ -263,11 +266,11 @@ Addresses have no tolerated difference.
 | `accel_irq.txt` | Third interrupt: `xlconcat_0`, `IRQ_F2P` width, `PCW_NUM_F2P_INTR_INPUTS` = 3 (it only sizes the port; `ps7_init` is unchanged). |
 | `stream_reset.txt` | The cell `stream_rst_and` and the reset connections around it. |
 | `ip_vlnv.txt` | VLNV of the accelerator IP. |
+| `fclk0_mhz.txt` | FCLK0 other than V9's: the PS7 clock request (`PCW_FPGA0_PERIPHERAL_FREQMHZ` = `FCLK0_MHZ`, required), the divisors Vivado picks, the frequency the AXI ports of the PS7 inherit from `FCLK_CLK0` (required), and in `ps7_init` only the `FPGA0_CLK_CTRL` writes (`0xF8000170`) and the `FPGA0_FREQ` define (`ps7init` entries: every other code line, DDR, MIO and PLLs included, must stay identical to V9). |
 | `rtl.txt` | The v2 top: `C_S00_AXI_ADDR_WIDTH` 12 instead of 7 (12-bit decode of the 4 KiB segment V9 already assigns), no `clk_i` connection; resources not compared. |
 
-There are no files for `CB`, `AW`, `SPM_NUM`, `FIFO_DEPTH`, `DMA_BURST` and
-`FCLK0_MHZ`: a build that changes them stops before synthesis until the file
-exists. To write one, create it empty, run `make bd-check` with the same
+There are no files for `CB`, `AW`, `SPM_NUM`, `FIFO_DEPTH` and `DMA_BURST`: a
+build that changes them stops before synthesis until the file exists. To write one, create it empty, run `make bd-check` with the same
 variables and review the differences it lists.
 
 Differences that need no entry: the legacy wrapper in `hdl/` has the outputs
@@ -326,9 +329,25 @@ configuration file (`tests/board/jtag/configs/*.json`) takes either
 `"bitstream": "build/fpga/<CONFIG>/hdc_zybo.bit"` and
 `"ps7_init": "build/fpga/<CONFIG>/ps7_init.tcl"`; paths are relative to the
 repository root (`--set xsa=...` overrides them on the command line). The
-`ps7_init.tcl` of every build is byte-identical to that of V9 (`check-ps7`),
-so FCLK0 is the IO PLL divided by 11, 90.909 MHz. `make index` lists the
-SHA-256 of these files and checks that they are the ones inside the XSA.
+`ps7_init.tcl` of every 90.909 MHz build is byte-identical to that of V9
+(`check-ps7`), so FCLK0 is the IO PLL divided by 11 (`FPGA0_CLK_CTRL` =
+`0x00100B00`). `make index` lists the SHA-256 of these files and checks that
+they are the ones inside the XSA.
+
+A 100 MHz build (`FCLK0_MHZ=100`) differs from V9 only in FCLK0: the
+`ps7_init.tcl` that Vivado generates programs IO PLL / 5 / 2
+(`0x00200500`, Vivado's pick for 100 MHz). The configurations
+`configs/v2-100mhz.json`, `v2-100mhz-simd8.json` and `v2-100mhz-simd4.json`
+load the XSA of `rtl-simd<S>-cb16-aw16-100mhz` and set `fclk0.divisor0` = 10,
+`fclk0.divisor1` = 1: after `ps7_init` the bench rewrites `FPGA0_CLK_CTRL` to
+IO PLL / 10 / 1 = `0x00100A00` (the same 100 MHz; the V9 value with only
+DIVISOR0 changed, as in the V9 runs at 100 MHz), records the value it reads
+back and checks the measured FCLK0 against `fclk0.expected_hz` = 100 MHz. On
+any other configuration `--set fclk0.divisor0=10 --set fclk0.divisor1=1` does
+the same. Forcing 10 × 1 in the PS7 itself is not done: it needs
+`PCW_OVERRIDE_BASIC_CLOCK`, which also changes DDR controller timings in
+`ps7_init` (measured with `make bd-check`). The configurations extend `v2.json`
+of the v2 bench configurations (driver `accel_v2`).
 
 ## Regenerating `ps7_v9.tcl`
 
