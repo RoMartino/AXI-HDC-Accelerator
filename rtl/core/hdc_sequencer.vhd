@@ -16,11 +16,14 @@
 --
 -- P3 port of v1, corrected in P4.2. The operands come from hdc_issue, which shows the registers
 -- while the core is idle and the operands captured at issue while it runs, and the banks are
--- latched from the decode of the issue cycle. The "halt/recover" path of v1 (a write due while
--- RD decodes to no bank, reachable only by rewriting RD during an instruction) could not fire
--- after P4.2.1 and P4.2.3 (RD is checked at issue and captured) and was removed in P4.2.10, with
--- its saved write data and the v1_stall/v1_replay inputs of the functional units. Origin of the
--- logic:
+-- latched from the decode of the issue cycle. INIT reads the opcode of the register file
+-- (instr_rep_i), EXEC the opcode latched by hdc_issue (opcode_i): in EXEC the two are the same
+-- value, both loaded in the issue cycle, but opcode_i is a register while instr_rep_i passes
+-- the INIT/EXEC multiplexer of hdc_issue (P10; v1 used instr_rep for PERM in EXEC; check_flags
+-- compares them). The "halt/recover" path of v1 (a write due while RD decodes to no bank,
+-- reachable only by rewriting RD during an instruction) could not fire after P4.2.1 and P4.2.3
+-- (RD is checked at issue and captured) and was removed in P4.2.10, with its saved write data
+-- and the v1_stall/v1_replay inputs of the functional units. Origin of the logic:
 --   Controllers/exec_ctrl.vhd:85-397 (registers; without the opcode latch, now in hdc_issue),
 --   Controllers/exception_ctrl.vhd:221-489 (EXEC branch),
 --   Controllers/pipeline_ctrl.vhd:167-203 (grant delay, read strobes, PERM strobes, halt latch),
@@ -62,7 +65,7 @@ entity hdc_sequencer is
     -- from hdc_issue
     state_i        : in  std_logic_vector(1 downto 0);
     exec_i         : in  std_logic;
-    opcode_i       : in  std_logic_vector(7 downto 0);              -- latched opcode
+    opcode_i       : in  std_logic_vector(7 downto 0);              -- latched opcode (EXEC)
     rs1_bank_i     : in  std_logic_vector(SPM_NUM-1 downto 0);
     rs2_bank_i     : in  std_logic_vector(SPM_NUM-1 downto 0);
     rd_bank_i      : in  std_logic_vector(SPM_NUM-1 downto 0);
@@ -250,8 +253,8 @@ begin
       if opcode_i(HVSIM_bit_position) = '1' and sim_wr_i = '1' then
         v_wb := '1';
       end if;
-      if instr_rep_i(HVPERM_bit_position) = '1' and perm_s1 = '1' then
-        v_wb := '1';                                                -- PERM: opcode of hdc_issue
+      if opcode_i(HVPERM_bit_position) = '1' and perm_s1 = '1' then
+        v_wb := '1';
       end if;
       if opcode_i(HVSEARCH_bit_position) = '1' and search_wr_i = '1' then
         v_wb := '1';                                                -- one write (check_writes)
@@ -304,7 +307,7 @@ begin
         write_rd;
       end if;
 
-      if instr_rep_i(HVPERM_bit_position) = '1' then
+      if opcode_i(HVPERM_bit_position) = '1' then
         if rd_more = '1' and perm_ready = '1' then
           read_rs1;
         end if;
@@ -480,7 +483,7 @@ begin
 
           -- PERM with k >= R: k mod R by restoring division, one bit of k per cycle; then the
           -- write pointer starts at row k mod R of RD
-          if instr_rep_i(HVPERM_bit_position) = '1' and perm_ready = '0' then
+          if opcode_i(HVPERM_bit_position) = '1' and perm_ready = '0' then
             if perm_steps < 32 then
               if (perm_rem(perm_rem'high-1 downto 0) & perm_k(31)) >= ('0' & perm_rows) then
                 perm_rem <= (perm_rem(perm_rem'high-1 downto 0) & perm_k(31)) - ('0' & perm_rows);
@@ -499,7 +502,7 @@ begin
 
           -- write side
           if wb_ready = '1' then
-            if instr_rep_i(HVPERM_bit_position) = '1' then
+            if opcode_i(HVPERM_bit_position) = '1' then
               -- PERM: destination row (r + k') mod R; back to RD after the last row of RD
               if perm_dst = perm_rows - 1 then
                 AXI_RD_lat <= rd_i(ADDR_WIDTH-1 downto 0);
@@ -540,7 +543,7 @@ begin
           if s_simsearch = '0' and to_integer(unsigned(HVSIZE_READ)) >= SIMD_RD_BYTES and gnt = '1' then
             AXI_RS1_lat <= std_logic_vector(unsigned(AXI_RS1_lat) + SIMD_RD_BYTES);
 
-            if instr_rep_i(HVBUNDLE_bit_position) = '1' then
+            if opcode_i(HVBUNDLE_bit_position) = '1' then
               -- BUNDLE: the hypervector row serves CB counter rows (counted on the reads)
               if bundle_sub = COUNTER_BITS - 1 then
                 bundle_sub  <= 0;
@@ -599,6 +602,9 @@ begin
                (cls_last_r = '1') = (s_class = s_classes - 1) and
                (rows_one = '1') = (s_rows = 1)
           report "hdc_sequencer: an end flag differs from its counters" severity failure;
+        assert exec_i = '0' or opcode_i = instr_rep_i
+          report "hdc_sequencer: the latched opcode differs from the captured one in EXEC"
+          severity failure;
       end if;
     end if;
   end process;
@@ -674,7 +680,7 @@ begin
         wdata <= sim_res_i;
       elsif opcode_i(HVCLIP_bit_position) = '1' then
         wdata <= clip_res_i;
-      elsif instr_rep_i(HVPERM_bit_position) = '1' then
+      elsif opcode_i(HVPERM_bit_position) = '1' then
         wdata <= spm_rdata0_i;
       elsif opcode_i(HVSEARCH_bit_position) = '1' then
         wdata <= search_res_i;
