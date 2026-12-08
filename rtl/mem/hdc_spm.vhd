@@ -10,7 +10,8 @@
 -- met the core, audit A.4).
 --
 -- Read data reach the core two cycles after the address: one cycle in the RAM, one in the
--- read data register of this entity. For the stream the RAM output is passed on directly.
+-- read data register of this entity (zero when no bank was read for that port). For the
+-- stream the RAM output is passed on directly.
 --
 -- Port of hdl/HDC_Scratchpad_Memory_Interface.vhd (lines 211-227, 378-480): same behaviour
 -- cycle by cycle. Removed because they never had an effect: the local "halt" of v1 (its
@@ -168,8 +169,7 @@ begin
     strm_rdata_o  <= v_srd;
   end process;
 
-  -- Previous-reader registers and the core read data register (v1 SPM_Interface:173-227).
-  -- The read data register has no reset: it keeps its value while rst_ni is low.
+  -- Previous-reader registers (v1 SPM_Interface:173-227).
   regs : process (clk_i, rst_ni)
   begin
     if rst_ni = '0' then
@@ -180,8 +180,21 @@ begin
       prev0     <= prev0_nxt;
       prev1     <= prev1_nxt;
       prev_strm <= prev_strm_nxt;
-      rdata0_o  <= rdata0_nxt;
-      rdata1_o  <= rdata1_nxt;
+    end if;
+  end process;
+
+  -- The core read data registers: no reset and no enable (P10). Until P10 they sat in the
+  -- process above without a reset value, so they kept their value while rst_ni was low and
+  -- synthesis made the core reset their clock enable (2 x 32*SIMD flip-flops: the reset
+  -- register -> CE, +0.29 ns in the 100 MHz build at SIMD 16). Now they load in every cycle;
+  -- while rst_ni is low no bank was read in the previous cycle, so they load zeros. Nothing
+  -- reads them then or before the next row read (the functional units take them only with
+  -- the read strobe of a row, PERM writes them only with its strobe).
+  read_data : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      rdata0_o <= rdata0_nxt;
+      rdata1_o <= rdata1_nxt;
     end if;
   end process;
 
