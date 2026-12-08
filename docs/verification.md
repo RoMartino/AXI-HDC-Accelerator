@@ -486,13 +486,14 @@ layout of the RTL under test. Statistical bounds are 6 standard deviations, with
 | `test_bsc_search_single_row` | one row per class, nearest class in every position |
 | `test_bsc_search_class0_back_to_back` | class 0 found right after a SEARCH, a BUNDLE or a CLIP, with no reset |
 | `test_bsc_search_large_d` | D = 16384, every distance above 8192 |
+| `test_bsc_search_tie_first_class` | ties at the minimum: the first class wins (any position, equal or different vectors, distance 0 and D, R = 1); SEARCH_DIST on v2 (added after the review of P4.2) |
 
 Where an RTL violates a rule, the test is a strict expected failure (`BSC_EXPECTED_FAILURES`
 in `sim/cocotb/hdc_tb/bsc.py`); only a rule violation or a scoreboard mismatch counts as that
 failure, and the log says which rule failed and how. On v1 (and on `rtl/` before the fixes)
-ten rules fail: the five BUNDLE rules (π, A.13), PERM with `k >= R` (A.7) and with one row
-(AS1), SEARCH with one row per class (N2), right after another instruction (N1, N3, A.2) and
-with D > 8192 (A.2). The fix of each defect removes its names in the same commit.
+eleven tests fail: the five BUNDLE rules (π, A.13), PERM with `k >= R` (A.7) and with one row
+(AS1), SEARCH with one row per class (N2, also the R = 1 case of the tie test), right after
+another instruction (N1, N3, A.2) and with D > 8192 (A.2). The fix of each defect removes its names in the same commit.
 
 ## 13. The v2 control contract (`sim/top/test_contract.py`, `sim/unit/v2/test_regs_v2.py`)
 

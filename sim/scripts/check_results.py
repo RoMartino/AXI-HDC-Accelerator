@@ -50,7 +50,7 @@ EXPECTED_TESTS = {
     "fu_search": 10,
     # P4.2: BSC algebra on the top level; checks of the results-only lockstep harness (the
     # module has one test for the normal build and one for the SELF_TEST build).
-    "bsc": 20,
+    "bsc": 21,
     "contract": 23,
     "e2e": 1,
     "regs": 13,

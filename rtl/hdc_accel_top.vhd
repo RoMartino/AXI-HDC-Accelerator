@@ -151,58 +151,62 @@ begin
   -- An INSTR written while the core is in reset would be lost: the register file rejects it.
   core_in_reset <= not core_rst_n;
 
-  -- Register file.
-  u_regs : entity work.hdc_axil_regs
-    generic map (
-      SIMD                => SIMD,
-      SPM_NUM             => SPM_NUM,
-      COUNTER_BITS        => COUNTER_BITS,
-      ADDR_WIDTH          => ADDR_WIDTH,
-      PERFORMANCE_COUNTER => PERFORMANCE_COUNTER,
-      C_S_AXI_DATA_WIDTH  => C_S00_AXI_DATA_WIDTH,
-      C_S_AXI_ADDR_WIDTH  => C_S00_AXI_ADDR_WIDTH)
-    port map (
-      s_axi_aclk_i    => s00_axi_aclk,
-      s_axi_aresetn_i => axi_rst_n,
-      s_axi_awaddr_i  => s00_axi_awaddr,
-      s_axi_awvalid_i => s00_axi_awvalid,
-      s_axi_awready_o => s00_axi_awready,
-      s_axi_wdata_i   => s00_axi_wdata,
-      s_axi_wstrb_i   => s00_axi_wstrb,
-      s_axi_wvalid_i  => s00_axi_wvalid,
-      s_axi_wready_o  => s00_axi_wready,
-      s_axi_bresp_o   => s00_axi_bresp,
-      s_axi_bvalid_o  => s00_axi_bvalid,
-      s_axi_bready_i  => s00_axi_bready,
-      s_axi_araddr_i  => s00_axi_araddr,
-      s_axi_arvalid_i => s00_axi_arvalid,
-      s_axi_arready_o => s00_axi_arready,
-      s_axi_rdata_o   => s00_axi_rdata,
-      s_axi_rresp_o   => s00_axi_rresp,
-      s_axi_rvalid_o  => s00_axi_rvalid,
-      s_axi_rready_i  => s00_axi_rready,
-      hvsize_o        => hvsize,
-      rs1_o           => rs1,
-      rs2_o           => rs2,
-      rd_o            => rd,
-      instr_o         => instr,
-      instr_rep_o     => instr_rep,
-      hvclass_o       => hvclass,
-      rsize_o         => rsize,
-      wsize_o         => wsize,
-      busy_i          => status_busy,
-      running_i       => running,
-      core_reset_i    => core_in_reset,
-      done_set_i      => done_set,
-      exc_set_i       => exc_set,
-      exc_code_i      => exc_code,
-      exc_info_i      => exc_info,
-      overflow_set_i  => overflow_set,
-      search_set_i    => search_set,
-      search_dist_i   => search_dist,
-      search_idx_i    => search_idx,
-      irq_o           => irq_o,
-      soft_reset_o    => soft_reset);
+  -- Register file. Elaborated only with a legal AXI4-Lite width: with another one it would stop
+  -- the elaboration on a vector length before the assertion above could say why.
+  gen_regs : if C_S00_AXI_DATA_WIDTH = REGMAP_DATA_BITS and
+                C_S00_AXI_ADDR_WIDTH >= REGMAP_DECODE_BITS generate
+    u_regs : entity work.hdc_axil_regs
+      generic map (
+        SIMD                => SIMD,
+        SPM_NUM             => SPM_NUM,
+        COUNTER_BITS        => COUNTER_BITS,
+        ADDR_WIDTH          => ADDR_WIDTH,
+        PERFORMANCE_COUNTER => PERFORMANCE_COUNTER,
+        C_S_AXI_DATA_WIDTH  => C_S00_AXI_DATA_WIDTH,
+        C_S_AXI_ADDR_WIDTH  => C_S00_AXI_ADDR_WIDTH)
+      port map (
+        s_axi_aclk_i    => s00_axi_aclk,
+        s_axi_aresetn_i => axi_rst_n,
+        s_axi_awaddr_i  => s00_axi_awaddr,
+        s_axi_awvalid_i => s00_axi_awvalid,
+        s_axi_awready_o => s00_axi_awready,
+        s_axi_wdata_i   => s00_axi_wdata,
+        s_axi_wstrb_i   => s00_axi_wstrb,
+        s_axi_wvalid_i  => s00_axi_wvalid,
+        s_axi_wready_o  => s00_axi_wready,
+        s_axi_bresp_o   => s00_axi_bresp,
+        s_axi_bvalid_o  => s00_axi_bvalid,
+        s_axi_bready_i  => s00_axi_bready,
+        s_axi_araddr_i  => s00_axi_araddr,
+        s_axi_arvalid_i => s00_axi_arvalid,
+        s_axi_arready_o => s00_axi_arready,
+        s_axi_rdata_o   => s00_axi_rdata,
+        s_axi_rresp_o   => s00_axi_rresp,
+        s_axi_rvalid_o  => s00_axi_rvalid,
+        s_axi_rready_i  => s00_axi_rready,
+        hvsize_o        => hvsize,
+        rs1_o           => rs1,
+        rs2_o           => rs2,
+        rd_o            => rd,
+        instr_o         => instr,
+        instr_rep_o     => instr_rep,
+        hvclass_o       => hvclass,
+        rsize_o         => rsize,
+        wsize_o         => wsize,
+        busy_i          => status_busy,
+        running_i       => running,
+        core_reset_i    => core_in_reset,
+        done_set_i      => done_set,
+        exc_set_i       => exc_set,
+        exc_code_i      => exc_code,
+        exc_info_i      => exc_info,
+        overflow_set_i  => overflow_set,
+        search_set_i    => search_set,
+        search_dist_i   => search_dist,
+        search_idx_i    => search_idx,
+        irq_o           => irq_o,
+        soft_reset_o    => soft_reset);
+  end generate;
 
   -- Core.
   u_core : entity work.hdc_core

@@ -24,8 +24,9 @@ Rules (design section 4):
   D, so ``k`` counts modulo ``R``), with the opposite rotation as inverse; it preserves
   distances;
 * SIM is the Hamming distance; random vectors are quasi-orthogonal (``~D/2``);
-* SEARCH returns the first class at minimum Hamming distance, with the right index also with
-  one row per class, for class 0, right after another instruction, and for D > 8192.
+* SEARCH returns the first class at minimum Hamming distance (on a tie the first of the tied
+  classes), with the right index also with one row per class, for class 0, right after another
+  instruction, and for D > 8192.
 
 Where an RTL still violates a rule the test is a strict expected failure
 (:data:`hdc_tb.bsc.BSC_EXPECTED_FAILURES`); the fix of that rule removes the name.
@@ -42,6 +43,7 @@ import numpy as np
 from hdc_tb import Allocator, HdcEnv, is_v2_hardware
 from hdc_tb.bsc import bsc_test, check_expected_names, rule
 from hdcref import ops
+from hdcref import regmap as rm
 
 SPEC = "v2"           # counter layout of the specification
 
@@ -617,6 +619,32 @@ async def test_bsc_search_large_d(dut):
     query = env.random_words(d // 32)
     classes = np.stack([~flip(env, query, 600), ~flip(env, query, 1000), ~flip(env, query, 800)])
     await search_case(env, query, classes, d, "D=16384, distances > 8192", sp)
+
+
+
+@bsc_test
+async def test_bsc_search_tie_first_class(dut):
+    """Ties at the minimum distance: the first class wins, whatever its position, whether the
+    tied classes are equal or different vectors, at distance 0 and at distance D."""
+    env = await setup(dut)
+    v2 = await is_v2_hardware(env)
+    for rows, dists, what in (
+            (2, (9, 5, 7, 5), "tie of classes 1 and 3"),
+            (2, (5, 9, 9, 5), "tie of the first and the last class"),
+            (3, (6, 6, 6, 6, 6), "every class at the same distance"),
+            (2, (0, 4, 0), "tie at distance 0"),
+            (2, (-1, -1, -1), "every class at distance D"),
+            (1, (8, 3, 3), "R = 1, tie of classes 1 and 2")):
+        d = d_of(env, rows)
+        sp = space(env)
+        query = env.random_words(d // 32)
+        classes = np.stack([~query if k < 0 else flip(env, query, k) for k in dists])
+        got = await search_case(env, query, classes, d, what, sp)
+        want = [i for i, k in enumerate(dists) if k == min(dists)][0]
+        rule(got == want, f"{what}: index {got}, the first of the tied classes is {want}")
+        if v2:                                       # v1 has no SEARCH_DIST register
+            rule(await env.read_reg(rm.SEARCH_DIST) == ops.hamming(query, classes[want]),
+                 f"{what}: SEARCH_DIST")
 
 
 check_expected_names(globals())

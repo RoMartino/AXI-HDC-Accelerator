@@ -45,6 +45,8 @@ V1_BSC_FAILURES: Set[str] = {
     "test_bsc_search_single_row",
     "test_bsc_search_class0_back_to_back",
     "test_bsc_search_large_d",
+    # N2 again: the tie test includes one row per class (ties with R >= 2 hold on v1)
+    "test_bsc_search_tie_first_class",
 }
 """BSC tests that fail on the v1 RTL (``hdl/``)."""
 
@@ -60,6 +62,7 @@ BSC_EXPECTED_FAILURES: Dict[str, Set[str]] = {
         "test_bsc_search_single_row",
         "test_bsc_search_class0_back_to_back",
         "test_bsc_search_large_d",
+        "test_bsc_search_tie_first_class",
         # P4.2.6: BUNDLE adds every bit to its own counter (pi removed)
         "test_bsc_bundle_counters_bitexact",
         "test_bsc_bundle_clip_same_group_order",
