@@ -684,7 +684,7 @@ def t_soft_reset(ctx: Context) -> None:
         a.set("RS1", a.spm(0))
         a.set("INSTR", ctx.cfg.op("MEMSTR"))
         p.poll(R("STATUS"), BUSY, 0, 2000)
-        n = 4 * row
+        n = 64 * row                 # more than the few beats of the stream registers
     a.set("RSIZE", n)
     a.set("RS1", a.spm(0))
     a.set("INSTR", ctx.cfg.op("MEMSTR"))
