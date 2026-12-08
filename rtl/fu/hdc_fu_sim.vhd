@@ -79,14 +79,24 @@ architecture rtl of hdc_fu_sim is
   signal distance_r       : std_logic_vector(SIMILARITY_BITS-1 downto 0);
   signal active           : boolean;
 
-  -- Sum of the lane totals (v1: a linear chain of adders).
+  -- Sum of the lane totals: a balanced adder tree (SIMD is a power of two), pairs of lanes
+  -- first. Modulo 2**SIMILARITY_BITS, as the chain of v1.
+  type lane_sums_t is array (0 to SIMD-1) of unsigned(SIMILARITY_BITS-1 downto 0);
   function lane_sum(x : std_logic_vector) return std_logic_vector is
-    variable acc : unsigned(SIMILARITY_BITS-1 downto 0) := (others => '0');
+    variable v : lane_sums_t;
   begin
     for i in 0 to SIMD-1 loop
-      acc := acc + unsigned(x(SIMILARITY_BITS*(i+1)-1 downto SIMILARITY_BITS*i));
+      v(i) := unsigned(x(SIMILARITY_BITS*(i+1)-1 downto SIMILARITY_BITS*i));
     end loop;
-    return std_logic_vector(acc);
+    -- level l adds the SIMD / 2**l partial sums in pairs (constant loop bounds for synthesis)
+    for l in 1 to log2(SIMD) loop
+      for i in 0 to SIMD/2 - 1 loop
+        if i < SIMD / 2**l then
+          v(i) := v(2*i) + v(2*i+1);
+        end if;
+      end loop;
+    end loop;
+    return std_logic_vector(v(0));
   end function;
 
 begin
