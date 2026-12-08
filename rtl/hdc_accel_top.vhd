@@ -17,10 +17,10 @@
 -- load_store_busy_o is high while a MEMLD or MEMSTR moves data. awprot and arprot are not used.
 --
 -- The generics are checked at elaboration (severity failure): SIMD a power of two from 1 to 32;
--- COUNTER_BITS 4, 8 or 16; SPM_NUM from 2 to 32; a bank (2**ADDR_WIDTH bytes) holds at least the
--- COUNTER_BITS rows of counters of one hypervector row, and the bank number and the address in
--- the bank fit in 32 bits; 2*ADDR_WIDTH - log2(4*SIMD) <= 37 (the 40-bit sums of the operand
--- checks: AW <= 19 at SIMD 1, AW <= 21 at SIMD 16); 32-bit AXI4-Lite data and at least
+-- COUNTER_BITS 4, 8, 16 or 32; SPM_NUM from 2 to 32; a bank (2**ADDR_WIDTH bytes) holds at
+-- least the COUNTER_BITS rows of counters of one hypervector row, and the bank number and the
+-- address in the bank fit in 32 bits; 2*ADDR_WIDTH - log2(4*SIMD) <= 37 (the 40-bit sums of the
+-- operand checks: AW <= 19 at SIMD 1, AW <= 21 at SIMD 16); 32-bit AXI4-Lite data and at least
 -- REGMAP_DECODE_BITS address bits.
 
 library ieee;
@@ -105,8 +105,8 @@ begin
 
   assert is_power_of_two(SIMD) and SIMD <= 32
     report "hdc_accel_top: SIMD must be a power of two from 1 to 32" severity failure;
-  assert COUNTER_BITS = 4 or COUNTER_BITS = 8 or COUNTER_BITS = 16
-    report "hdc_accel_top: COUNTER_BITS must be 4, 8 or 16" severity failure;
+  assert COUNTER_BITS = 4 or COUNTER_BITS = 8 or COUNTER_BITS = 16 or COUNTER_BITS = 32
+    report "hdc_accel_top: COUNTER_BITS must be 4, 8, 16 or 32" severity failure;
   assert SPM_NUM >= 2 and SPM_NUM <= 32
     report "hdc_accel_top: SPM_NUM must be from 2 to 32" severity failure;
   assert ADDR_WIDTH >= log2(4*SIMD) + log2(COUNTER_BITS) and ADDR_WIDTH + log2(SPM_NUM) <= 32

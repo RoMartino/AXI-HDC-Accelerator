@@ -52,14 +52,11 @@ import numpy as np
 from cocotb.triggers import RisingEdge
 
 from . import regs
+from .cycles import PERM_MOD_CYCLES  # k mod R of a PERM with k >= R (v2)
 from .stream import DMA_MAX_BYTES, FIFO_DEPTH_BEATS
 
 if TYPE_CHECKING:   # pragma: no cover
     from .env import HdcEnv
-
-
-PERM_MOD_CYCLES = 33
-"""Cycles v2 spends on k mod R before a PERM with k >= R starts (docs/microarchitecture.md)."""
 
 
 class HdcTimeout(AssertionError):
@@ -420,7 +417,8 @@ class V2Protocol(Protocol):
         await env.write_reg(regs.RD, rd)
         await env.write_reg(regs.RS1, rs1)
         await env.write_reg(regs.RS2, rs2)
-        record = InstrRecord(op=op, d=d, rows=rows_of(env.cfg, d), classes=classes)
+        record = InstrRecord(op=op, d=d, rows=rows_of(env.cfg, d), classes=classes,
+                             extra={"rs2": rs2} if op in ("permute", "clip") else {})
         counter = BusyCounter(env)       # idle until INSTR: every cycle of STATUS.busy counts
         await self.issue(env, op)
         st = await self.wait_done(env, self.bound_cycles(env.cfg, op, d, classes))

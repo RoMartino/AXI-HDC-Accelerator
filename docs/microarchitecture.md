@@ -1085,7 +1085,8 @@ P4.2.10 (the reason is in the P4.2 report).
 ```
 
 * **Generic checks** (`assert ... severity failure`, at time 0): SIMD a power of two from 1 to
-  32; COUNTER_BITS 4, 8 or 16 (32 is left out until the P4.3 matrix tests it); SPM_NUM from 2 to
+  32; COUNTER_BITS 4, 8, 16 or 32 (32 accepted by P4.3, after its two defects were fixed and the
+  matrix passed: docs/verification.md section 14); SPM_NUM from 2 to
   32; `ADDR_WIDTH >= log2(4·SIMD) + log2(COUNTER_BITS)` (a bank holds the counters of one
   hypervector row) and `ADDR_WIDTH + log2(SPM_NUM) <= 32`; `2·ADDR_WIDTH - log2(4·SIMD) <= 37`
   (added after the review: the operand checks add a bank offset and the SEARCH footprint
@@ -1176,7 +1177,7 @@ Every measured point lies on the formula, at both configurations:
 | BUNDLE | R·CB + 5 | 34, R·CB = 4..512 | 9, R·CB = 16..256 |
 | CLIP | R·CB + 5 | 33, R·CB = 4..512 | 9, R·CB = 16..256 |
 | PERM, k < R | R + 4 | 32, R = 2..128 | 9, R = 2..32 |
-| PERM, k >= R | R + 4 + 33 (the division of section 11.3; by construction, not in the suite) | — | — |
+| PERM, k >= R | R + 4 + 33 (the division of section 11.3) | `test_cycles` (P4.3) | `test_cycles` (P4.3) |
 | SIM | R + 7 | 34, R = 1..128 | 10, R = 1..32 |
 | SEARCH | R·C + 8 | 102 (R, C) pairs, R·C = 2..390 | 49 (R, C) pairs, R·C = 2..112 |
 | an instruction that raises at issue | 1 (t0) | contract suite | contract suite |
@@ -1186,5 +1187,19 @@ constant is the issue cycle, the read latency (2), the FU stages and the last wr
 SEARCH write one word after the three stages of `hdc_fu_sim` (and the compare stage of
 `hdc_fu_search`). MEMLD and MEMSTR last one cycle per beat when the stream never stalls, plus
 the start and the last write (MEMLD) or the FIFO fill (MEMSTR); they are not in the table
-because their time depends on the stream. P4.3 turns this table into checks on every
-configuration of the matrix.
+because their time depends on the stream.
+
+**Checked on every configuration (P4.3).** The formulas live in one place,
+`sim/cocotb/hdc_tb/cycles.py`, and two checks use them on every configuration of the matrix
+(docs/verification.md section 14):
+
+* `make -C sim cycles RTL=v2` (`sim/top/test_cycles.py`) measures the busy cycles and the
+  increment of the performance counter of each compute instruction for R from 1 up to a whole
+  bank (a whole bank of counter rows for BUNDLE and CLIP, R·C = a whole bank for SEARCH), PERM
+  with k = 0, R − 1, R, R + 1, multiples of R and 2^32 − 1, operands in random banks and rows, and
+  an instruction that raises at issue (1 cycle; a value of INSTR that is not an opcode raises
+  ILLEGAL_INSTRUCTION in the register file and takes 0 cycles). Both must equal the formula.
+* `make -C sim char RTL=v2` ends with `sim/scripts/check_cycles.py`: every (operation, D)
+  point the characterisation measured over its random cases (random data, banks, rows,
+  aliases, PERM k >= R included on v2) must take exactly the cycles of the formula — one value
+  per point, so the timing does not depend on the data.

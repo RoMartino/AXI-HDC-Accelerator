@@ -163,6 +163,19 @@ architecture rtl of hdc_issue is
   signal chk       : checks_t := (others => CHECK_OK);
   signal sel       : check_t;
 
+  -- N < 2**COUNTER_BITS: no bit of N at or above COUNTER_BITS is set (always true at
+  -- COUNTER_BITS = 32; a slice rs2(31 downto 32) would be null, and numeric_std's "/=" returns
+  -- TRUE for a null argument, P4.3)
+  function fits_counter(n : std_logic_vector(31 downto 0)) return boolean is
+  begin
+    for i in COUNTER_BITS to 31 loop
+      if n(i) = '1' then
+        return false;
+      end if;
+    end loop;
+    return true;
+  end function;
+
   -- The checks of rtl/regmap.yaml for the opcode of bit op (python/hdcref/isa.py is the same
   -- rules in Python): the first failing check in the order of the exc_code priority.
   function check_operands(op : natural;
@@ -261,7 +274,7 @@ architecture rtl of hdc_issue is
       end if;
     end loop;
     -- ILLEGAL_OPERAND: CLIP with N >= 2**CB (N does not fit a counter), SEARCH over no class
-    if op = OPCODE_CLIP_BIT and unsigned(rs2(31 downto COUNTER_BITS)) /= 0 then
+    if op = OPCODE_CLIP_BIT and not fits_counter(rs2) then
       raise(EXC_CODE_ILLEGAL_OPERAND, EXC_OPERAND_RS2);
     end if;
     if roles(1) = CLASSES and unsigned(hvclass) = 0 then

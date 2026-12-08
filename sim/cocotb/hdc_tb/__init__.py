@@ -9,7 +9,9 @@
   sequenced on v1 (driver sequences, resets, computed waits) and on v2 (STATUS register);
 * :mod:`hdc_tb.stream`: the AXI-Stream FIFOs of the V9 system;
 * :mod:`hdc_tb.model`: configuration, scoreboard (``hdcref``) and region allocator;
-* :mod:`hdc_tb.regs`: v1 register offsets, opcodes and exception codes.
+* :mod:`hdc_tb.regs`: v1 register offsets, opcodes and exception codes;
+* :mod:`hdc_tb.cycles`: the cycle formulas of v2 (docs/microarchitecture.md section 12, P4.3);
+* :mod:`hdc_tb.trace`: the pin trace replayed on xsim (``HDC_TRACE``, P4.4).
 """
 
 from . import regs

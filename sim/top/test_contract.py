@@ -636,7 +636,10 @@ async def test_contract_overflow_flag(dut):
 
 @cocotb.test()
 async def test_contract_clip_n_range(dut):
-    """CLIP: N = 2**CB - 1 runs (exact), N = 2**CB and N = 2**32 - 1 raise ILLEGAL_OPERAND."""
+    """CLIP: N = 2**CB - 1 runs (exact), N = 2**CB and N = 2**32 - 1 raise ILLEGAL_OPERAND.
+
+    At COUNTER_BITS = 32, N = 2**32 - 1 is 2**CB - 1: it runs, and no 32-bit N raises (P4.3).
+    """
     env = await setup(dut)
     cfg = env.cfg
     d = 2 * cfg.row_bits
@@ -648,7 +651,7 @@ async def test_contract_clip_n_range(dut):
     await env.clip(addr(env, 2), addr(env, 1), top, d)
     await env.check(addr(env, 2), d // 8, f"CLIP N = {top}")
     regs_ = {"HVSIZE": d // 8, "RS1": addr(env, 1), "RD": addr(env, 2), "RSIZE": 0, "WSIZE": 0}
-    for n in (top + 1, 0xFFFFFFFF):
+    for n in (m for m in (top + 1, 0xFFFFFFFF) if top < m <= 0xFFFFFFFF):
         regs_["RS2"] = n
         await clear_flags(env)
         await issue_case(env, "clip", regs_)
@@ -692,7 +695,8 @@ async def test_contract_random_exceptions(dut):
                  "RSIZE": size(), "WSIZE": size()}
         classes = rng.choice((0, 1, 2, 3, 9))
         if op in ("clip", "permute"):
-            regs_["RS2"] = rng.choice((0, 1, 3, (1 << cfg.cb) - 1, 1 << cfg.cb, 0xFFFFFFFF))
+            regs_["RS2"] = rng.choice((0, 1, 3, (1 << cfg.cb) - 1, min(1 << cfg.cb, 0xFFFFFFFF),
+                                       0xFFFFFFFF))
         if rng.random() < 0.15:                       # exact aliases and overlaps
             regs_["RD"] = rng.choice((regs_["RS1"], regs_["RS2"], regs_["RS1"] + row))
         want = isa.check(int(opcode), dict(regs_, HVCLASS=classes), cfg_isa)

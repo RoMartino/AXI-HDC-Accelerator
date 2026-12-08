@@ -1022,9 +1022,15 @@ async def test_bug_A10_bundle_overflow_not_flagged(dut):
 
 @bug_test
 async def test_bug_A10_clip_threshold_truncated(dut):
-    """A.10: CLIP with N >= 2**CB raises an exception (v1 truncates the threshold)."""
+    """A.10: CLIP with N >= 2**CB raises an exception (v1 truncates the threshold).
+
+    At COUNTER_BITS = 32 no 32-bit N reaches 2**CB: there is nothing to truncate (P4.3).
+    """
     env = await setup(dut)
     cfg = env.cfg
+    if cfg.cb >= 32:
+        dut._log.info("COUNTER_BITS = %d: every 32-bit N fits a counter, no N >= 2**CB", cfg.cb)
+        return
     d = d_std(env)
     n = (1 << (cfg.cb + 1)) + 4                     # (N >> 1) mod 2**CB = 2
     n_bank = n >> cfg.aw

@@ -13,9 +13,14 @@
 #   make -C sim report                 summary of every JUnit file in build/sim/results
 #   make -C sim bsc                    BSC algebra of the operations (sim/unit/v2/test_bsc_algebra.py)
 #   make -C sim contract RTL=v2        the v2 control contract (sim/top/test_contract.py)
+#   make -C sim cycles RTL=v2          cycles per instruction = docs/microarchitecture.md section 12
+#   make -C sim -j3 matrix-v2 RTL=v2   every v2 suite on SIMD {4,8,16,32} x CB {4,8,16,32} x AW {16,20}
+#   make -C sim xsim RTL=v2            smoke + bsc recorded on GHDL, replayed on xsim (rtl/)
+#   make -C sim xsim-netlist RTL=v2    the same on the post-synthesis functional netlist
 #
 # Parameters: SIMD CB AW SPM_NUM SEED CASES RTL (v1 = hdl/) PERF (performance counters),
-# TESTCASE (one test), HDC_RUN_FATAL=1 (also run the bug tests that stop the simulator on v1).
+# TESTCASE (one test), HDC_RUN_FATAL=1 (also run the bug tests that stop the simulator on v1),
+# TRACE=1 (v2: record the pins into build/sim/trace/<run>.trc for the xsim replay).
 # Results: JUnit XML in build/sim/results/, cycle counts in build/sim/cycles_<RTL>.json.
 # Requires `source ~/opt/hdl-tools.env` (GHDL 4.1 mcode, cocotb 1.9.2, cocotbext-axi 0.1.28).
 
@@ -77,7 +82,8 @@ CFG := s$(SIMD)_cb$(CB)_aw$(AW)
 # Every run gets its own GHDL work directory, so runs of different configurations can go in
 # parallel (make -j). The JUnit file is checked afterwards: cocotb itself always exits 0.
 define cocotb_run
-	@mkdir -p $(BUILD)/results $(BUILD)/cycles $(BUILD)/logs
+	@mkdir -p $(BUILD)/results $(BUILD)/cycles $(BUILD)/logs $(if $(TRACE),$(BUILD)/trace)
+	$(if $(TRACE),@rm -f $(BUILD)/trace/$(1)_$(RTL)_$(CFG).trc)
 	@echo "=== $(1) [$(RTL) $(CFG) seed=$(SEED)]"
 	@start=$$(date +%s); \
 	$(MAKE) --no-print-directory -f $(SIM_DIR)/cocotb.mk \
@@ -87,6 +93,7 @@ define cocotb_run
 	  HDC_SIMD=$(SIMD) HDC_CB=$(CB) HDC_AW=$(AW) HDC_SPM_NUM=$(SPM_NUM) HDC_RTL=$(RTL) \
 	  HDC_PROTOCOL=$(PROTOCOL) HDC_LAYOUT=$(LAYOUT) HDC_CASES=$(CASES) HDC_SUITE=$(1) HDC_PERF=$(PERF) \
 	  RANDOM_SEED=$(SEED) TESTCASE=$(TESTCASE) HDC_FUZZ_ACTIONS=$(FUZZ_ACTIONS) \
+	  $(if $(TRACE),HDC_TRACE=$(BUILD)/trace/$(1)_$(RTL)_$(CFG).trc) \
 	  > $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log 2>&1; \
 	rc=$$?; end=$$(date +%s); \
 	echo "    $$((end - start)) s, log $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log"; \
@@ -94,8 +101,8 @@ define cocotb_run
 	$(CHECK) $(BUILD)/results/$(1)_$(RTL)_$(CFG).xml
 endef
 
-.PHONY: help smoke char bugs golden bsc unit ci full report cycles clean lint generics structure e2e hdl-unchanged \
-        contract regs \
+.PHONY: help smoke char bugs golden bsc unit ci full report cycles cycles-merge clean lint generics structure \
+        e2e hdl-unchanged contract regs matrix-v2 xsim xsim-netlist xsim-ghdl xsim-traces \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
 help:
@@ -104,9 +111,12 @@ help:
 smoke:
 	$(call cocotb_run,smoke,$(TOP_LEVEL),test_smoke,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
 
+# On v2 every instruction measured must also lie on the cycle formulas (check_cycles.py).
 char:
+	@rm -f $(BUILD)/cycles/char_$(RTL)_$(CFG).json
 	$(call cocotb_run,char,$(TOP_LEVEL),test_characterization,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
 	@$(PYTHON) $(SIM_DIR)/scripts/merge_cycles.py $(BUILD)/cycles $(BUILD)/cycles_$(RTL).json
+	$(if $(filter v2,$(RTL)),@$(PYTHON) $(SIM_DIR)/scripts/check_cycles.py $(BUILD)/cycles/char_$(RTL)_$(CFG).json)
 
 bugs:
 	$(call cocotb_run,bugs,$(TOP_LEVEL),test_bugs,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
@@ -123,6 +133,12 @@ bsc:
 # unit tests of the register file (sim/unit/v2/test_regs_v2.py).
 contract:
 	$(call cocotb_run,contract,$(TOP_LEVEL),test_contract,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
+
+# Cycles per instruction = the formulas of docs/microarchitecture.md section 12 (v2 hardware
+# only; sim/top/test_cycles.py), and every instruction the characterisation measured
+# (sim/scripts/check_cycles.py on build/sim/cycles/char_v2_<configuration>.json, if present).
+cycles:
+	$(call cocotb_run,cycles,$(TOP_LEVEL),test_cycles,$(SIM_DIR)/top,$(TOP_SOURCES),$(TOP_GENERICS))
 
 # End to end: the Iris classifier on the RTL equals hdcref, bit by bit (v2 hardware only).
 e2e:
@@ -204,19 +220,26 @@ MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16,s$(s)_cb$(c)_aw16)) \
 cfg_word = $(patsubst $(2)%,%,$(word $(3),$(subst _, ,$(1))))
 cfg_args = SIMD=$(call cfg_word,$(1),s,1) CB=$(call cfg_word,$(1),cb,2) AW=$(call cfg_word,$(1),aw,3)
 
-char@%:
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile char $(call cfg_args,$*)
-bugs@%:
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile bugs $(call cfg_args,$*)
-unit@%:
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile unit $(call cfg_args,$*)
-golden@%:
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile golden $(call cfg_args,$*)
-smoke@%:
-	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile smoke $(call cfg_args,$*)
+# <suite>@<configuration>: one suite on one configuration, e.g. make bsc@s8_cb4_aw20 RTL=v2.
+ALL_SUITES := smoke char bugs golden unit bsc contract e2e regs cycles
+$(foreach t,$(ALL_SUITES),$(eval $(t)@%: ; @$$(MAKE) --no-print-directory -f $$(SIM_DIR)/Makefile $(t) $$(call cfg_args,$$*)))
 
-# The functional units do not depend on ADDR_WIDTH: AW 16 only.
-UNIT_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16,s$(s)_cb$(c)_aw16))
+# The functional units do not depend on ADDR_WIDTH: AW 16 only (CB 32 since P4.3).
+UNIT_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16 32,s$(s)_cb$(c)_aw16))
+
+# --- v2 configuration matrix (P4.3) ------------------------------------------------------------
+# SIMD {4, 8, 16, 32} x CB {4, 8, 16, 32} x AW {16, 20}: 32 configurations, all legal for the
+# generic checks of hdc_accel_top (the AW/SIMD bound 2*AW - log2(4*SIMD) <= 37 first bites at
+# SIMD 1 with AW 20, outside the matrix: make generics). The BSC algebra and Iris come first.
+# make -C sim -j3 matrix-v2 RTL=v2 CASES=1000
+V2_MATRIX := $(foreach s,4 8 16 32,$(foreach c,4 8 16 32,$(foreach a,16 20,s$(s)_cb$(c)_aw$(a))))
+V2_SUITES := bsc e2e cycles regs smoke contract bugs golden char
+matrix-v2:
+	@test "$(RTL)" = v2 || { echo "matrix-v2 needs RTL=v2"; exit 1; }
+	@$(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile -k \
+	  $(foreach t,$(V2_SUITES),$(addprefix $(t)@,$(V2_MATRIX))) $(addprefix unit@,$(UNIT_MATRIX)); \
+	  rc=$$?; $(PYTHON) $(SIM_DIR)/scripts/merge_cycles.py $(BUILD)/cycles $(BUILD)/cycles_$(RTL).json; \
+	  $(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile report; exit $$rc
 
 # Every suite on every configuration. The cycle file is rebuilt at the end because parallel
 # char runs may each have merged a partial view.
@@ -243,7 +266,22 @@ ci:
 report:
 	@$(PYTHON) $(SIM_DIR)/scripts/check_results.py --summary $(BUILD)/results/*.xml
 
-cycles:
+# --- xsim (P4.4) -------------------------------------------------------------------------------
+# cocotb 1.9 does not support the Vivado simulator: smoke and bsc run on GHDL with the pins
+# recorded (TRACE=1, sim/cocotb/hdc_tb/trace.py), then sim/xsim/hdc_replay_tb.vhd replays each
+# trace on xsim against rtl/ (xsim) or the post-synthesis functional netlist (xsim-netlist) and
+# checks every output at every falling clock edge. Default configuration: the Zybo one.
+XSIM_SUITES ?= smoke bsc
+xsim-traces:
+	@test "$(RTL)" = v2 || { echo "the xsim replay needs RTL=v2"; exit 1; }
+	@for s in $(XSIM_SUITES); do $(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile $$s TRACE=1 || exit 1; done
+xsim xsim-netlist xsim-ghdl: xsim-traces
+	@mode=$(patsubst xsim-%,%,$(patsubst xsim,xsim-rtl,$@)); \
+	for s in $(XSIM_SUITES); do echo "=== replay $$s on $$mode [$(CFG)]"; \
+	  bash $(SIM_DIR)/xsim/run_xsim.sh $$mode $(BUILD)/trace/$${s}_$(RTL)_$(CFG).trc $(SIMD) $(CB) $(AW) \
+	    || exit 1; done
+
+cycles-merge:
 	@$(PYTHON) $(SIM_DIR)/scripts/merge_cycles.py $(BUILD)/cycles $(BUILD)/cycles_$(RTL).json
 
 clean:

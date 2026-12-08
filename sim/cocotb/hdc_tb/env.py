@@ -139,6 +139,9 @@ class HdcEnv:
         if self._started:
             return
         self._started = True
+        if self.axi_clk is None:                 # single-clock v2 top: optional pin trace (P4.4)
+            from .trace import maybe_start
+            maybe_start(self.dut)
         cocotb.start_soon(Clock(self.clk, self.period_ns, units="ns").start())
         if self.axi_clk is not None:
             self._axi_clock_task = cocotb.start_soon(
