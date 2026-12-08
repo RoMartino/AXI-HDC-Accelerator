@@ -11,7 +11,9 @@
 --     the bank of the previous one: audit A.4);
 --   * a beat counts when TVALID and TREADY are both high (A.4: v1 counted TVALID alone);
 --   * every accepted beat is registered and written one cycle later (data, address and enable
---     come from registers: the stream never drives the RAMs combinationally);
+--     come from registers: the stream never drives the RAMs combinationally); the data and
+--     address registers load on TVALID while the transfer runs, independently of the start
+--     of a transfer (P10: no path from the issue checks to their 512 enables);
 --   * the transfer ends at the first of the last declared beat (WSIZE) and a beat with TLAST;
 --     if they do not coincide, tlast_error_o is high when busy_o falls (TLAST_MISMATCH): the
 --     beats received are written, the beats after WSIZE of a longer packet stay in the stream.
@@ -132,8 +134,6 @@ begin
       w_left     <= (others => '0');
       w_mismatch <= '0';
       w_wen      <= '0';
-      w_waddr    <= (others => '0');
-      w_wdata    <= (others => '0');
     elsif rising_edge(clk_i) then
       w_wen <= '0';
       if start_i = '1' and wr_i = '1' then
@@ -144,8 +144,6 @@ begin
         w_mismatch <= '0';
       elsif writing = '1' and s_axis_tvalid_i = '1' then          -- a beat is accepted
         w_wen         <= '1';
-        w_waddr       <= w_addr;
-        w_wdata       <= s_axis_tdata_i;
         w_addr        <= w_addr + 4*SIMD;
         w_left        <= w_left - 1;
         last_declared := w_left = 1;
@@ -155,6 +153,24 @@ begin
             w_mismatch <= '1';
           end if;
         end if;
+      end if;
+    end if;
+  end process;
+
+  -- The beat and its address, registered for the write of the next cycle. No start term: a
+  -- transfer starts only while no transfer runs (writing = '0'), so this is the beat branch
+  -- above whatever start_i does.
+  memld_beat : process (clk_i, rst_ni)
+  begin
+    if rst_ni = '0' then
+      w_waddr <= (others => '0');
+      w_wdata <= (others => '0');
+    elsif rising_edge(clk_i) then
+      assert not (start_i = '1' and writing = '1')
+        report "hdc_stream_if: a transfer starts while a MEMLD runs" severity failure;
+      if writing = '1' and s_axis_tvalid_i = '1' then
+        w_waddr <= w_addr;
+        w_wdata <= s_axis_tdata_i;
       end if;
     end if;
   end process;
