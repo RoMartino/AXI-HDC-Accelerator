@@ -56,6 +56,25 @@ class CheckTimingTest(unittest.TestCase):
         code, out = run(self.tsv)
         self.assertEqual(code, 1, out)
 
+    def test_negative_pulse_width_slack_fails(self):
+        summary(self.tsv, WNS="0.100", WHS="0.020", WPWS="-0.010")
+        code, out = run(self.tsv, "--stamp", self.stamp)
+        self.assertEqual(code, 1, out)
+        self.assertIn("WPWS=-0.010", out)
+        self.assertFalse(os.path.exists(self.stamp))
+
+    def test_pulse_width_slack_is_checked_and_recorded_when_present(self):
+        summary(self.tsv, WNS="0.100", WHS="0.020", WPWS="4.250")
+        code, out = run(self.tsv, "--stamp", self.stamp)
+        self.assertEqual(code, 0, out)
+        with open(self.stamp) as f:
+            self.assertIn("WPWS=4.250", f.read())
+        # summaries written before WPWS was recorded still pass on WNS/WHS
+        summary(self.tsv, WNS="0.100", WHS="0.020")
+        self.assertEqual(run(self.tsv)[0], 0)
+        summary(self.tsv, WNS="0.100", WHS="0.020", WPWS="n/a")
+        self.assertEqual(run(self.tsv)[0], 2)
+
     def test_override_lets_a_failing_design_through(self):
         summary(self.tsv, WNS="-0.120", WHS="0.023")
         code, out = run(self.tsv, "--stamp", self.stamp, "--allow-failure")
