@@ -56,6 +56,8 @@ EXPECTED_TESTS = {
     "regs": 13,
     "lockres_self": 2,
     "lockres_fault": 2,
+    # P4.3: the cycle formulas of docs/microarchitecture.md section 12 on every configuration.
+    "cycles": 7,
 }
 """Tests per suite. Update it in the commit that adds or removes a test."""
 

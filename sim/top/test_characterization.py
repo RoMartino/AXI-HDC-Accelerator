@@ -26,6 +26,14 @@ same tests unchanged.
   inside the bank, and a MEMSTR of the query right before it, as the driver does (the
   protocol does it, see :class:`hdc_tb.protocol.V1SafeProtocol`, findings N1 and N3);
 * transfers: at most 1024 beats and 65535 bytes (V9 FIFO and DMA), each followed by a reset.
+
+On v2 hardware (``V2Protocol``, P4.3) the restrictions that only avoid v1 defects are lifted, so
+the same random cases become the random suite of v2 (design spec 10.2): CLIP with the counters in
+any bank and any ``N < 2**CB``; PERM with R >= 1 and any 32-bit k (k >= R in about a third of the
+cases); SEARCH with R >= 1; every batch loads and reads back its spans with random TVALID bubbles
+and TREADY backpressure (probability 0, 0.1 or 0.3 each, drawn per batch), with no reset between
+transfers and instructions. ``sim/scripts/check_cycles.py`` then requires every instruction
+measured here to take the cycles of docs/microarchitecture.md section 12.
 """
 
 from __future__ import annotations
@@ -42,6 +50,13 @@ from hdcref import encoder, ops
 
 CASES = int(os.environ.get("HDC_CASES", "200"))
 D_MAX = 4096
+STREAM_STALLS = (0.0, 0.1, 0.3)
+"""TVALID bubble and TREADY backpressure probabilities drawn per batch on v2 (P4.3)."""
+
+
+def v2_rules(env: HdcEnv) -> bool:
+    """True on v2 hardware: the restrictions that only avoid v1 defects are lifted (P4.3)."""
+    return env.protocol.name == "v2"
 
 
 # --- helpers ------------------------------------------------------------------------------------
@@ -102,10 +117,14 @@ def record_cycles(env: HdcEnv, test: str) -> None:
                       "protocol": env.protocol.name}
     table = data.setdefault("instructions", {})
     for r in env.records:
-        key = f"{r.op}/d={r.d}" + (f"/classes={r.classes}" if r.op == "search" else "")
+        k_ge_r = r.op == "permute" and r.extra.get("rs2", 0) >= max(1, r.rows)
+        key = f"{r.op}/d={r.d}" + (f"/classes={r.classes}" if r.op == "search" else "") + \
+            ("/k>=R" if k_ge_r else "")
         entry = table.setdefault(key, {"op": r.op, "d": r.d, "rows": r.rows,
                                        "classes": r.classes, "busy_cycles": [],
                                        "perf_cycles": [], "wait_cycles": r.wait_cycles})
+        if k_ge_r:
+            entry["k_ge_r"] = True
         if r.busy_cycles not in entry["busy_cycles"]:
             entry["busy_cycles"].append(r.busy_cycles)
         if r.perf_cycles is not None and r.perf_cycles not in entry["perf_cycles"]:
@@ -221,6 +240,9 @@ class Batch:
 
     async def run(self, what: str) -> int:
         env = self.env
+        if v2_rules(env):     # random bubbles and backpressure on every transfer of the batch
+            env.stream.set_valid_gaps(env.rng.choice(STREAM_STALLS))
+            env.stream.set_backpressure(env.rng.choice(STREAM_STALLS))
         for span_addr, span_bytes in self.alloc.used():
             image = env.random_words(span_bytes // 4)
             for addr, words in self.patches:
@@ -307,7 +329,12 @@ def add_bundle(env: HdcEnv, batch: Batch, d: Optional[int] = None) -> None:
 
 
 def clip_n_max(env: HdcEnv, d: int) -> int:
-    """Largest N the v1 checks accept: N < 2**CB and N + HVSIZE <= 2**AW (audit A.3)."""
+    """Largest N the v1 checks accept: N < 2**CB and N + HVSIZE <= 2**AW (audit A.3).
+
+    On v2 every N < 2**CB (N >= 2**CB raises ILLEGAL_OPERAND, checked by the contract suite).
+    """
+    if v2_rules(env):
+        return min((1 << env.cfg.cb) - 1, 0xFFFFFFFF)
     return min((1 << env.cfg.cb) - 1, env.cfg.spm_bytes - d // 8)
 
 
@@ -331,7 +358,7 @@ def add_clip(env: HdcEnv, batch: Batch, d: Optional[int] = None) -> None:
     else:               # uniform
         values = env.np_rng.integers(0, 1 << cfg.cb, size=d)
     acc = ops.counters_from_list(values.astype(np.int64), cfg.cb, "v2")
-    b1 = env.rng.choice(range(1, cfg.spm_num))       # not bank 0: see clip_n_max
+    b1 = env.rng.choice(range(0 if v2_rules(env) else 1, cfg.spm_num))   # v1: see clip_n_max
     rs1 = batch.place(b1, acc)
     rd = batch.place(env.rng.randrange(cfg.spm_num), nbytes=d // 8)
     batch.add(f"CLIP d={d} rd={rd:#x} rs1={rs1:#x} n={n}", rd, d // 8,
@@ -339,9 +366,13 @@ def add_clip(env: HdcEnv, batch: Batch, d: Optional[int] = None) -> None:
 
 
 def add_permute(env: HdcEnv, batch: Batch, d: Optional[int] = None) -> None:
-    d = d or pick_d(env, rows_min=2)
+    free = v2_rules(env)            # v2: R >= 1 and any 32-bit k (v1: R >= 2, k < R)
+    d = d or pick_d(env, rows_min=1 if free else 2)
     rows = d // env.cfg.row_bits
     k = env.rng.randrange(rows)
+    if free and env.rng.random() < 0.35:
+        k = env.rng.choice([rows, rows + 1, rows * env.rng.randint(2, 64) + k, 0xFFFFFFFF,
+                            env.rng.randint(rows, 0xFFFFFFFF)])
     bank = env.rng.randrange(env.cfg.spm_num)
     rs1 = batch.place(bank, env.random_words(d // 32))
     rd = batch.place(env.rng.randrange(env.cfg.spm_num), nbytes=d // 8)
@@ -384,7 +415,8 @@ def search_operands(env: HdcEnv, d: int, n: int) -> Tuple[np.ndarray, np.ndarray
 def add_search(env: HdcEnv, batch: Batch, d: Optional[int] = None) -> None:
     # R = 1 is wrong on v1 (finding N2); at least 4 rows at every SIMD (R = 2 alone at SIMD 32
     # would miss the general case).
-    d = d or pick_d(env, rows_min=2, d_max=max(2048, 4 * env.cfg.row_bits))
+    d = d or pick_d(env, rows_min=1 if v2_rules(env) else 2,
+                    d_max=max(2048, 4 * env.cfg.row_bits))
     n = env.rng.choice([1, 2, 3, 4, env.rng.randint(1, 8), env.rng.randint(1, 32), 26])
     classes, query = search_operands(env, d, n)
     b1, b2 = two_banks(env)
