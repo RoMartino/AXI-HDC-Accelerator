@@ -426,6 +426,51 @@ v2 RTL.
 - Wall-clock time (`THREADS=4`): synthesis 293 s, implementation 719 s,
   reports 83 s, bitstream 86 s; about 22 minutes in total.
 
+## Results of the v2 RTL
+
+`make -C fpga/zybo-z7-20 all RTL=rtl SIMD=<4|8|16>` (profile `v2`,
+COUNTER_BITS 16, ADDR_WIDTH 16, SPM_NUM 4, performance counters, FCLK0 =
+90.909 MHz, Implementation Defaults plus post-route `phys_opt_design`),
+8 December 2026, commits `daa4d10` (SIMD 16) and `fb9cfc8` (SIMD 8, 4), clean
+trees with the same hardware sources. `build/INDEX.md` (`make index`) has the
+SHA-256 of every file. Power is the vectorless estimate of `report_power`
+(information only).
+
+| | SIMD 4 | SIMD 8 | SIMD 16 | V9 rebuild (`hdl/`, SIMD 16) |
+|---|---|---|---|---|
+| LUT (design) | 12 141 | 17 983 | 28 931 | 28 251 |
+| FF (design) | 13 102 | 18 186 | 27 900 | 26 049 |
+| BRAM tiles / DSP (design) | 77 / 1 | 88 / 1 | 111.5 / 1 | 111.5 / 0 |
+| LUT / FF (accelerator) | 4 928 / 3 584 | 8 090 / 5 419 | 14 525 / 9 139 | 13 938 / 7 421 |
+| RAMB36 / DSP (accelerator) | 64 / 1 | 64 / 1 | 64 / 1 | 64 / 0 |
+| WNS / WHS (ns) | +0.684 / +0.020 | +0.041 / +0.027 | +0.105 / +0.019 | +0.066 / +0.023 |
+| WPWS (ns) | +4.250 | +4.250 | +4.250 | +4.250 |
+| Setup endpoints with slack < 1 ns | 91 | 454 | 1 835 | 1 615 |
+| Power: total / accelerator (W) | 1.719 / 0.110 | 1.730 / 0.114 | 1.791 / 0.140 | 1.792 / 0.138 |
+
+- Every configuration meets timing (TNS 0, THS 0, TPWS 0), passes
+  `check-ps7` (876 `PCW_*`, only the expected `PCW_NUM_F2P_INTR_INPUTS`;
+  `ps7_init` files identical to V9), `compare-v9` (equivalent with
+  `rtl.txt` and the `v2` profile files; address map and bus interfaces
+  identical) and `check-warnings` (DRC 0 errors and 0 critical warnings;
+  critical warnings of the flow only `PSU-1`…`PSU-4`). Boot files: all
+  `BOOT.BIN` partitions other than the bitstream identical to V9.
+- The single DSP is the `HVCLASS × HVSIZE` product of the operand checks
+  (`hdc_issue`, `cls_len0`).
+- Worst setup paths (`reports/top_paths.tsv`, `make paths`):
+  SIMD 16, inside the accelerator: from the precomputed operand check
+  `u_issue/chk_reg` through the instruction accept (fan-out 835) and the stream
+  start (85) to the clock enables of the MEMSTR output FIFO `u_stream/q_reg`
+  (513 bits per entry): 6 logic levels, 85 % routing. SIMD 8: in the platform,
+  from the `axi_mem_intercon` crossbar to the S2MM skid buffer of the AXI DMA
+  (10 levels); the worst accelerator path (+0.363 ns) goes from
+  `u_sequencer/HVSIZE_WRITE_reg` to a scratchpad BRAM enable (13 levels).
+  SIMD 4: SEARCH class counter `u_sequencer/s_classes_reg` to a scratchpad BRAM
+  address (7 levels).
+- Wall-clock time of `make all` (`THREADS=4`, a GHDL regression running on the
+  same host): 580 s (SIMD 4), 602 s (SIMD 8), 670 s (SIMD 16); synthesis
+  139–162 s, implementation 257–304 s.
+
 ## Expected warnings
 
 - `PSU-1`…`PSU-4` (critical, block design): negative DQS-to-clock delays of
@@ -438,13 +483,23 @@ v2 RTL.
   (clock properties propagated to the accelerator pin).
 - Synthesis warnings come from the Xilinx IP (`axi_dma`, interconnect,
   `xpm_fifo`) and from unused logic of the legacy RTL.
-- DRC warnings: `REQP-1839`/`REQP-1840` (40) — BRAM enable/address pins of the
-  scratchpad and of the PL→PS FIFO driven by registers of the legacy RTL with
-  asynchronous reset (`SPM_Interfance_inst/DMA_*`, `hdcu_read_prev_*`): the
-  v2 RTL is specified with a synchronous reset; `PDCN-1569` (28) and `RTSTAT-10` (1) inside
-  the interconnect width converters; `CHECK-3` (report limit). Methodology:
-  `LUTAR-1` (28, interconnect FIFOs) and `TIMING-18` (no output delay on the
-  LED output `rst_status_0`, intentionally unconstrained in time).
+- DRC warnings, legacy RTL: `REQP-1839`/`REQP-1840` (40) — BRAM enable/address
+  pins of the scratchpad and of the PL→PS FIFO driven by registers of the
+  legacy RTL with asynchronous reset (`SPM_Interfance_inst/DMA_*`,
+  `hdcu_read_prev_*`). v2 RTL: the same class of warning (`REQP-1839` reaches
+  the report limit of 20, `CHECK-3`; `REQP-1840` 3 at SIMD 8 and 16): BRAMs of
+  the two stream FIFOs and, at SIMD 4, of the scratchpad, whose control pins
+  come from registers of the stream engine and of the sequencer
+  (`u_stream/q_count_reg`, `writing_reg`, `w_waddr_reg`,
+  `u_sequencer/HVSIZE_WRITE_reg`) that the core reset clears asynchronously
+  (the core reset of `hdc_accel_top` is asserted at once and released through
+  a synchroniser). `DPOP-1`/`DPOP-2` (v2): the DSP of the
+  operand checks has no M/P register. Both: `PDCN-1569` (28) and `RTSTAT-10`
+  (1) inside the interconnect width converters; `CHECK-3` (report limit).
+  Methodology: `LUTAR-1` (28 in the interconnect FIFOs; v2 adds one, the AND
+  of `s00_axi_aresetn` and `rst_ni` that clears the core reset synchroniser)
+  and `TIMING-18` (no output delay on the LED output `rst_status_0`,
+  intentionally unconstrained in time).
 
 ## Build time
 
