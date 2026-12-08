@@ -24,6 +24,8 @@ Contents:
 9. [Risks](#9-risks)
 10. [Open points for P4](#10-open-points-for-p4)
 11. [P4.2: the fixes, one by one](#11-p42-the-fixes-one-by-one)
+12. [Cycles per instruction after P4.2 (measured)](#12-cycles-per-instruction-after-p42-measured)
+13. [P10: the timing changes for 100 MHz](#13-p10-the-timing-changes-for-100-mhz)
 
 ## 1. Terms
 
@@ -1203,3 +1205,48 @@ because their time depends on the stream.
   point the characterisation measured over its random cases (random data, banks, rows,
   aliases, PERM k >= R included on v2) must take exactly the cycles of the formula — one value
   per point, so the timing does not depend on the data.
+
+**P10 (100 MHz) changed no cycle count**: every formula above holds unchanged (section 13).
+
+## 13. P10: the timing changes for 100 MHz
+
+Target: the Zybo build (FCLK0 = IO PLL / 10 = 100 MHz, `make -C fpga/zybo-z7-20 all RTL=rtl
+FCLK0_MHZ=100`) meets timing at SIMD 4, 8 and 16 with margin, with the same results and the
+same cycles. Every change below is exact: it computes the same values in the same cycles in
+every state the design can reach. Where that depends on the reachable states, the condition is
+asserted in simulation (named in the last column); the lane-sum tree and the BUNDLE multiplexer
+are identities (the same function for every input) and the replicated selects a synthesis
+attribute, so they need none. The v2 suites (BSC algebra, Iris, cycles, contract,
+characterisation, golden, bugs, registers, units) passed after each one at
+SIMD 4 / CB 4 and SIMD 16 / CB 16. Slacks below are those of the first 100 MHz build of the
+P5.5 RTL at SIMD 16 (`make paths`), unless said otherwise.
+
+Exact at the pins, not in the switching: TDATA while TVALID is low, the read data registers
+during a core reset, the cycle in which the units restart (t1 instead of t0), the end flags and
+the replicated registers make the design switch differently from the P5.5 RTL, cycle by cycle,
+with the same outputs. A power or leakage model built on the earlier RTL must be rebuilt on
+this one.
+
+| Change | Path it shortens (before) | How | Why it is exact |
+|---|---|---|---|
+| MEMLD beat registers (`hdc_stream_if`) | issue check → accept → 512 enables of the beat register (+0.47 ns) | the beat data and address load on `writing AND TVALID`, without the start term | a transfer starts only while none runs (`writing` = 0) |
+| MEMSTR ring (`hdc_stream_if`) | issue check → accept → enables of the 3 × 513-bit output FIFO; TREADY → its multiplexers (worst path at 90.909 MHz) | the FIFO is a ring: an entry is written only at the write pointer by the row that arrives, TREADY moves a read pointer; TDATA = entry at the read pointer | same FIFO order and count; asserted: no start while a MEMSTR holds rows. TDATA while TVALID is low may show another stale entry |
+| Lane sum tree (`hdc_fu_sim`) | `lanes_total` → `distance_r`: SIMD − 1 chained adders (+0.27 ns) | balanced tree, log2(SIMD) adder levels | the same sum modulo 2^32 |
+| BUNDLE bit multiplexer (`hdc_fu_bundle`) | opcode → gate → bit select by an integer offset → counter adders | CB:1 multiplexer driven by the step counter | the offset was always CN·i + CN·SIMD·phase |
+| Lane write mask register (`hdc_sequencer`) | `HVSIZE_WRITE` → write enable of the lane RAMs, 12–15 levels (+0.043 ns) | mask set in INIT: all lanes, or the lane of RD for SIM/SEARCH | HVSIZE is whole rows and addresses are row-aligned since P4.2.4 (`check_writes`) |
+| End flags (`hdc_sequencer`) | `s_classes` → SEARCH read address (+0.040 ns, worst path), `HVSIZE_READ` → read address (worst at SIMD 4) | `rd_more`, `wr_more`, classes left, last row, last class as registers updated with the counters | `check_flags`: each flag equals its compare in every cycle |
+| Latched opcode in EXEC (`hdc_sequencer`) | captured opcode → operand view multiplexer → PERM write enable (+0.060 ns) | EXEC reads `opcode_i` (a register) | the two opcodes are equal in EXEC (`check_flags`) |
+| PERM pointer ahead (`hdc_sequencer`) | `HVSIZE` → k < R compare → `AXI_RD_lat` in the issue cycle, 12 levels (+0.051 ns) | `perm_ahead` registers k < R and RD + k rows every cycle | in t0 they hold the operands of t0 − 1, the same values: the rule of section 11.11 (no operand written in the cycle before INSTR) and INIT in t0 − 1 (`check_perm_ahead`: in t1 the values of t0 against the captured operands) |
+| Read data registers (`hdc_spm`) | core reset → clock enable of 2 × 32·SIMD read data registers (+0.29 ns) | no reset, no enable | they load zeros while the core is in reset; nothing reads them before the next row (`check_core`: every row a unit or PERM takes was read from a bank) |
+| Delayed unit restart (`hdc_core`) | accept → SIM lane sums, BUNDLE step counter, SEARCH best (+0.43 ns) | the units restart in t1 (`fu_start`) | the first row reaches a unit in t0 + 3; asserted: no row strobe in t0, t1 |
+| Operand gates (`hdc_sequencer`) | state AND opcode → operand gates of 2 × 32·SIMD bits → units | the gates are the arming registers of `hdc_issue` | a unit is armed exactly in the EXEC cycles of its opcode (`check_gates`) |
+| Operand-check stages (`hdc_issue`) | stage-1 registers → offset + footprint sums → compares → `chk` (10–15 levels, +0.109 ns in one build) | stage 1 also registers every operand end, offset + footprint; stage 2 only compares (the SEARCH classes keep their sum) | the same values from the same registers in the same cycles (stage-1 assertion of `hdc_issue`: every end is offset + footprint of the stage-1 operands; and a temporary comparison with the previous function, commit `8d50922`) |
+| CLIP threshold operand (`hdc_core`, `hdc_issue`) | RS2 of the register file → operand view → CLIP comparators (+0.39 ns, worst accelerator path of two builds) | CLIP reads the capture register of RS2 | the unit's gate is closed in INIT, and in EXEC the view is the capture (`check_core`: armed ⇒ view = capture; contract test `test_contract_clip_n_captured` rewrites RS2 during a CLIP) |
+| Distance width (`hdc_fu_sim`, generic `DIST_BITS`) | 32-bit lane sums and adder tree (13–16 levels) | lane sums and tree on `ADDR_WIDTH + 4` bits, distance zero-extended | a distance within one bank is at most `8 · 2^ADDR_WIDTH` (`check_widths`; BSC test `test_bsc_sim_whole_bank_extremes`) |
+| Replicated selects (`hdc_spm`, `hdc_issue`) | one copy of a bank select (previous reader) with 128 loads across the die → read data register (8.6 ns net, +0.25 ns at SIMD 8) | `max_fanout` 32 on the previous-reader registers, 64 on the arming registers | a synthesis attribute: no logic change |
+
+What is left of section 8: the read data path (lane RAM → bank multiplexer → read data
+register, one LUT but routed across the die) is the limit of the read side; past the replicated
+selects it could only be shortened with the RAM output register (`DO_REG`, read latency 2 → 3:
+one more cycle per instruction, PR of section 8.3), which P10 does not do. The precomputed operand checks
+(15 levels) and the AXI4-Lite paths from the PS7 keep more than 0.3 ns at 100 MHz.

@@ -72,6 +72,7 @@ architecture rtl of hdc_core is
   signal rs1_bank, rs2_bank, rd_bank               : std_logic_vector(SPM_NUM-1 downto 0);
   signal rs1_dec, rs2_dec, rd_dec                  : std_logic_vector(SPM_NUM-1 downto 0);
   signal c_hvsize, c_rs1, c_rs2, c_rd, c_hvclass   : std_logic_vector(31 downto 0);
+  signal cap_rs2                                   : std_logic_vector(31 downto 0);
   signal c_instr_rep                               : std_logic_vector(7 downto 0);
   signal bundle_en, bind_en, sim_en, clip_en, perm_en, search_en : std_logic;
   signal seq_next                                  : std_logic_vector(1 downto 0);
@@ -95,6 +96,7 @@ architecture rtl of hdc_core is
   signal bundle_res, bind_res, sim_res, clip_res, search_res : std_logic_vector(ROW-1 downto 0);
   signal bundle_wr, bind_wr, sim_wr, clip_wr, search_wr : std_logic;
   signal start                                     : std_logic;   -- accept pulse
+  signal fu_start                                  : std_logic := '0';   -- the same, one cycle later
   signal dist_valid, dist_end, dist_final         : std_logic;
   signal dist_index                                : std_logic_vector(31 downto 0);
   -- stream engines <-> scratchpad
@@ -102,6 +104,8 @@ architecture rtl of hdc_core is
   signal st_ren, st_wen, st_rhit                   : std_logic;
   signal st_raddr, st_waddr                        : std_logic_vector(ADDR_WIDTH-1 downto 0);
   signal st_rdata, st_wdata                        : std_logic_vector(ROW-1 downto 0);
+  -- simulation only (check_read_data): the read data registers hold a row read in the cycle before
+  signal rdata0_read, rdata1_read                  : std_logic;
 
 begin
 
@@ -113,6 +117,7 @@ begin
       hvsize_i => hvsize_i, rs1_i => rs1_i, rs2_i => rs2_i, rd_i => rd_i, hvclass_i => hvclass_i,
       instr_i => instr_i, instr_rep_i => instr_rep_i, rsize_i => rsize_i, wsize_i => wsize_i,
       hvsize_o => c_hvsize, rs1_o => c_rs1, rs2_o => c_rs2, rd_o => c_rd, hvclass_o => c_hvclass,
+      rs2_cap_o => cap_rs2,
       instr_rep_o => c_instr_rep,
       seq_next_i => seq_next, seq_busy_i => seq_busy,
       state_o => state, exec_o => exec, busy_o => busy, 
@@ -157,6 +162,25 @@ begin
       bundle_wr_i => bundle_wr, bind_wr_i => bind_wr, sim_wr_i => sim_wr, clip_wr_i => clip_wr,
       search_wr_i => search_wr);
 
+  -- The functional units restart (BUNDLE step counter, SIM sums, SEARCH best distance) one cycle
+  -- after the issue cycle t0 (P10): the accept of t0 comes from the selected operand check and
+  -- fanned out to their 32*SIMD-bit state (the issue pulse -> SIM lane sums, 5 levels, +0.43 ns
+  -- in the 100 MHz build at SIMD 16). The first row of an instruction reaches a unit in t0 + 3
+  -- at the earliest (read request in t1, the read latency, the read strobe), and the rows of
+  -- the previous instruction are done before t0 (it ends after its last write), so the unit
+  -- state at every row is the same.
+  fu_start_reg : process (clk_i, rst_ni)
+  begin
+    if rst_ni = '0' then
+      fu_start <= '0';
+    elsif rising_edge(clk_i) then
+      fu_start <= start;
+      assert not ((start = '1' or fu_start = '1') and
+                  (bundle_valid = '1' or sim_valid = '1' or dist_valid = '1'))
+        report "hdc_core: a row reaches a functional unit before it restarts" severity failure;
+    end if;
+  end process;
+
   u_fu_bind : entity work.hdc_fu_bind
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
@@ -167,22 +191,29 @@ begin
   u_fu_bundle : entity work.hdc_fu_bundle
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
-      clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => bundle_en, sel_i => bundle_sel,
+      clk_i => clk_i, rst_ni => rst_ni, start_i => fu_start, en_i => bundle_en, sel_i => bundle_sel,
       valid_i => bundle_valid, last_i => '0', scalar_i => (others => '0'),
       a_i => rdata0, b_i => rdata1, result_o => bundle_res, valid_o => bundle_wr, done_o => open,
       overflow_o => overflow_set_o);
 
+  -- CLIP takes N from the capture register itself, not from the operand view (P10): the view
+  -- is the register file in INIT, where the gate of the unit is closed (N gated to 0), and the
+  -- captured value in EXEC, so the unit sees the same N in every cycle, without the path from
+  -- the RS2 register of the register file through the view multiplexer to its comparators.
   u_fu_clip : entity work.hdc_fu_clip
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
       clk_i => clk_i, rst_ni => rst_ni, start_i => '0', en_i => clip_en, sel_i => clip_sel,
-      valid_i => clip_valid, last_i => '0', scalar_i => c_rs2,      -- N: RS2 captured at issue
+      valid_i => clip_valid, last_i => '0', scalar_i => cap_rs2,    -- N: RS2 captured at issue
       a_i => rdata0, b_i => rdata1, result_o => clip_res, valid_o => clip_wr, done_o => open);
 
+  -- The distance of a vector or class of a bank has at most 8 * 2**ADDR_WIDTH bits set: SIM
+  -- adds its lanes on ADDR_WIDTH + 4 bits (P10), zero-extended to 32 on its result.
   u_fu_sim : entity work.hdc_fu_sim
-    generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
+    generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS,
+                 DIST_BITS => minimum(ADDR_WIDTH + 4, SIMILARITY_BITS))
     port map (
-      clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => sim_en, sel_i => sim_sel,
+      clk_i => clk_i, rst_ni => rst_ni, start_i => fu_start, en_i => sim_en, sel_i => sim_sel,
       valid_i => sim_valid, last_i => tag_last, final_i => tag_final, scalar_i => tag_index,
       a_i => rdata0, b_i => rdata1, result_o => sim_res, valid_o => sim_wr, done_o => open,
       dist_valid_o => dist_valid, dist_end_o => dist_end, dist_final_o => dist_final,
@@ -192,7 +223,7 @@ begin
   u_fu_search : entity work.hdc_fu_search
     generic map (SIMD => SIMD, COUNTER_BITS => COUNTER_BITS)
     port map (
-      clk_i => clk_i, rst_ni => rst_ni, start_i => start, en_i => search_en, sel_i => '0',
+      clk_i => clk_i, rst_ni => rst_ni, start_i => fu_start, en_i => search_en, sel_i => '0',
       valid_i => dist_valid, last_i => dist_end, final_i => dist_final, scalar_i => dist_index,
       a_i => sim_res, b_i => (others => '0'), result_o => search_res, valid_o => search_wr,
       done_o => open, dist_o => search_dist_o, index_o => search_idx_o);
@@ -206,6 +237,7 @@ begin
       req_i => spm_req, to_sc_i => spm_to_sc, raddr0_i => spm_raddr0, raddr1_i => spm_raddr1,
       we_i => spm_we, we_word_i => spm_we_word, waddr_i => spm_waddr, wdata_i => spm_wdata,
       rdata0_o => rdata0, rdata1_o => rdata1, rd_gnt_o => open, wr_gnt_o => open,
+      rdata0_read_o => rdata0_read, rdata1_read_o => rdata1_read,
       strm_rsel_i => st_rsel, strm_ren_i => st_ren, strm_raddr_i => st_raddr,
       strm_rhit_o => st_rhit, strm_rdata_o => st_rdata,
       strm_wsel_i => st_wsel, strm_wen_i => st_wen, strm_waddr_i => st_waddr,
@@ -229,6 +261,32 @@ begin
       busy_o => strm_busy, tlast_error_o => strm_tlast_error);
 
   load_store_busy_o <= strm_busy;
+
+  -- What makes the P10 changes of the core exact (simulation only):
+  --   * CLIP reads N from the capture register: whenever the unit is armed, the operand view is
+  --     that register (the view of the sequencer and the other units);
+  --   * the read data registers have no reset and no enable (hdc_spm): every row a unit takes
+  --     (its read strobe; the PERM write) is a row read from a bank, two cycles after its request,
+  --     never what the registers hold during or right after a reset.
+  check_core : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      if rst_ni = '1' then
+        assert clip_en = '0' or c_rs2 = cap_rs2
+          report "hdc_core: CLIP armed while the operand view differs from the captured RS2"
+          severity failure;
+        if bundle_valid = '1' or bind_valid = '1' or sim_valid = '1' or clip_valid = '1' or
+           ((or spm_we) = '1' and opcode(HVPERM_bit_position) = '1') then
+          assert rdata0_read = '1'
+            report "hdc_core: a unit takes read data port 0 that no bank read" severity failure;
+        end if;
+        if bundle_valid = '1' or bind_valid = '1' or sim_valid = '1' then
+          assert rdata1_read = '1'
+            report "hdc_core: a unit takes read data port 1 that no bank read" severity failure;
+        end if;
+      end if;
+    end if;
+  end process;
 
 
 end architecture;

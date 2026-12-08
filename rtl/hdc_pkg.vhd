@@ -16,10 +16,6 @@ use ieee.math_real.all;
 
 package hdc_pkg is
 
-  -- Integer array (bundle bit offsets). GHDL VPI cannot index array ports, so the entities
-  -- never use it on a port.
-  type array_2d_int is array (integer range <>) of integer;
-
   -- Width of one lane of a scratchpad row.
   constant DATA_WIDTH : natural := 32;
 

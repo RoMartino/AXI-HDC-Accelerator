@@ -9,6 +9,9 @@ One entry per line, '#' starts a comment.  Tolerated differences:
   bus   <glob>     bus interface CELL.BUSIF
   addr  <glob>     address map entry
   pcw   <glob>     PS7 parameter PCW_NAME (check_ps7.py)
+  ps7init <text>   a code line of the ps7_init files (comments are not compared)
+                   that contains <text> on both sides, e.g. the register
+                   0XF8000170 or the define FPGA0_FREQ (check_ps7.py)
   utilization skip the ±5 % resource comparison does not apply
 Required changes (the check fails when the design does not have them):
   cell|param|pcw <glob> = <value>   every match exists in the design with <value>
@@ -20,7 +23,7 @@ ${KEY} is replaced by the value of KEY in the build configuration
 import fnmatch
 import re
 
-SECTIONS = ("cell", "param", "port", "bus", "addr", "pcw")
+SECTIONS = ("cell", "param", "port", "bus", "addr", "pcw", "ps7init")
 VALUED = ("cell", "param", "pcw")
 EDGES = ("edge", "cut")
 VARIABLE = re.compile(r"\$\{([A-Za-z0-9_]+)\}")

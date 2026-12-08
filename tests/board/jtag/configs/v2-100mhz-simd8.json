@@ -1,0 +1,11 @@
+{
+  "extends": "v2-simd8.json",
+  "name": "v2-100mhz-simd8",
+  "description": "v2 RTL at SIMD 8, CB 16, AW 16, SPM_NUM 4, profile v2, FCLK0 = 100 MHz (P10): bitstream and XSA of make -C fpga/zybo-z7-20 all RTL=rtl SIMD=8 FCLK0_MHZ=100. The ps7_init of that XSA programs FCLK0 = IO PLL / 5 / 2 (FPGA0_CLK_CTRL 0x00200500, Vivado's choice for 100 MHz); fclk0.divisor0/divisor1 make the bench rewrite it after ps7_init to IO PLL / 10 / 1 = 0x00100A00, the V9 value 0x00100B00 with only DIVISOR0 changed (same frequency). Needs the v2 driver and v2-simd8.json of wip/p8-3-board.",
+  "xsa": "build/fpga/rtl-simd8-cb16-aw16-100mhz/hdc_zybo.xsa",
+  "fclk0": {
+    "divisor0": 10,
+    "divisor1": 1,
+    "expected_hz": 100000000
+  }
+}

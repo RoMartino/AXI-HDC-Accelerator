@@ -73,7 +73,7 @@ Profile keys, overridable as `KEY=VALUE` on the `make` command line:
 | `ACCEL_IRQ` | `none` | `irq_o` | Accelerator output wired to `IRQ_F2P[2]` (`none`: only the two DMA interrupts, as V9). |
 | `FIFO_DEPTH` | 1024 | 1024 | Depth of the two AXI-Stream FIFOs. |
 | `DMA_BURST` | 32 | 32 | DMA MM2S/S2MM burst length. |
-| `FCLK0_MHZ` | `v9` | `v9` | `v9` keeps the V9 PS7 clock request (FCLK0 = 90.909 MHz). Any other value changes the PS7 and is for timing exploration only: the V9 FSBL programs 90.909 MHz at boot anyway. |
+| `FCLK0_MHZ` | `v9` | `v9` | `v9` keeps the V9 PS7 clock request (FCLK0 = 90.909 MHz). An integer number of MHz (`FCLK0_MHZ=100`: the v2 RTL at 100 MHz, see *Results of the v2 RTL at 100 MHz*) changes the PS7 in FCLK0 only (`expected/fclk0_mhz.txt`), constrains the design at that frequency and builds in its own directory, `<CONFIG>-<F>mhz`. The `BOOT.BIN` of such a build still holds the V9 FSBL, which programs 90.909 MHz at boot (the design meets timing there too); the JTAG test bench programs the build's own clock. |
 | `IP_VLNV` | `user.org:user:HDC_HW_Accelerator_v1_0_wrapper:1.0` | `RoMartino:hdc:hdc_accel:2.0` | VLNV given to the packaged IP. |
 | `STREAM_RESET` | `system` | `gpio` | What AXI GPIO bit 0 resets; see *Stream reset* below. |
 
@@ -228,10 +228,13 @@ make -C fpga/zybo-z7-20 check SIMD=16 RTL=hdl
 1. **`check-ps7`**: `check_ps7.py compare <V9.xsa> <build.xsa>` compares all
    876 `PCW_*` parameters of the PS7 and, byte for byte, the generated PS
    initialisation files (`ps7_init.c/.h/.tcl`, `ps7_init_gpl.c/.h`) of the two
-   exports (output in `reports/check_ps7.txt`).
-2. **`check-timing`**: WNS ≥ 0, WHS ≥ 0 and WPWS ≥ 0 (pulse width) at
-   FCLK0 = 90.909 MHz (`reports/summary.tsv`), whatever
-   `ALLOW_TIMING_FAILURE` says.
+   exports (output in `reports/check_ps7.txt`). With `ps7init <text>` entries
+   in the expected files (only `fclk0_mhz.txt` has them) a file may differ in
+   the code lines that hold the text on both sides; comments are then not
+   compared, and the differing lines are listed.
+2. **`check-timing`**: WNS ≥ 0, WHS ≥ 0 and WPWS ≥ 0 (pulse width) at the
+   FCLK0 of the build, 90.909 MHz unless `FCLK0_MHZ` says otherwise
+   (`reports/summary.tsv`), whatever `ALLOW_TIMING_FAILURE` says.
 3. **`compare-v9`**: `compare_hwh.py <V9.xsa> <build.xsa>` compares, between the
    two hardware handoffs, the IP cells and their VLNV, all IP parameters (PS7
    `PCW_*` excluded, `Component_Name` ignored), port connections (as a set of
@@ -263,11 +266,11 @@ Addresses have no tolerated difference.
 | `accel_irq.txt` | Third interrupt: `xlconcat_0`, `IRQ_F2P` width, `PCW_NUM_F2P_INTR_INPUTS` = 3 (it only sizes the port; `ps7_init` is unchanged). |
 | `stream_reset.txt` | The cell `stream_rst_and` and the reset connections around it. |
 | `ip_vlnv.txt` | VLNV of the accelerator IP. |
+| `fclk0_mhz.txt` | FCLK0 other than V9's: the PS7 clock request (`PCW_FPGA0_PERIPHERAL_FREQMHZ` = `FCLK0_MHZ`, required), the divisors Vivado picks, the frequency the AXI ports of the PS7 inherit from `FCLK_CLK0` (required), and in `ps7_init` only the `FPGA0_CLK_CTRL` writes (`0xF8000170`) and the `FPGA0_FREQ` define (`ps7init` entries: every other code line, DDR, MIO and PLLs included, must stay identical to V9). |
 | `rtl.txt` | The v2 top: `C_S00_AXI_ADDR_WIDTH` 12 instead of 7 (12-bit decode of the 4 KiB segment V9 already assigns), no `clk_i` connection; resources not compared. |
 
-There are no files for `CB`, `AW`, `SPM_NUM`, `FIFO_DEPTH`, `DMA_BURST` and
-`FCLK0_MHZ`: a build that changes them stops before synthesis until the file
-exists. To write one, create it empty, run `make bd-check` with the same
+There are no files for `CB`, `AW`, `SPM_NUM`, `FIFO_DEPTH` and `DMA_BURST`: a
+build that changes them stops before synthesis until the file exists. To write one, create it empty, run `make bd-check` with the same
 variables and review the differences it lists.
 
 Differences that need no entry: the legacy wrapper in `hdl/` has the outputs
@@ -326,9 +329,25 @@ configuration file (`tests/board/jtag/configs/*.json`) takes either
 `"bitstream": "build/fpga/<CONFIG>/hdc_zybo.bit"` and
 `"ps7_init": "build/fpga/<CONFIG>/ps7_init.tcl"`; paths are relative to the
 repository root (`--set xsa=...` overrides them on the command line). The
-`ps7_init.tcl` of every build is byte-identical to that of V9 (`check-ps7`),
-so FCLK0 is the IO PLL divided by 11, 90.909 MHz. `make index` lists the
-SHA-256 of these files and checks that they are the ones inside the XSA.
+`ps7_init.tcl` of every 90.909 MHz build is byte-identical to that of V9
+(`check-ps7`), so FCLK0 is the IO PLL divided by 11 (`FPGA0_CLK_CTRL` =
+`0x00100B00`). `make index` lists the SHA-256 of these files and checks that
+they are the ones inside the XSA.
+
+A 100 MHz build (`FCLK0_MHZ=100`) differs from V9 only in FCLK0: the
+`ps7_init.tcl` that Vivado generates programs IO PLL / 5 / 2
+(`0x00200500`, Vivado's pick for 100 MHz). The configurations
+`configs/v2-100mhz.json`, `v2-100mhz-simd8.json` and `v2-100mhz-simd4.json`
+load the XSA of `rtl-simd<S>-cb16-aw16-100mhz` and set `fclk0.divisor0` = 10,
+`fclk0.divisor1` = 1: after `ps7_init` the bench rewrites `FPGA0_CLK_CTRL` to
+IO PLL / 10 / 1 = `0x00100A00` (the same 100 MHz; the V9 value with only
+DIVISOR0 changed, as in the V9 runs at 100 MHz), records the value it reads
+back and checks the measured FCLK0 against `fclk0.expected_hz` = 100 MHz. On
+any other configuration `--set fclk0.divisor0=10 --set fclk0.divisor1=1` does
+the same. Forcing 10 × 1 in the PS7 itself is not done: it needs
+`PCW_OVERRIDE_BASIC_CLOCK`, which also changes DDR controller timings in
+`ps7_init` (measured with `make bd-check`). The configurations extend `v2.json`
+of the v2 bench configurations (driver `accel_v2`).
 
 ## Regenerating `ps7_v9.tcl`
 
@@ -470,6 +489,54 @@ SHA-256 of every file. Power is the vectorless estimate of `report_power`
 - Wall-clock time of `make all` (`THREADS=4`, a GHDL regression running on the
   same host): 580 s (SIMD 4), 602 s (SIMD 8), 670 s (SIMD 16); synthesis
   139–162 s, implementation 257–304 s.
+
+## Results of the v2 RTL at 100 MHz
+
+`make -C fpga/zybo-z7-20 all RTL=rtl SIMD=<4|8|16> FCLK0_MHZ=100 IMPL_STRATEGY=Performance_ExtraTimingOpt`
+(profile `v2`, COUNTER_BITS 16, ADDR_WIDTH 16, SPM_NUM 4, performance counters,
+FCLK0 = 100 MHz, post-route `phys_opt_design`), 8 December 2026, RTL of commit
+`fb785d8` (the timing changes of P10, docs/microarchitecture.md section 13),
+clean tree, each built from an empty directory (SIMD 8 and 16 twice: the
+same timing both times). Output directories `build/fpga/rtl-simd<S>-cb16-aw16-100mhz/`; the
+JTAG configurations `tests/board/jtag/configs/v2-100mhz*.json` load them.
+
+| | SIMD 4 | SIMD 8 | SIMD 16 |
+|---|---|---|---|
+| commit / strategy | `fb785d8` / ExtraTimingOpt | `fb785d8` / ExtraTimingOpt | `fb785d8` / ExtraTimingOpt |
+| WNS / WHS (ns) | +0.504 / +0.020 | +0.416 / +0.020 | +0.100 / +0.020 |
+| WPWS (ns); TNS, THS, TPWS | +3.750; 0, 0, 0 | +3.750; 0, 0, 0 | +3.750; 0, 0, 0 |
+| worst accelerator / platform (ns) | +0.504 / +0.584 | +0.541 / +0.416 | +0.485 / +0.100 |
+| setup endpoints < 1 ns (acc. / total) | 47 / 64 | 97 / 390 | 46 / 1385 |
+| LUT / FF (design) | 11819 / 13251 | 17292 / 18233 | 27231 / 27740 |
+| LUT / FF (accelerator) | 4624 / 3731 | 7394 / 5466 | 12814 / 8974 |
+| BRAM tiles / DSP (design) | 77 / 1 | 88 / 1 | 111.5 / 1 |
+| DRC errors / critical warnings | 0 / 0 | 0 / 0 | 0 / 0 |
+| power total / accelerator (W) | 1.745 / 0.126 | 1.774 / 0.140 | 1.826 / 0.153 |
+| synth / impl (s) | 175 / 295 | 157 / 250 | 172 / 313 |
+
+- Every configuration meets timing at 10 ns (TNS 0, THS 0, TPWS 0), passes
+  `check-ps7` (876 `PCW_*`: only the FCLK0 entries of `fclk0_mhz.txt` and
+  `PCW_NUM_F2P_INTR_INPUTS`; `ps7_init` differs from V9 only in the three
+  `FPGA0_CLK_CTRL` writes, `0x00200500`, and `FPGA0_FREQ`), `compare-v9`
+  (equivalent) and `check-warnings` (DRC 0 errors, 0 critical warnings;
+  critical warnings of the flow only `PSU-1`…`PSU-4`).
+- The accelerator keeps 0.48 ns of setup slack or more at every SIMD (its
+  worst paths: the CLIP comparators at SIMD 16, the latched opcode to a
+  scratchpad write address at SIMD 8, the SIM write strobe to a write address
+  at SIMD 4); the limit is in the platform IP (AXI DMA S2MM skid buffers and
+  `axi_mem_intercon` width converters: the fan-out of their duplicated `ready` registers over
+  `32 × SIMD`-bit datapaths), which is not modified: the strategy
+  `Performance_ExtraTimingOpt` is the run setting for these builds.
+- For comparison, the RTL of P5.5 at 100 MHz (default strategy, `make
+  reports paths`): WNS +0.264 / +0.118 / +0.040 ns at SIMD 4 / 8 / 16, worst
+  accelerator path +0.264 / +0.230 / +0.040 ns.
+- The platform paths move with every placement: at SIMD 16 the same RTL gave
+  +0.037 ns with `Performance_ExplorePostRoutePhysOpt` and +0.017 ns with the
+  interconnect and the DMA confined to the left clock regions (a placement
+  experiment, not part of the flow); with `Performance_ExtraTimingOpt` the
+  platform paths of earlier commits ranged from +0.10 to +0.46 ns. The next
+  lever would be a register slice in `axi_mem_intercon` (a change of the
+  platform IP configuration, not made).
 
 ## Expected warnings
 

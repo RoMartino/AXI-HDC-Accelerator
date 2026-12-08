@@ -16,11 +16,14 @@
 --
 -- P3 port of v1, corrected in P4.2. The operands come from hdc_issue, which shows the registers
 -- while the core is idle and the operands captured at issue while it runs, and the banks are
--- latched from the decode of the issue cycle. The "halt/recover" path of v1 (a write due while
--- RD decodes to no bank, reachable only by rewriting RD during an instruction) could not fire
--- after P4.2.1 and P4.2.3 (RD is checked at issue and captured) and was removed in P4.2.10, with
--- its saved write data and the v1_stall/v1_replay inputs of the functional units. Origin of the
--- logic:
+-- latched from the decode of the issue cycle. INIT reads the opcode of the register file
+-- (instr_rep_i), EXEC the opcode latched by hdc_issue (opcode_i): in EXEC the two are the same
+-- value, both loaded in the issue cycle, but opcode_i is a register while instr_rep_i passes
+-- the INIT/EXEC multiplexer of hdc_issue (P10; v1 used instr_rep for PERM in EXEC; check_flags
+-- compares them). The "halt/recover" path of v1 (a write due while RD decodes to no bank,
+-- reachable only by rewriting RD during an instruction) could not fire after P4.2.1 and P4.2.3
+-- (RD is checked at issue and captured) and was removed in P4.2.10, with its saved write data
+-- and the v1_stall/v1_replay inputs of the functional units. Origin of the logic:
 --   Controllers/exec_ctrl.vhd:85-397 (registers; without the opcode latch, now in hdc_issue),
 --   Controllers/exception_ctrl.vhd:221-489 (EXEC branch),
 --   Controllers/pipeline_ctrl.vhd:167-203 (grant delay, read strobes, PERM strobes, halt latch),
@@ -62,7 +65,7 @@ entity hdc_sequencer is
     -- from hdc_issue
     state_i        : in  std_logic_vector(1 downto 0);
     exec_i         : in  std_logic;
-    opcode_i       : in  std_logic_vector(7 downto 0);              -- latched opcode
+    opcode_i       : in  std_logic_vector(7 downto 0);              -- latched opcode (EXEC)
     rs1_bank_i     : in  std_logic_vector(SPM_NUM-1 downto 0);
     rs2_bank_i     : in  std_logic_vector(SPM_NUM-1 downto 0);
     rd_bank_i      : in  std_logic_vector(SPM_NUM-1 downto 0);
@@ -140,6 +143,9 @@ architecture rtl of hdc_sequencer is
   signal perm_steps   : natural range 0 to 32 := 0;
   signal perm_ready   : std_logic := '0';
   signal perm_dst     : unsigned(ROWS_W-1 downto 0) := (others => '0');
+  -- k < R and RD + k rows, one cycle ahead of INIT (P10, see perm_ahead)
+  signal perm_near    : std_logic := '0';
+  signal perm_rd_k    : unsigned(ADDR_WIDTH-1 downto 0) := (others => '0');
   -- BUNDLE: counter rows read for the current hypervector row (0 .. CB-1)
   signal bundle_sub   : natural range 0 to COUNTER_BITS-1 := 0;
   -- SIM and SEARCH (P4.2.2): row of the class being read, rows per class R, class being read,
@@ -149,6 +155,13 @@ architecture rtl of hdc_sequencer is
   signal s_head               : std_logic_vector(31 downto 0) := (others => '0');
   signal s_more, s_simsearch  : std_logic;
   signal t_last, t_final      : std_logic;
+  -- the end conditions as registered flags (P10), kept equal to the compares on the counters
+  -- they replace (check_flags): bytes left to read, bytes left to write (BIND, BUNDLE, CLIP,
+  -- PERM; SIM and SEARCH write), classes left to read, the row read is the last of its class,
+  -- the class read is the last one, and R = 1 (the next class starts on a last row)
+  signal rd_more, wr_more     : std_logic := '0';
+  signal more_r, last_r       : std_logic := '0';
+  signal cls_last_r, rows_one : std_logic := '0';
   -- the tags, delayed like the read data (SPM_READ_LATENCY cycles)
   type tag_index_t is array (1 to SPM_READ_LATENCY) of unsigned(31 downto 0);
   signal tag_last_d, tag_final_d : std_logic_vector(1 to SPM_READ_LATENCY) := (others => '0');
@@ -159,7 +172,7 @@ architecture rtl of hdc_sequencer is
   -- grant delayed by 1 .. SPM_READ_LATENCY-1 cycles; the read strobes add the last cycle
   signal gnt_dly                          : std_logic_vector(1 to SPM_READ_LATENCY-1) := (others => '0');
   signal gnt_lat                          : std_logic;
-  signal bundle_s1, bind_s1, sim_s1, clip_s1, perm_s1, perm_s2 : std_logic := '0';
+  signal bundle_s1, bind_s1, sim_s1, clip_s1, perm_s1 : std_logic := '0';
 
   -- write side
   signal wb_ready                         : std_logic;
@@ -169,6 +182,10 @@ architecture rtl of hdc_sequencer is
   signal wdata                           : std_logic_vector(SIMD*DATA_WIDTH-1 downto 0);
 
   signal fu_gate                          : std_logic;
+
+  -- lane write mask of the instruction (P10), set in INIT: SIM and SEARCH write one word, at
+  -- the lane of RD; every other instruction writes whole rows
+  signal wmask                            : std_logic_vector(SIMD-1 downto 0) := (others => '1');
 
 begin
 
@@ -185,7 +202,6 @@ begin
     variable v_ra0   : std_logic_vector(ADDR_WIDTH-1 downto 0);
     variable v_ra1   : std_logic_vector(ADDR_WIDTH-1 downto 0);
     variable v_wa    : std_logic_vector(ADDR_WIDTH-1 downto 0);
-    variable v_word  : std_logic_vector(SIMD-1 downto 0);
 
     procedure read_both is
     begin
@@ -225,7 +241,6 @@ begin
     v_ra0  := (others => '0');
     v_ra1  := (others => '0');
     v_wa   := (others => '0');
-    v_word := (others => '0');
 
     if exec_i = '1' then
       -- 1. write strobe: one per opcode, ORed (v1 sets wb_ready in each opcode branch)
@@ -241,20 +256,19 @@ begin
       if opcode_i(HVSIM_bit_position) = '1' and sim_wr_i = '1' then
         v_wb := '1';
       end if;
-      if instr_rep_i(HVPERM_bit_position) = '1' and perm_s1 = '1' then
-        v_wb := '1';                                                -- PERM: opcode of hdc_issue
-      end if;
-      if opcode_i(HVSEARCH_bit_position) = '1' and search_wr_i = '1' and
-         unsigned(HVSIZE_WRITE) > 0 then
+      if opcode_i(HVPERM_bit_position) = '1' and perm_s1 = '1' then
         v_wb := '1';
+      end if;
+      if opcode_i(HVSEARCH_bit_position) = '1' and search_wr_i = '1' then
+        v_wb := '1';                                                -- one write (check_writes)
       end if;
 
       -- 2. per opcode, in the v1 order (the last assignment wins): reads, end, write request
       if opcode_i(HVBUNDLE_bit_position) = '1' then
-        if unsigned(HVSIZE_READ) > 0 then
+        if rd_more = '1' then
           read_both;
           v_next := HDC_EXEC; v_busy := '1';
-        elsif unsigned(HVSIZE_WRITE) = 0 then
+        elsif wr_more = '0' then
           v_next := HDC_INIT;
         else
           v_next := HDC_EXEC; v_busy := '1';
@@ -263,20 +277,20 @@ begin
       end if;
 
       if opcode_i(HVCLIP_bit_position) = '1' then
-        if unsigned(HVSIZE_READ) > 0 then
+        if rd_more = '1' then
           read_rs1;
         end if;
-        if unsigned(HVSIZE_WRITE) > 0 then
+        if wr_more = '1' then
           v_next := HDC_EXEC; v_busy := '1';
         end if;
         write_rd;
       end if;
 
       if opcode_i(HVBIND_bit_position) = '1' then
-        if unsigned(HVSIZE_READ) > 0 then
+        if rd_more = '1' then
           read_both;
           v_next := HDC_EXEC; v_busy := '1';
-        elsif unsigned(HVSIZE_WRITE) = 0 then
+        elsif wr_more = '0' then
           v_next := HDC_INIT;
         else
           v_next := HDC_EXEC; v_busy := '1';
@@ -288,7 +302,7 @@ begin
         if s_more = '1' then
           read_both;
           v_next := HDC_EXEC; v_busy := '1';
-        elsif unsigned(HVSIZE_WRITE) = 0 then
+        elsif wr_more = '0' then
           v_next := HDC_INIT;
         else
           v_next := HDC_EXEC; v_busy := '1';
@@ -296,11 +310,11 @@ begin
         write_rd;
       end if;
 
-      if instr_rep_i(HVPERM_bit_position) = '1' then
-        if unsigned(HVSIZE_READ) > 0 and perm_ready = '1' then
+      if opcode_i(HVPERM_bit_position) = '1' then
+        if rd_more = '1' and perm_ready = '1' then
           read_rs1;
         end if;
-        if unsigned(HVSIZE_WRITE) > 0 then
+        if wr_more = '1' then
           v_next := HDC_EXEC; v_busy := '1';
         else
           v_next := HDC_INIT;
@@ -319,31 +333,14 @@ begin
         if s_more = '1' then
           read_both;
         end if;
-        if unsigned(HVSIZE_WRITE) > 0 then
+        if wr_more = '1' then
           v_next := HDC_EXEC; v_busy := '1';
-        elsif unsigned(HVSIZE_WRITE) = 0 then
+        else
           v_next := HDC_INIT;
         end if;
         write_rd;
       end if;
 
-      -- 3. lane write mask: all lanes for a full row, else the lanes of the bytes left,
-      --    starting at the lane of the write address
-      if v_we = rd_sc then
-        if (unsigned(HVSIZE_WRITE) >= SIMD*4+1) or (perm_s2 = '1') then
-          v_word := (others => '1');
-        elsif unsigned(HVSIZE_WRITE) >= 1 then
-          for i in 0 to SIMD-1 loop
-            if i <= to_integer(unsigned(HVSIZE_WRITE)-1)/4 then
-              if to_integer(unsigned(v_wa(SIMD_BITS+1 downto 0))/4 + i) < SIMD then
-                v_word(to_integer(unsigned(v_wa(SIMD_BITS+1 downto 0))/4 + i)) := '1';
-              elsif to_integer(unsigned(v_wa(SIMD_BITS+1 downto 0))/4 + i) >= SIMD then
-                v_word(to_integer(unsigned(v_wa(SIMD_BITS+1 downto 0))/4 + i - SIMD)) := '1';
-              end if;
-            end if;
-          end loop;
-        end if;
-      end if;
     end if;
 
     next_state_o  <= v_next;
@@ -355,14 +352,21 @@ begin
     spm_raddr0_o  <= v_ra0;
     spm_raddr1_o  <= v_ra1;
     waddr         <= v_wa;
-    spm_we_word_o <= v_word;
   end process;
+
+  -- Lane write mask: a register of the instruction (P10). The scratchpad uses it only with a
+  -- write request (spm_we_o), so it needs no gate. Until P10 it was computed at every write
+  -- from the bytes left to write and the lanes of the write address (v1 exception_ctrl, where
+  -- HVSIZE could end inside a row): since P4.2.4 HVSIZE is a whole number of rows and every
+  -- address is row-aligned, so that computation always gave all lanes, or for the one word of
+  -- SIM and SEARCH the lane of RD. check_writes asserts the conditions that make it so.
+  spm_we_word_o <= wmask;
 
   gnt         <= or sci_req;
   s_simsearch <= opcode_i(HVSIM_bit_position) or opcode_i(HVSEARCH_bit_position);
-  s_more      <= '1' when s_class /= s_classes else '0';
-  t_last      <= '1' when s_row = s_rows - 1 else '0';
-  t_final     <= '1' when s_row = s_rows - 1 and s_class = s_classes - 1 else '0';
+  s_more      <= more_r;                                      -- s_class /= s_classes
+  t_last      <= last_r;                                      -- s_row = s_rows - 1
+  t_final     <= last_r and cls_last_r;                       -- ... and s_class = s_classes - 1
   v_rows      <= resize(unsigned(hvsize_i(31 downto ROW_LSB)), ROWS_W);   -- whole rows (checked)
   spm_req_o   <= sci_req;
   spm_we_o    <= sci_we;
@@ -372,6 +376,7 @@ begin
   -- Pointers and counters (v1 exec_ctrl). Loaded in every INIT cycle, updated in EXEC.
   ---------------------------------------------------------------------------------------------
   counters : process (clk_i, rst_ni)
+    variable v_write, v_read, v_classes : unsigned(31 downto 0);
   begin
     if rst_ni = '0' then
       rs1_sc          <= (others => '0');
@@ -394,6 +399,13 @@ begin
       perm_ready      <= '0';
       perm_dst        <= (others => '0');
       bundle_sub      <= 0;
+      wmask           <= (others => '1');
+      rd_more         <= '0';
+      wr_more         <= '0';
+      more_r          <= '0';
+      last_r          <= '0';
+      cls_last_r      <= '0';
+      rows_one        <= '0';
     elsif rising_edge(clk_i) then
       case state_i is
         when HDC_INIT =>
@@ -403,15 +415,22 @@ begin
           perm_rem   <= (others => '0');
           perm_steps <= 0;
           perm_dst   <= resize(unsigned(rs2_i), perm_dst'length);
-          if instr_rep_i(HVPERM_bit_position) = '1' and unsigned(rs2_i) < v_rows then
+          if instr_rep_i(HVPERM_bit_position) = '1' and perm_near = '1' then
             perm_ready <= '1';
-            AXI_RD_lat <= std_logic_vector(unsigned(rd_i(ADDR_WIDTH-1 downto 0))
-                          + shift_left(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), ROW_LSB));
+            AXI_RD_lat <= std_logic_vector(perm_rd_k);
           else
             perm_ready <= not instr_rep_i(HVPERM_bit_position);
             AXI_RD_lat <= rd_i(ADDR_WIDTH-1 downto 0);
           end if;
           bundle_sub <= 0;
+
+          -- lane write mask: one word at the lane of RD (SIM, SEARCH), whole rows otherwise
+          if instr_rep_i(HVSIM_bit_position) = '1' or instr_rep_i(HVSEARCH_bit_position) = '1' then
+            wmask <= (others => '0');
+            wmask(to_integer(unsigned(rd_i(SIMD_BITS+1 downto 0))) / 4) <= '1';
+          else
+            wmask <= (others => '1');
+          end if;
 
           rs1_sc <= rs1_dec_i;                                      -- banks of the issue cycle
           rs2_sc <= rs2_dec_i;
@@ -419,35 +438,45 @@ begin
 
           -- bytes to write
           if instr_rep_i(HVBUNDLE_bit_position) = '1' then
-            HVSIZE_WRITE <= std_logic_vector(resize(unsigned(hvsize_i) * DATA_WIDTH/COUNTERS_NUMBER, HVSIZE_WRITE'length));
+            v_write := resize(unsigned(hvsize_i) * DATA_WIDTH/COUNTERS_NUMBER, v_write'length);
           elsif instr_rep_i(HVSIM_bit_position) = '1' then
-            HVSIZE_WRITE <= std_logic_vector(to_unsigned(4, HVSIZE_WRITE'length));
+            v_write := to_unsigned(4, v_write'length);
           elsif instr_rep_i(HVSEARCH_bit_position) = '1' then
-            HVSIZE_WRITE <= std_logic_vector(to_unsigned(4, HVSIZE_WRITE'length));
+            v_write := to_unsigned(4, v_write'length);
           else
-            HVSIZE_WRITE <= hvsize_i;
+            v_write := unsigned(hvsize_i);
           end if;
+          HVSIZE_WRITE <= std_logic_vector(v_write);
+          wr_more      <= '1' when v_write /= 0 else '0';
 
           -- read pointers and bytes to read
           AXI_RS1_lat <= rs1_i;
           AXI_RS2_lat <= rs2_i;
           if instr_rep_i(HVBUNDLE_bit_position) = '1' or instr_rep_i(HVCLIP_bit_position) = '1' then
-            HVSIZE_READ <= std_logic_vector(resize(unsigned(hvsize_i) * DATA_WIDTH/COUNTERS_NUMBER, HVSIZE_READ'length));
+            v_read := resize(unsigned(hvsize_i) * DATA_WIDTH/COUNTERS_NUMBER, v_read'length);
           else
-            HVSIZE_READ <= hvsize_i;
+            v_read := unsigned(hvsize_i);
           end if;
+          HVSIZE_READ <= std_logic_vector(v_read);
+          rd_more     <= '1' when v_read /= 0 else '0';
           -- SIM and SEARCH: R rows per class, C classes (HVCLASS for SEARCH, 1 for SIM)
           s_row     <= (others => '0');
           s_rows    <= v_rows;
           s_class   <= (others => '0');
           s_head    <= rs1_i;
           if instr_rep_i(HVSEARCH_bit_position) = '1' then
-            s_classes <= unsigned(hvclass_i);
+            v_classes := unsigned(hvclass_i);
           elsif instr_rep_i(HVSIM_bit_position) = '1' then
-            s_classes <= to_unsigned(1, s_classes'length);
+            v_classes := to_unsigned(1, v_classes'length);
           else
-            s_classes <= (others => '0');
+            v_classes := (others => '0');
           end if;
+          s_classes  <= v_classes;
+          -- the flags of s_row = 0, s_class = 0 (modulo 2**width, as the compares)
+          more_r     <= '1' when v_classes /= 0 else '0';
+          cls_last_r <= '1' when v_classes = 1 else '0';
+          last_r     <= '1' when v_rows = 1 else '0';
+          rows_one   <= '1' when v_rows = 1 else '0';
 
         when HDC_EXEC =>
           rs1_sc <= rs1_bank_i;                                     -- re-latched (constant in EXEC)
@@ -456,7 +485,7 @@ begin
 
           -- PERM with k >= R: k mod R by restoring division, one bit of k per cycle; then the
           -- write pointer starts at row k mod R of RD
-          if instr_rep_i(HVPERM_bit_position) = '1' and perm_ready = '0' then
+          if opcode_i(HVPERM_bit_position) = '1' and perm_ready = '0' then
             if perm_steps < 32 then
               if (perm_rem(perm_rem'high-1 downto 0) & perm_k(31)) >= ('0' & perm_rows) then
                 perm_rem <= (perm_rem(perm_rem'high-1 downto 0) & perm_k(31)) - ('0' & perm_rows);
@@ -475,7 +504,7 @@ begin
 
           -- write side
           if wb_ready = '1' then
-            if instr_rep_i(HVPERM_bit_position) = '1' then
+            if opcode_i(HVPERM_bit_position) = '1' then
               -- PERM: destination row (r + k') mod R; back to RD after the last row of RD
               if perm_dst = perm_rows - 1 then
                 AXI_RD_lat <= rd_i(ADDR_WIDTH-1 downto 0);
@@ -492,6 +521,7 @@ begin
             else
               HVSIZE_WRITE <= (others => '0');
             end if;
+            wr_more <= '1' when unsigned(HVSIZE_WRITE) > SIMD_RD_BYTES else '0';
           end if;
 
           -- read pointers: SIM and SEARCH step row by row and class by class (the query
@@ -502,15 +532,20 @@ begin
               s_row       <= (others => '0');
               s_class     <= s_class + 1;
               AXI_RS1_lat <= s_head;
+              -- next row: row 0 of class s_class + 1
+              last_r      <= rows_one;
+              more_r      <= not cls_last_r;
+              cls_last_r  <= '1' when s_class + 2 = s_classes else '0';
             else
               s_row       <= s_row + 1;
               AXI_RS1_lat <= std_logic_vector(unsigned(AXI_RS1_lat) + SIMD_RD_BYTES);
+              last_r      <= '1' when s_row + 2 = s_rows else '0';
             end if;
           end if;
           if s_simsearch = '0' and to_integer(unsigned(HVSIZE_READ)) >= SIMD_RD_BYTES and gnt = '1' then
             AXI_RS1_lat <= std_logic_vector(unsigned(AXI_RS1_lat) + SIMD_RD_BYTES);
 
-            if instr_rep_i(HVBUNDLE_bit_position) = '1' then
+            if opcode_i(HVBUNDLE_bit_position) = '1' then
               -- BUNDLE: the hypervector row serves CB counter rows (counted on the reads)
               if bundle_sub = COUNTER_BITS - 1 then
                 bundle_sub  <= 0;
@@ -531,11 +566,89 @@ begin
             else
               HVSIZE_READ <= (others => '0');
             end if;
+            rd_more <= '1' when unsigned(HVSIZE_READ) > SIMD_RD_BYTES else '0';
           end if;
 
         when others =>
           null;
       end case;
+    end if;
+  end process;
+
+  -- What makes the register mask exact (simulation only): a core write always has a whole row
+  -- left to write, except the single word of SIM and SEARCH (HVSIZE_WRITE = 4).
+  check_writes : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      if rst_ni = '1' and wb_ready = '1' then
+        if opcode_i(HVSIM_bit_position) = '1' or opcode_i(HVSEARCH_bit_position) = '1' then
+          assert unsigned(HVSIZE_WRITE) = 4
+            report "hdc_sequencer: SIM/SEARCH write with HVSIZE_WRITE /= 4" severity failure;
+        else
+          assert unsigned(HVSIZE_WRITE) >= SIMD_RD_BYTES
+            report "hdc_sequencer: a write with less than a row left" severity failure;
+        end if;
+      end if;
+    end if;
+  end process;
+
+  -- PERM with k < R starts writing at row k of RD: k < R (32-bit compare with HVSIZE / row) and
+  -- RD + k rows, computed from the operands one cycle ahead (P10: in the INIT cycle itself the
+  -- path register file -> compare -> RD pointer had 12 levels). INIT uses them only in the
+  -- issue cycle t0, where they come from the operands of t0-1: the same values, because the
+  -- register file stores no operand in the cycle before an INSTR write (the rule hdc_issue's
+  -- operand checks rely on, asserted there), and in t0-1 the core is in INIT (an INSTR written
+  -- while it runs is rejected), so the operand view is the register file in both cycles.
+  perm_ahead : process (clk_i, rst_ni)
+  begin
+    if rst_ni = '0' then
+      perm_near <= '0';
+      perm_rd_k <= (others => '0');
+    elsif rising_edge(clk_i) then
+      perm_near <= '1' when unsigned(rs2_i) < v_rows else '0';
+      perm_rd_k <= unsigned(rd_i(ADDR_WIDTH-1 downto 0))
+                   + shift_left(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), ROW_LSB);
+    end if;
+  end process;
+
+  -- What makes perm_ahead exact (simulation only): the values INIT loads in the issue cycle t0
+  -- are k < R and RD + k rows of the operands of t0. Checked in t1, the first EXEC cycle, where
+  -- the operand view shows the operands captured in t0, against the values perm_ahead held in t0.
+  check_perm_ahead : process (clk_i)
+    variable near_t0 : std_logic := '0';
+    variable rd_k_t0 : unsigned(ADDR_WIDTH-1 downto 0) := (others => '0');
+    variable init_t0 : boolean := false;
+  begin
+    if rising_edge(clk_i) then
+      if rst_ni = '1' and init_t0 and state_i = HDC_EXEC then
+        assert (near_t0 = '1') = (unsigned(rs2_i) < v_rows) and
+               rd_k_t0 = unsigned(rd_i(ADDR_WIDTH-1 downto 0))
+                         + shift_left(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), ROW_LSB)
+          report "hdc_sequencer: perm_ahead differs from the operands of the issue cycle"
+          severity failure;
+      end if;
+      near_t0 := perm_near;
+      rd_k_t0 := perm_rd_k;
+      init_t0 := rst_ni = '1' and state_i = HDC_INIT;
+    end if;
+  end process;
+
+  -- The end flags are the compares they replace, in every cycle (the counters and the flags
+  -- load together in INIT and step together in EXEC); simulation only.
+  check_flags : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      if rst_ni = '1' then
+        assert rd_more = (or HVSIZE_READ) and wr_more = (or HVSIZE_WRITE) and
+               more_r = (or std_logic_vector(s_class xor s_classes)) and
+               (last_r = '1') = (s_row = s_rows - 1) and
+               (cls_last_r = '1') = (s_class = s_classes - 1) and
+               (rows_one = '1') = (s_rows = 1)
+          report "hdc_sequencer: an end flag differs from its counters" severity failure;
+        assert exec_i = '0' or opcode_i = instr_rep_i
+          report "hdc_sequencer: the latched opcode differs from the captured one in EXEC"
+          severity failure;
+      end if;
     end if;
   end process;
 
@@ -555,7 +668,6 @@ begin
       sim_s1    <= '0';
       clip_s1   <= '0';
       perm_s1   <= '0';
-      perm_s2   <= '0';
     elsif rising_edge(clk_i) then
       gnt_dly   <= gnt & gnt_dly(1 to SPM_READ_LATENCY-2);
       -- the tags of the row read in this cycle, delayed like its data
@@ -572,7 +684,6 @@ begin
       sim_s1    <= gnt_lat and sim_en_i;
       clip_s1   <= gnt_lat and clip_en_i;
       perm_s1   <= gnt_lat and perm_en_i;
-      perm_s2   <= perm_s1;
     end if;
   end process;
 
@@ -589,12 +700,31 @@ begin
   ---------------------------------------------------------------------------------------------
   -- Operand gates of the functional units: open in EXEC for the latched opcode (v1 mappings;
   -- its extra condition, opcode /= 0 or busy in the previous cycle, holds in every EXEC cycle).
+  -- That is exactly when hdc_issue arms the unit: its enable register is set by the accept of
+  -- the issue cycle (the first EXEC cycle follows it) and cleared after the cycle in which busy
+  -- falls (the last EXEC cycle). Since P10 the gates are those registers, which drive the
+  -- operand gates of SIMD x 32 bits directly instead of through state AND opcode;
+  -- check_gates compares the two in every cycle (simulation).
   ---------------------------------------------------------------------------------------------
   fu_gate      <= '1' when state_i = HDC_EXEC else '0';
-  bundle_sel_o <= fu_gate and opcode_i(HVBUNDLE_bit_position);
-  bind_sel_o   <= fu_gate and opcode_i(HVBIND_bit_position);
-  clip_sel_o   <= fu_gate and opcode_i(HVCLIP_bit_position);
-  sim_sel_o    <= fu_gate and (opcode_i(HVSIM_bit_position) or opcode_i(HVSEARCH_bit_position));
+  bundle_sel_o <= bundle_en_i;
+  bind_sel_o   <= bind_en_i;
+  clip_sel_o   <= clip_en_i;
+  sim_sel_o    <= sim_en_i;                                 -- armed for SIM and SEARCH
+
+  check_gates : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      assert rst_ni = '0' or
+             (bundle_en_i = (fu_gate and opcode_i(HVBUNDLE_bit_position)) and
+              bind_en_i   = (fu_gate and opcode_i(HVBIND_bit_position)) and
+              clip_en_i   = (fu_gate and opcode_i(HVCLIP_bit_position)) and
+              sim_en_i    = (fu_gate and (opcode_i(HVSIM_bit_position) or
+                                          opcode_i(HVSEARCH_bit_position))))
+        report "hdc_sequencer: an arming register differs from EXEC and the opcode"
+        severity failure;
+    end if;
+  end process;
 
   ---------------------------------------------------------------------------------------------
   -- Write data: in EXEC, the result of the FU of the latched opcode, or for PERM the row just
@@ -612,7 +742,7 @@ begin
         wdata <= sim_res_i;
       elsif opcode_i(HVCLIP_bit_position) = '1' then
         wdata <= clip_res_i;
-      elsif instr_rep_i(HVPERM_bit_position) = '1' then
+      elsif opcode_i(HVPERM_bit_position) = '1' then
         wdata <= spm_rdata0_i;
       elsif opcode_i(HVSEARCH_bit_position) = '1' then
         wdata <= search_res_i;

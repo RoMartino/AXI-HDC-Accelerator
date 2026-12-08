@@ -32,8 +32,9 @@ SIMD    ?= 16
 CB      ?= 16
 AW      ?= 16
 PROFILE ?= $(if $(filter hdl,$(RTL)),v9,v2)
-# A profile other than the default of the RTL tree gets its own directory.
-CONFIG  ?= $(RTL)-simd$(SIMD)-cb$(CB)-aw$(AW)$(if $(filter-out $(if $(filter hdl,$(RTL)),v9,v2),$(PROFILE)),-$(PROFILE))
+# A profile other than the default of the RTL tree gets its own directory, and
+# so does a FCLK0 frequency other than the V9 one (FCLK0_MHZ=100: suffix -100mhz).
+CONFIG  ?= $(RTL)-simd$(SIMD)-cb$(CB)-aw$(AW)$(if $(filter-out $(if $(filter hdl,$(RTL)),v9,v2),$(PROFILE)),-$(PROFILE))$(if $(filter-out v9,$(FCLK0_MHZ)),-$(FCLK0_MHZ)mhz)
 
 # Run settings (no effect on the design; changing them reruns from impl on).
 THREADS             ?= 4

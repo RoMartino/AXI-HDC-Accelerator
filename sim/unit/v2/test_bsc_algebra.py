@@ -266,6 +266,36 @@ async def test_bsc_random_quasi_orthogonal(dut):
     dut._log.info("D=%d: random distances %s (D/2 = %d, sigma %.1f)", d, dists, d // 2, sigma)
 
 
+@bsc_test
+async def test_bsc_sim_whole_bank_extremes(dut):
+    """SIM over a whole bank: d(a, a) = 0 and d(a, ~a) = D = 8 * 2**ADDR_WIDTH, the largest
+    distance the hardware can produce (P10 adds the SIM lanes on ADDR_WIDTH + 4 bits); a
+    SEARCH over the same bank as one class gives the same distance in SEARCH_DIST. v2 only: the
+    v1 protocol's computed wait does not cover a SIM over a whole bank."""
+    env = await setup(dut)
+    if not await is_v2_hardware(env):
+        dut._log.info("v1 hardware: whole-bank SIM not run")
+        return
+    cfg = env.cfg
+    d = cfg.spm_rows * cfg.row_bits
+    a = env.random_words(d // 32)
+    ra, rb, rd = cfg.base(0), cfg.base(1), cfg.base(2)
+    await env.load_region(ra, a)
+    await env.load_region(rb, ~a)
+    await env.sim(rd, ra, rb, d)
+    dist = await read_word(env, rd)
+    rule(dist == d, f"SIM(a, ~a) over a whole bank = {dist}, expected D = {d}")
+    from hdcref import regmap as rm
+    await env.search(rd, ra, rb, 1, d)
+    got = await read_word(env, rd)
+    best = await env.read_reg(rm.SEARCH_DIST)
+    rule(got == 0 and best == d, f"SEARCH(a, [~a]): index {got}, SEARCH_DIST {best}, D = {d}")
+    await env.load_region(rb, a)
+    await env.sim(rd, ra, rb, d)
+    dist = await read_word(env, rd)
+    rule(dist == 0, f"SIM(a, a) over a whole bank = {dist}, expected 0")
+
+
 # --- BUNDLE and CLIP -------------------------------------------------------------------------
 
 @bsc_test

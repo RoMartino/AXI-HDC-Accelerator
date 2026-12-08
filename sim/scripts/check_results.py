@@ -50,9 +50,10 @@ EXPECTED_TESTS = {
     "fu_sim": 12,
     "fu_search": 11,
     # P4.2: BSC algebra on the top level; checks of the results-only lockstep harness (the
-    # module has one test for the normal build and one for the SELF_TEST build).
-    "bsc": 21,
-    "contract": 23,
+    # module has one test for the normal build and one for the SELF_TEST build). P10 adds the
+    # whole-bank SIM test (the largest distance).
+    "bsc": 22,
+    "contract": 25,
     "e2e": 1,
     "regs": 13,
     "lockres_self": 2,

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2025-2026 Rocco Martino
+#
+# FCLK0_MHZ differs from V9: the PS7 asks for FCLK0 = ${FCLK0_MHZ} MHz (an
+# integer number of MHz; 100 for the v2 RTL at 100 MHz, P10).  Only the FCLK0
+# clock changes: its request, the divisors Vivado picks (100 MHz = IO PLL
+# 1000 MHz / 5 / 2), the clock frequencies the AXI ports of the PS7 inherit
+# from the FCLK_CLK0 net, and in ps7_init the FPGA0_CLK_CTRL writes
+# (0xF8000170) and the FPGA0_FREQ define.  Every other ps7_init line (DDR, MIO,
+# PLLs) must stay identical to V9.
+pcw PCW_FPGA0_PERIPHERAL_FREQMHZ = ${FCLK0_MHZ}
+pcw PCW_ACT_FPGA0_PERIPHERAL_FREQMHZ = ${FCLK0_MHZ}.000000
+pcw PCW_CLK0_FREQ = ${FCLK0_MHZ}000000
+pcw PCW_FCLK0_PERIPHERAL_DIVISOR0
+pcw PCW_FCLK0_PERIPHERAL_DIVISOR1
+pcw PCW_M_AXI_GP0_FREQMHZ = ${FCLK0_MHZ}
+pcw PCW_S_AXI_HP0_FREQMHZ = ${FCLK0_MHZ}
+pcw PCW_S_AXI_HP1_FREQMHZ = ${FCLK0_MHZ}
+pcw PCW_S_AXI_HP2_FREQMHZ = ${FCLK0_MHZ}
+pcw PCW_S_AXI_HP3_FREQMHZ = ${FCLK0_MHZ}
+ps7init 0XF8000170
+ps7init FPGA0_FREQ

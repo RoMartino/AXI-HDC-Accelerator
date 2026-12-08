@@ -497,6 +497,7 @@ layout of the RTL under test. Statistical bounds are 6 standard deviations, with
 | `test_bsc_search_class0_back_to_back` | class 0 found right after a SEARCH, a BUNDLE or a CLIP, with no reset |
 | `test_bsc_search_large_d` | D = 16384, every distance above 8192 |
 | `test_bsc_search_tie_first_class` | ties at the minimum: the first class wins (any position, equal or different vectors, distance 0 and D, R = 1); SEARCH_DIST on v2 (added after the review of P4.2) |
+| `test_bsc_sim_whole_bank_extremes` | SIM over a whole bank: `d(a, ~a) = D = 8 * 2^ADDR_WIDTH` (the largest distance) and `d(a, a) = 0`; SEARCH of `a` over `[~a]` gives index 0 and SEARCH_DIST = D (v2 only; added in P10 with the `ADDR_WIDTH + 4`-bit lane sums) |
 
 Where an RTL violates a rule, the test is a strict expected failure (`BSC_EXPECTED_FAILURES`
 in `sim/cocotb/hdc_tb/bsc.py`); only a rule violation or a scoreboard mismatch counts as that
@@ -576,7 +577,7 @@ characterisation last.
 | allowed and forbidden aliases | char (exact aliases of BIND, BUNDLE, SIM, SEARCH); contract `allowed_aliases_run`, `random_exceptions` (`CASES` = 1000 random operand sets, each for a random one of the eight opcodes, against `hdcref.isa`, overlaps included; every outcome is seen) |
 | every exception, with code and recovery | contract `exceptions`, `random_exceptions`, `first_exception_kept`, `illegal_instruction`, `clip_n_range` |
 | cycles = formulas | cycles (section 14.2) and `check_cycles.py` after char |
-| BSC rules | bsc (21 tests, section 12) |
+| BSC rules | bsc (22 tests since P10, section 12) |
 | end to end | e2e: Iris, RTL = `hdcref` sample by sample |
 
 On v2 the characterisation lifts the restrictions that only avoided v1 defects: CLIP with the
@@ -699,7 +700,29 @@ trace with one RDATA bit flipped fails the replay on xsim (one mismatch reported
 and time). Not covered: the other suites (their traces are longer but the mechanism is the same,
 `XSIM_SUITES=...`), the other configurations, simulation after place and route or with delays.
 
-## 16. To be completed
+## 16. The timing changes of P10 (100 MHz)
+
+Every RTL change of P10 (docs/microarchitecture.md section 13) keeps the results and the cycles.
+Each one was checked, in its own commit, by the same gate: on SIMD 4 / CB 4 and SIMD 16 / CB 16
+(AW 16) the suites bsc, e2e (Iris), cycles, contract, smoke, bugs, golden, regs, char
+(`CASES=200`, with `check_cycles.py`) and the five functional units, plus `make lint` at both
+configurations and `make structure`. Where a change is exact only in the states the design
+can reach, the condition is a simulation assertion in the RTL (`check_writes`, `check_flags`,
+`check_gates` and `check_perm_ahead` in `hdc_sequencer`, the start assertions of
+`hdc_stream_if`, the restart assertion and `check_core` in `hdc_core`, the stage-1 assertion of
+`hdc_issue`, `check_widths` in `hdc_fu_sim`), so every suite also checks it in every cycle; each
+of them was shown to fire on a mutant of its change (P10 report). The lane-sum tree and the
+BUNDLE multiplexer are identities and the replicated selects a synthesis attribute: no condition
+to assert. The rebalanced operand checks were also compared, in every cycle and for each opcode,
+with the function they replace (a temporary assertion, commit `8d50922`, removed in the next
+one). The equivalence is at the pins: the switching activity differs (docs/microarchitecture.md
+section 13). MEMSTR busy until its last beat: `test_contract_memstr_busy_until_last_beat`. The equivalence is at the pins: the switching activity differs (docs/microarchitecture.md
+section 13). On the
+final RTL of P10 (`fb785d8`) bsc, e2e, cycles and contract also ran on the whole v2 matrix (SIMD
+{4, 8, 16, 32} x CB {4, 8, 16, 32} x AW {16, 20}, `CASES=200`): 1696 tests in 128 result files,
+0 failed.
+
+## 17. To be completed
 
 * C++ library tests and the hdcref <-> C++ parity (`sw/tests`), including the order in which
   bulk sub-cases draw their inputs (contract of `hdcref.vectors`), and the dataset tests that

@@ -63,6 +63,7 @@ entity hdc_issue is
     rs2_o          : out std_logic_vector(31 downto 0);
     rd_o           : out std_logic_vector(31 downto 0);
     hvclass_o      : out std_logic_vector(31 downto 0);
+    rs2_cap_o      : out std_logic_vector(31 downto 0);             -- RS2 captured at issue
     instr_rep_o    : out std_logic_vector(7 downto 0);
     -- from the sequencer: next state and busy while in EXEC
     seq_next_i     : in  std_logic_vector(1 downto 0);
@@ -129,6 +130,10 @@ architecture rtl of hdc_issue is
 
   -- functional-unit enables
   signal bundle_en, bind_en, sim_en, clip_en, perm_en, search_en : std_logic := '0';
+  -- the arming registers are also the operand gates of the units (2 x 32*SIMD loads): replicated
+  -- by synthesis, at most 64 loads per copy (P10; a synthesis attribute only)
+  attribute max_fanout : integer;
+  attribute max_fanout of bundle_en, bind_en, sim_en, clip_en : signal is 64;
   signal bundle_en_n, bind_en_n, sim_en_n, clip_en_n, perm_en_n, search_en_n : std_logic := '0';
 
   -- operand capture (P4.2.1): loaded when an instruction is accepted, seen by the core in EXEC
@@ -160,6 +165,10 @@ architecture rtl of hdc_issue is
   signal q_hvsize, q_rs1, q_rs2, q_rd, q_hvclass, q_wsize, q_rsize : std_logic_vector(31 downto 0)
     := (others => '0');
   signal p_cls_len : unsigned(39 downto 0) := (others => '0');
+  -- stage 1 also adds each operand offset to the footprints it can have (P10), so that stage 2
+  -- only compares: end = offset + footprint, per operand (RS1, RS2, RD)
+  type ends_t is array (0 to 2) of unsigned(39 downto 0);
+  signal p_end_hv, p_end_cnt, p_end_word, p_end_bw, p_end_br : ends_t := (others => (others => '0'));
   signal chk       : checks_t := (others => CHECK_OK);
   signal sel       : check_t;
 
@@ -180,7 +189,8 @@ architecture rtl of hdc_issue is
   -- rules in Python): the first failing check in the order of the exc_code priority.
   function check_operands(op : natural;
                           hvsize, rs1, rs2, rd, hvclass, wsize, rsize : std_logic_vector(31 downto 0);
-                          cls_len : unsigned(39 downto 0)) return check_t is
+                          cls_len : unsigned(39 downto 0);
+                          end_hv, end_cnt, end_word, end_bw, end_br : ends_t) return check_t is
     constant BANK_BYTES : unsigned(39 downto 0) := to_unsigned(2**ADDR_WIDTH, 40);
     type role_t is (NONE, HV, COUNTERS, CLASSES, WORD, BUFFER_W, BUFFER_R);
     type roles_t is array (0 to 2) of role_t;                         -- RS1, RS2, RD
@@ -214,17 +224,37 @@ architecture rtl of hdc_issue is
       return resize(unsigned(a(ADDR_WIDTH-1 downto 0)), 40);
     end function;
 
+    -- offset of operand k (RS1, RS2, RD) + its footprint of role r: precomputed in stage 1,
+    -- except the SEARCH classes (their footprint HVCLASS * HVSIZE is itself a stage-1 register)
+    function role_end(k : natural; r : role_t) return unsigned is
+      variable a : std_logic_vector(31 downto 0);
+    begin
+      case k is
+        when 0      => a := rs1;
+        when 1      => a := rs2;
+        when others => a := rd;
+      end case;
+      case r is
+        when HV       => return end_hv(k);
+        when COUNTERS => return end_cnt(k);
+        when CLASSES  => return offset(a) + cls_len;
+        when WORD     => return end_word(k);
+        when BUFFER_W => return end_bw(k);
+        when BUFFER_R => return end_br(k);
+        when NONE     => return offset(a);
+      end case;
+    end function;
+
     function same_bank(a, b : std_logic_vector(31 downto 0)) return boolean is
     begin
       return a(31 downto ADDR_WIDTH) = b(31 downto ADDR_WIDTH);
     end function;
 
-    -- footprints [a, a+la) and [b, b+lb) share a byte
-    function overlap(a : std_logic_vector(31 downto 0); la : unsigned;
-                     b : std_logic_vector(31 downto 0); lb : unsigned) return boolean is
+    -- footprints [a, ea) and [b, eb), of lengths la and lb, share a byte
+    function overlap(a : std_logic_vector(31 downto 0); la, ea : unsigned;
+                     b : std_logic_vector(31 downto 0); lb, eb : unsigned) return boolean is
     begin
-      return same_bank(a, b) and la /= 0 and lb /= 0 and
-             offset(a) < offset(b) + lb and offset(b) < offset(a) + la;
+      return same_bank(a, b) and la /= 0 and lb /= 0 and offset(a) < eb and offset(b) < ea;
     end function;
 
     procedure raise(code, opnd : std_logic_vector) is
@@ -269,7 +299,7 @@ architecture rtl of hdc_issue is
     end loop;
     -- SCRATCHPAD_OVERFLOW: a footprint beyond the end of its bank
     for k in 0 to 2 loop
-      if roles(k) /= NONE and offset(addrs(k)) + lens(k) > BANK_BYTES then
+      if roles(k) /= NONE and role_end(k, roles(k)) > BANK_BYTES then
         raise(EXC_CODE_SCRATCHPAD_OVERFLOW, OPERAND_OF(k));
       end if;
     end loop;
@@ -287,7 +317,8 @@ architecture rtl of hdc_issue is
     -- WRITE_SAME_SCRATCHPAD: RD overlaps a source, except the allowed exact aliases
     if roles(2) /= NONE then
       for k in 0 to 1 loop
-        if roles(k) /= NONE and overlap(rd, lens(2), addrs(k), lens(k)) and
+        if roles(k) /= NONE and overlap(rd, lens(2), role_end(2, roles(2)),
+                                        addrs(k), lens(k), role_end(k, roles(k))) and
            not (rd = addrs(k) and (op = OPCODE_BIND_BIT or op = OPCODE_SIM_BIT or
                                    op = OPCODE_SEARCH_BIT or (op = OPCODE_BUNDLE_BIT and k = 0))) then
           raise(EXC_CODE_WRITE_SAME_SCRATCHPAD, EXC_OPERAND_RD);
@@ -309,6 +340,7 @@ begin
   hvsize_o    <= v_hvsize;
   rs1_o       <= v_rs1;
   rs2_o       <= v_rs2;
+  rs2_cap_o   <= cap_rs2;
   rd_o        <= v_rd;
   hvclass_o   <= v_hvclass;
   instr_rep_o <= v_instr_rep;
@@ -415,8 +447,16 @@ begin
   ---------------------------------------------------------------------------------------------
   precheck : process (clk_i)
     constant BANK_BYTES : unsigned(39 downto 0) := to_unsigned(2**ADDR_WIDTH, 40);
+    variable offs, p_off : ends_t;
+    variable primed      : boolean := false;               -- stage 1 loaded out of reset
   begin
     if rising_edge(clk_i) then
+      p_off(0) := resize(unsigned(p_rs1(ADDR_WIDTH-1 downto 0)), 40);
+      p_off(1) := resize(unsigned(p_rs2(ADDR_WIDTH-1 downto 0)), 40);
+      p_off(2) := resize(unsigned(p_rd(ADDR_WIDTH-1 downto 0)), 40);
+      offs(0) := resize(unsigned(rs1_i(ADDR_WIDTH-1 downto 0)), 40);
+      offs(1) := resize(unsigned(rs2_i(ADDR_WIDTH-1 downto 0)), 40);
+      offs(2) := resize(unsigned(rd_i(ADDR_WIDTH-1 downto 0)), 40);
       -- stage 1: the operands, and the footprint of the SEARCH classes (HVCLASS * HVSIZE)
       p_hvsize  <= hvsize_i;
       p_rs1     <= rs1_i;
@@ -431,11 +471,30 @@ begin
         p_cls_len <= resize(unsigned(hvclass_i(CLASS_W-1 downto 0)) *
                             unsigned(hvsize_i(ADDR_WIDTH downto 0)), 40);
       end if;
+      -- the operand ends, offset + footprint (the footprints of check_operands)
+      for k in 0 to 2 loop
+        p_end_hv(k)   <= offs(k) + resize(unsigned(hvsize_i), 40);
+        p_end_cnt(k)  <= offs(k) + resize(unsigned(hvsize_i) * to_unsigned(COUNTER_BITS, 8), 40);
+        p_end_word(k) <= offs(k) + 4;
+        p_end_bw(k)   <= offs(k) + resize(unsigned(wsize_i), 40);
+        p_end_br(k)   <= offs(k) + resize(unsigned(rsize_i), 40);
+      end loop;
       -- stage 2: the outcome for each opcode
       for op in 0 to OPCODE_WIDTH-1 loop
         chk(op) <= check_operands(op, p_hvsize, p_rs1, p_rs2, p_rd, p_hvclass, p_wsize, p_rsize,
-                                  p_cls_len);
+                                  p_cls_len, p_end_hv, p_end_cnt, p_end_word, p_end_bw, p_end_br);
       end loop;
+      -- what makes the rebalanced stages exact (simulation only): the stage-1 ends are offset +
+      -- footprint of the stage-1 operands, the values stage 2 added itself before P10
+      for k in 0 to 2 loop
+        assert not primed or (p_end_hv(k) = p_off(k) + resize(unsigned(p_hvsize), 40) and
+               p_end_cnt(k) = p_off(k) + resize(unsigned(p_hvsize) * to_unsigned(COUNTER_BITS, 8), 40) and
+               p_end_word(k) = p_off(k) + 4 and
+               p_end_bw(k) = p_off(k) + resize(unsigned(p_wsize), 40) and
+               p_end_br(k) = p_off(k) + resize(unsigned(p_rsize), 40))
+          report "hdc_issue: a stage-1 operand end differs from offset + footprint" severity failure;
+      end loop;
+      primed := rst_ni = '1';
       -- for the assertion: the operands the outcome was computed from
       q_hvsize  <= p_hvsize;
       q_rs1     <= p_rs1;

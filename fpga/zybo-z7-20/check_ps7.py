@@ -12,7 +12,9 @@ Usage:
   check_ps7.py compare REF DUT [--ignore PCW_NAME ...] [--expected FILE ...]
                     [--config FILE]
       REF, DUT: a Vivado .xsa (the hardware handoff inside is read) or a .hwh.
-      With two .xsa, the generated ps7_init files are compared byte for byte too.
+      With two .xsa, the generated ps7_init files are compared byte for byte too;
+      with 'ps7init' entries in the expected files, a file may differ in the
+      code lines that hold one of those texts (comments are then not compared).
       Exit status: 0 identical, 1 differences found, 2 unreadable input.
   check_ps7.py extract REF --defaults DEFAULTS.tsv -o ps7_v9.tcl
       DEFAULTS.tsv: "<PCW_NAME>\\t<value>" lines with the default values of a
@@ -113,17 +115,19 @@ PS7_INIT_FILES = ("ps7_init.c", "ps7_init.h", "ps7_init.tcl",
                   "ps7_init_gpl.c", "ps7_init_gpl.h")
 
 
-def ps7_init_diffs(ref, dut):
+def ps7_init_diffs(ref, dut, tokens=()):
     """Compare the PS initialisation files of two .xsa.
 
-    Return None if the inputs are not both .xsa, else (differing, absent):
-    files that differ or exist on one side only, and files absent from both.
-    These files (register writes for clocks, DDR, MIO) are generated from the
-    PS7 configuration; the FSBL is built from them.
+    Return None if the inputs are not both .xsa, else (differing, absent,
+    tolerated): files that differ or exist on one side only, files absent from
+    both, and {file: [(ref line, dut line)]} of the files that differ only in
+    code lines allowed by TOKENS (see code_line_diffs).  These files (register
+    writes for clocks, DDR, MIO) are generated from the PS7 configuration; the
+    FSBL is built from them.
     """
     if not (zipfile.is_zipfile(ref) and zipfile.is_zipfile(dut)):
         return None
-    diffs, absent = [], []
+    diffs, absent, tolerated = [], [], {}
     with zipfile.ZipFile(ref) as za, zipfile.ZipFile(dut) as zb:
         for name in PS7_INIT_FILES:
             a = za.read(name) if name in za.namelist() else None
@@ -131,8 +135,40 @@ def ps7_init_diffs(ref, dut):
             if a is None and b is None:
                 absent.append(name)
             elif a != b:
-                diffs.append(name)
-    return diffs, absent
+                lines = None
+                if a is not None and b is not None and tokens:
+                    lines = code_line_diffs(name, a, b, tokens)
+                if lines is None:
+                    diffs.append(name)
+                else:
+                    tolerated[name] = lines
+    return diffs, absent, tolerated
+
+
+def code_lines(name, data):
+    """The code lines of a ps7_init file: comment lines ("#" in Tcl, "//" in
+    C) are left out; they describe the register values in words."""
+    comment = "#" if name.endswith(".tcl") else "//"
+    return [line for line in data.decode("latin-1").splitlines()
+            if not line.strip().startswith(comment)]
+
+
+def code_line_diffs(name, ref, dut, tokens):
+    """[(ref line, dut line)] when REF and DUT, the bytes of one ps7_init file,
+    have the same code lines except lines that contain one of TOKENS on both
+    sides (expected 'ps7init' entries: a register address such as 0XF8000170,
+    a define such as FPGA0_FREQ); None when any other code line differs."""
+    a, b = code_lines(name, ref), code_lines(name, dut)
+    if len(a) != len(b):
+        return None
+    pairs = []
+    for x, y in zip(a, b):
+        if x == y:
+            continue
+        if not any(t in x and t in y for t in tokens):
+            return None
+        pairs.append((x.strip(), y.strip()))
+    return pairs
 
 
 def tcl_brace(value):
@@ -200,14 +236,21 @@ def cmd_compare(args):
         print("  ignored %s: reference=%s design=%s" % (name, show(a), show(b)))
     for name, wanted, found in unmet:
         print("  REQUIRED %s = %s: design=%s" % (name, wanted, show(found)))
-    init = ps7_init_diffs(args.ref, args.dut)
+    init = ps7_init_diffs(args.ref, args.dut, exp["ps7init"])
     if init is None:
         print("check_ps7: ps7_init: not compared (needs two .xsa)")
         return 1 if diffs or unmet else 0
-    differing, absent = init
+    differing, absent, tolerated = init
     for name in differing:
         print("  DIFF    %s differs (or exists in one export only)" % name)
-    same = len(PS7_INIT_FILES) - len(differing) - len(absent)
+    for name in sorted(tolerated):
+        lines = tolerated[name]
+        print("  ignored %s: %d code lines differ, all expected (ps7init %s)"
+              % (name, len(lines), " ".join(exp["ps7init"])))
+        for x, y in sorted(set(lines)):
+            print("            reference: %s" % x)
+            print("            design:    %s" % y)
+    same = len(PS7_INIT_FILES) - len(differing) - len(absent) - len(tolerated)
     if absent:
         print("check_ps7: ps7_init: %s absent in both exports (not compared)" % ", ".join(absent))
     if same:
