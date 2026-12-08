@@ -15,9 +15,12 @@
 #   make -C sim contract RTL=v2        the v2 control contract (sim/top/test_contract.py)
 #   make -C sim cycles RTL=v2          cycles per instruction = docs/microarchitecture.md section 12
 #   make -C sim -j3 matrix-v2 RTL=v2   every v2 suite on SIMD {4,8,16,32} x CB {4,8,16,32} x AW {16,20}
+#   make -C sim xsim RTL=v2            smoke + bsc recorded on GHDL, replayed on xsim (rtl/)
+#   make -C sim xsim-netlist RTL=v2    the same on the post-synthesis functional netlist
 #
 # Parameters: SIMD CB AW SPM_NUM SEED CASES RTL (v1 = hdl/) PERF (performance counters),
-# TESTCASE (one test), HDC_RUN_FATAL=1 (also run the bug tests that stop the simulator on v1).
+# TESTCASE (one test), HDC_RUN_FATAL=1 (also run the bug tests that stop the simulator on v1),
+# TRACE=1 (v2: record the pins into build/sim/trace/<run>.trc for the xsim replay).
 # Results: JUnit XML in build/sim/results/, cycle counts in build/sim/cycles_<RTL>.json.
 # Requires `source ~/opt/hdl-tools.env` (GHDL 4.1 mcode, cocotb 1.9.2, cocotbext-axi 0.1.28).
 
@@ -79,7 +82,8 @@ CFG := s$(SIMD)_cb$(CB)_aw$(AW)
 # Every run gets its own GHDL work directory, so runs of different configurations can go in
 # parallel (make -j). The JUnit file is checked afterwards: cocotb itself always exits 0.
 define cocotb_run
-	@mkdir -p $(BUILD)/results $(BUILD)/cycles $(BUILD)/logs
+	@mkdir -p $(BUILD)/results $(BUILD)/cycles $(BUILD)/logs $(if $(TRACE),$(BUILD)/trace)
+	$(if $(TRACE),@rm -f $(BUILD)/trace/$(1)_$(RTL)_$(CFG).trc)
 	@echo "=== $(1) [$(RTL) $(CFG) seed=$(SEED)]"
 	@start=$$(date +%s); \
 	$(MAKE) --no-print-directory -f $(SIM_DIR)/cocotb.mk \
@@ -89,6 +93,7 @@ define cocotb_run
 	  HDC_SIMD=$(SIMD) HDC_CB=$(CB) HDC_AW=$(AW) HDC_SPM_NUM=$(SPM_NUM) HDC_RTL=$(RTL) \
 	  HDC_PROTOCOL=$(PROTOCOL) HDC_LAYOUT=$(LAYOUT) HDC_CASES=$(CASES) HDC_SUITE=$(1) HDC_PERF=$(PERF) \
 	  RANDOM_SEED=$(SEED) TESTCASE=$(TESTCASE) HDC_FUZZ_ACTIONS=$(FUZZ_ACTIONS) \
+	  $(if $(TRACE),HDC_TRACE=$(BUILD)/trace/$(1)_$(RTL)_$(CFG).trc) \
 	  > $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log 2>&1; \
 	rc=$$?; end=$$(date +%s); \
 	echo "    $$((end - start)) s, log $(BUILD)/logs/$(1)_$(RTL)_$(CFG).log"; \
@@ -97,7 +102,7 @@ define cocotb_run
 endef
 
 .PHONY: help smoke char bugs golden bsc unit ci full report cycles cycles-merge clean lint generics structure \
-        e2e hdl-unchanged contract regs matrix-v2 \
+        e2e hdl-unchanged contract regs matrix-v2 xsim xsim-netlist xsim-ghdl xsim-traces \
         unit-binding unit-bundling unit-clipping unit-similarity unit-search
 
 help:
@@ -260,6 +265,21 @@ ci:
 
 report:
 	@$(PYTHON) $(SIM_DIR)/scripts/check_results.py --summary $(BUILD)/results/*.xml
+
+# --- xsim (P4.4) -------------------------------------------------------------------------------
+# cocotb 1.9 does not support the Vivado simulator: smoke and bsc run on GHDL with the pins
+# recorded (TRACE=1, sim/cocotb/hdc_tb/trace.py), then sim/xsim/hdc_replay_tb.vhd replays each
+# trace on xsim against rtl/ (xsim) or the post-synthesis functional netlist (xsim-netlist) and
+# checks every output at every falling clock edge. Default configuration: the Zybo one.
+XSIM_SUITES ?= smoke bsc
+xsim-traces:
+	@test "$(RTL)" = v2 || { echo "the xsim replay needs RTL=v2"; exit 1; }
+	@for s in $(XSIM_SUITES); do $(MAKE) --no-print-directory -f $(SIM_DIR)/Makefile $$s TRACE=1 || exit 1; done
+xsim xsim-netlist xsim-ghdl: xsim-traces
+	@mode=$(patsubst xsim-%,%,$(patsubst xsim,xsim-rtl,$@)); \
+	for s in $(XSIM_SUITES); do echo "=== replay $$s on $$mode [$(CFG)]"; \
+	  bash $(SIM_DIR)/xsim/run_xsim.sh $$mode $(BUILD)/trace/$${s}_$(RTL)_$(CFG).trc $(SIMD) $(CB) $(AW) \
+	    || exit 1; done
 
 cycles-merge:
 	@$(PYTHON) $(SIM_DIR)/scripts/merge_cycles.py $(BUILD)/cycles $(BUILD)/cycles_$(RTL).json
