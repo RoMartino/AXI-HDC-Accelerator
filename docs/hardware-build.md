@@ -496,7 +496,8 @@ SHA-256 of every file. Power is the vectorless estimate of `report_power`
 (profile `v2`, COUNTER_BITS 16, ADDR_WIDTH 16, SPM_NUM 4, performance counters,
 FCLK0 = 100 MHz, post-route `phys_opt_design`), 8 December 2026, RTL of commit
 `fb785d8` (the timing changes of P10, docs/microarchitecture.md section 13),
-clean tree. Output directories `build/fpga/rtl-simd<S>-cb16-aw16-100mhz/`; the
+clean tree, each built from an empty directory (SIMD 8 and 16 twice: the
+same timing both times). Output directories `build/fpga/rtl-simd<S>-cb16-aw16-100mhz/`; the
 JTAG configurations `tests/board/jtag/configs/v2-100mhz*.json` load them.
 
 | | SIMD 4 | SIMD 8 | SIMD 16 |
@@ -511,7 +512,7 @@ JTAG configurations `tests/board/jtag/configs/v2-100mhz*.json` load them.
 | BRAM tiles / DSP (design) | 77 / 1 | 88 / 1 | 111.5 / 1 |
 | DRC errors / critical warnings | 0 / 0 | 0 / 0 | 0 / 0 |
 | power total / accelerator (W) | 1.745 / 0.126 | 1.774 / 0.140 | 1.826 / 0.153 |
-| synth / impl (s) | 175 / 295 | 220 / 372 | 204 / 457 |
+| synth / impl (s) | 175 / 295 | 157 / 250 | 172 / 313 |
 
 - Every configuration meets timing at 10 ns (TNS 0, THS 0, TPWS 0), passes
   `check-ps7` (876 `PCW_*`: only the FCLK0 entries of `fclk0_mhz.txt` and
