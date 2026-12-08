@@ -584,6 +584,41 @@ async def test_contract_transfers_are_instructions(dut):
 
 
 @cocotb.test()
+async def test_contract_memstr_busy_until_last_beat(dut):
+    """A MEMSTR is busy until its last beat has been taken (P4.2.5; review of P10): with TREADY
+    held low it keeps busy = 1 and done = 0, an INSTR written meanwhile is rejected, nothing has
+    left; released, every row leaves once, in order, and the instruction ends with done."""
+    env = await setup(dut)
+    cfg = env.cfg
+    rows = 6
+    data = env.random_words(rows * cfg.simd)
+    await env.memld(addr(env, 2, 5), data)
+    await clear_flags(env)
+    env.stream.hold_ready_low(True)
+    try:
+        await env.write_reg(rm.RSIZE, rows * cfg.row_bytes)
+        await env.write_reg(rm.RS1, addr(env, 2, 5))
+        await env.write_reg(rm.INSTR, rm.Opcode.MEMSTR)
+        for _ in range(40):
+            await RisingEdge(env.clk)
+        word = await status(env)
+        assert flags(word)["busy"] == 1 and flags(word)["done"] == 0, \
+            f"TREADY low, rows not taken: {flags(word)}"
+        await env.write_reg(rm.INSTR, rm.Opcode.SIM)               # rejected
+        word = await status(env)
+        assert flags(word) == {"busy": 1, "done": 0, "error": 0, "overflow": 0, "rejected": 1}, \
+            f"INSTR while the MEMSTR waits: {flags(word)}"
+        assert env.stream.pop_nowait() is None, "no beat left with TREADY low"
+    finally:
+        env.stream.hold_ready_low(False)
+    got = await env.stream.pop(timeout_ns=100_000)
+    word = await wait_not_busy(env)
+    assert flags(word) == {"busy": 0, "done": 1, "error": 0, "overflow": 0, "rejected": 1}, \
+        f"after the last beat: {flags(word)}"
+    assert got is not None and np.array_equal(got, data), "every row, once, in order"
+
+
+@cocotb.test()
 async def test_contract_tlast_mismatch(dut):
     """A packet shorter or longer than WSIZE: TLAST_MISMATCH (EXC_INFO: MEMLD, WSIZE), the beats
     received are written, the core is idle; the extra beats of a long packet stay in the stream."""

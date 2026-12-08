@@ -53,7 +53,7 @@ EXPECTED_TESTS = {
     # module has one test for the normal build and one for the SELF_TEST build). P10 adds the
     # whole-bank SIM test (the largest distance).
     "bsc": 22,
-    "contract": 24,
+    "contract": 25,
     "e2e": 1,
     "regs": 13,
     "lockres_self": 2,
