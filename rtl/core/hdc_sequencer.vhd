@@ -678,12 +678,31 @@ begin
   ---------------------------------------------------------------------------------------------
   -- Operand gates of the functional units: open in EXEC for the latched opcode (v1 mappings;
   -- its extra condition, opcode /= 0 or busy in the previous cycle, holds in every EXEC cycle).
+  -- That is exactly when hdc_issue arms the unit: its enable register is set by the accept of
+  -- the issue cycle (the first EXEC cycle follows it) and cleared after the cycle in which busy
+  -- falls (the last EXEC cycle). Since P10 the gates are those registers, which drive the
+  -- operand gates of SIMD x 32 bits directly instead of through state AND opcode;
+  -- check_gates compares the two in every cycle (simulation).
   ---------------------------------------------------------------------------------------------
   fu_gate      <= '1' when state_i = HDC_EXEC else '0';
-  bundle_sel_o <= fu_gate and opcode_i(HVBUNDLE_bit_position);
-  bind_sel_o   <= fu_gate and opcode_i(HVBIND_bit_position);
-  clip_sel_o   <= fu_gate and opcode_i(HVCLIP_bit_position);
-  sim_sel_o    <= fu_gate and (opcode_i(HVSIM_bit_position) or opcode_i(HVSEARCH_bit_position));
+  bundle_sel_o <= bundle_en_i;
+  bind_sel_o   <= bind_en_i;
+  clip_sel_o   <= clip_en_i;
+  sim_sel_o    <= sim_en_i;                                 -- armed for SIM and SEARCH
+
+  check_gates : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      assert rst_ni = '0' or
+             (bundle_en_i = (fu_gate and opcode_i(HVBUNDLE_bit_position)) and
+              bind_en_i   = (fu_gate and opcode_i(HVBIND_bit_position)) and
+              clip_en_i   = (fu_gate and opcode_i(HVCLIP_bit_position)) and
+              sim_en_i    = (fu_gate and (opcode_i(HVSIM_bit_position) or
+                                          opcode_i(HVSEARCH_bit_position))))
+        report "hdc_sequencer: an arming register differs from EXEC and the opcode"
+        severity failure;
+    end if;
+  end process;
 
   ---------------------------------------------------------------------------------------------
   -- Write data: in EXEC, the result of the FU of the latched opcode, or for PERM the row just
