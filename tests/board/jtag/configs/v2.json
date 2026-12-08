@@ -1,0 +1,125 @@
+{
+  "name": "v2-simd16",
+  "description": "v2 RTL (rtl/, register map rtl/regmap.yaml) at SIMD 16, CB 16, AW 16, SPM_NUM 4, profile v2 (STREAM_RESET=gpio, irq_o on IRQ_F2P[2], DMA length 23 bits), FCLK0 = IO PLL / 11 = 90.909 MHz; bitstream from P5.5 (make -C fpga/zybo-z7-20 all RTL=rtl SIMD=16)",
+  "driver": "accel_v2",
+  "protocol": {
+    "name": "v2",
+    "comment": "docs/register-map.md 'Issuing an instruction': wait busy=0, W1C 0x1E, operands, INSTR, poll STATUS, read EXC_CODE/EXC_INFO before the next W1C; no reset, no guard, no settle delay",
+    "read_perf": true,
+    "poll_margin_us": 100
+  },
+  "xsa": "build/fpga/rtl-simd16-cb16-aw16/hdc_zybo.xsa",
+  "bitstream": null,
+  "ps7_init": null,
+  "ps_clk_hz": 33333333,
+  "fclk0": {
+    "divisor0": null,
+    "divisor1": null,
+    "expected_hz": 90909090
+  },
+  "jtag": {
+    "cable_serial": "210351B04BDB",
+    "fpga": "xc7z020"
+  },
+  "memory": {
+    "prog": "0x01000000",
+    "prog_max_bytes": "0x01000000",
+    "res": "0x02000000",
+    "res_max_bytes": "0x01000000",
+    "tx": "0x30000000",
+    "rx": "0x34000000",
+    "buf_bytes": "0x04000000"
+  },
+  "accel": {
+    "layout": "v2",
+    "base": "0x40000000",
+    "regs": {
+      "HVSIZE": "0x00",
+      "RS1": "0x08",
+      "RS2": "0x0C",
+      "RD": "0x10",
+      "INSTR": "0x14",
+      "HVCLASS": "0x18",
+      "RSIZE": "0x20",
+      "WSIZE": "0x24",
+      "SIMD": "0x2C",
+      "SPM_NUM": "0x30",
+      "PERF_BUNDLE": "0x34",
+      "PERF_BIND": "0x38",
+      "PERF_SIM": "0x3C",
+      "PERF_CLIP": "0x40",
+      "PERF_PERM": "0x44",
+      "PERF_SEARCH": "0x48",
+      "ID": "0x4C",
+      "VERSION": "0x50",
+      "CONFIG": "0x54",
+      "STATUS": "0x58",
+      "CONTROL": "0x5C",
+      "EXC_CODE": "0x60",
+      "SEARCH_DIST": "0x64",
+      "SEARCH_IDX": "0x68",
+      "EXC_INFO": "0x6C",
+      "TEST": "0x7C"
+    },
+    "opcodes": {
+      "BIND": "0x01",
+      "BUNDLE": "0x02",
+      "CLIP": "0x04",
+      "PERM": "0x08",
+      "SIM": "0x10",
+      "SEARCH": "0x20",
+      "MEMLD": "0x40",
+      "MEMSTR": "0x80"
+    },
+    "generics": {
+      "SIMD": 16,
+      "SPM_NUM": 4,
+      "COUNTER_BITS": 16,
+      "ADDR_WIDTH": 16,
+      "FIFO_BEATS": 1024,
+      "PERF_COUNTERS": true
+    },
+    "invalid_accesses": [
+      [
+        "w",
+        "0x2C"
+      ],
+      [
+        "w",
+        "0x80"
+      ],
+      [
+        "r",
+        "0x80"
+      ]
+    ],
+    "invalid_accesses_comment": "A8 (audit): accesses that v2 answers with SLVERR (write to the read-only SIMD register, write and read at 0x80, outside the map). The contract suite covers every read-only and reserved word."
+  },
+  "dma": {
+    "base": "0x40400000",
+    "length_bits": 23
+  },
+  "gpio": {
+    "base": "0x41200000",
+    "reset_bit": 0,
+    "comment": "v2 block design (STREAM_RESET=gpio): bit 0 low resets the core (rst_ni) and both AXI-Stream FIFOs (flushes_stream); the register file stays (AXI reset)",
+    "flushes_stream": true
+  },
+  "irq": {
+    "f2p_bit": 2,
+    "comment": "irq_o -> xlconcat In2 -> IRQ_F2P[2] = GIC SPI 63, level high"
+  },
+  "timeouts": {
+    "batch_s": 120,
+    "dma_us": 200000
+  },
+  "defects": [],
+  "defects_comment": "v2 fixes every defect of the audit (A.1-A.13) and of the board (N1-N5): every test tagged with a defect must give bug-not-reproduced, every other test pass. A failure is a bug of v2 to report.",
+  "risk_regions": [],
+  "expect": {
+    "comment": "Exceptions to the defects rule. A.12 is a defect of the v1 library, not of the hardware: the v2 ISA allows SIM with RD = RS1 and defines that the result word overwrites word 0 of the query (docs/register-map.md, WRITE_SAME_SCRATCHPAD; docs/verification.md, test_bug_A12_sim_rd_aliases_rs1). The diagnostic c shows exactly that, which is its 'bug-confirmed' signature.",
+    "c_sim_rd_eq_rs1": [
+      "bug-confirmed"
+    ]
+  }
+}

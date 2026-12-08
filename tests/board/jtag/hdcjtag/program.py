@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-EXEC_VERSION = 2
+EXEC_VERSION = 3
 MBOX_ADDR = 0x00100000
 MB_WORDS = 32
 MAGIC_IN = 0x48444358
@@ -34,6 +34,7 @@ EXC_NAMES = {1: "undefined", 2: "svc", 3: "prefetch-abort", 4: "data-abort", 5: 
 
 OP_END, OP_WR, OP_RD, OP_POLL, OP_DELAY_US, OP_TS, OP_MARK, OP_SEQ = range(8)
 OP_RDBLK, OP_FILL, OP_COPY, OP_DELAY_TICKS, OP_WRBLK, OP_LDM, OP_STM = 8, 9, 10, 11, 12, 13, 14
+OP_WRN = 15
 SEQ_MAX = 256
 
 SEQ_WR, SEQ_RD, SEQ_TS = 0, 1, 2
@@ -148,6 +149,12 @@ class Program:
         if len(vals) not in (2, 4, 8):
             raise ValueError("stm of 2, 4 or 8 words")
         self._emit(OP_STM, addr, *[int(v) & 0xFFFFFFFF for v in vals], sub=len(vals))
+
+    def wrn(self, addr: int, val: int, size: int) -> None:
+        """A store of ``size`` (1 or 2) bytes: WSTRB is not 0b1111 on the AXI port."""
+        if size not in (1, 2):
+            raise ValueError("wrn of 1 or 2 bytes")
+        self._emit(OP_WRN, addr, val & 0xFFFFFFFF, sub=size)
 
     def end(self) -> None:
         self._emit(OP_END)

@@ -72,7 +72,8 @@ class T:
         """Issue without a reset before (HVSIZE/HVCLASS as given)."""
         self.a.set("HVSIZE", hvsize)
         if hvclass:
-            self.a.set("HVCLASS", hvclass)
+            # hvclass is the class block in bytes (v1); the v2 driver turns it into a count
+            self.a.set("HVCLASS", self.a.hvclass_value(hvsize, hvclass))
         self.a.issue(op, rd, rs1, rs2)
         self.p.delay_us(settle if settle is not None else self.a.settle_us(op, hvsize, hvclass))
 
@@ -809,12 +810,15 @@ def a8_axi_lite(ctx: Context) -> None:
     base = ctx.cfg.accel["base"]
     vals = [0x11111111 * (i + 1) for i in range(8)]
     regs = ["HVSIZE", "HVTYPE", "RS1", "RS2", "RD", "HVCLASS", "HDC_REQ", "RSIZE"]
+    regmap = ctx.cfg.accel["regs"]
     for name, v in zip(regs, vals):
-        t.a.set(name, v)
+        if name in regmap:          # v2: HVTYPE and HDC_REQ are reserved (a write is SLVERR)
+            t.a.set(name, v)
     single = [t.p.rd(base + 4 * i) for i in range(8)]
     bursts = [t.p.ldm(base, 8) for _ in range(20)] + [t.p.ldm(base + 0x20, 4) for _ in range(20)]
-    t.p.stm(base + 0x18, [0xAAAA0001, 0xAAAA0002])   # HVCLASS, HDC_REQ via one burst
-    after_stm = t.p.rdblk(base + 0x18, 2)
+    pair = 0x18 if "HDC_REQ" in regmap else 0x20     # two writable words in a row
+    t.p.stm(base + pair, [0xAAAA0001, 0xAAAA0002])   # v1 HVCLASS, HDC_REQ; v2 RSIZE, WSIZE
+    after_stm = t.p.rdblk(base + pair, 2)
     t.a.set("HVSIZE", HV)
     r = t.run("A8_axi_lite")
     if r is None:
@@ -1064,6 +1068,7 @@ def as3_sim_during_memld(ctx: Context) -> None:
     rng = ctx.rng
     h = 32768                     # 512 rows: about 5.6 us, certainly longer than the issue
     trials = max(2, ctx.n(5))
+    status_build = ctx.new()[1].status_offset() is not None
     variants = ("sim_alone", "sim_then_memld_same_bank", "memld_then_sim_same_bank",
                 "no_data_all_writes", "no_data_wsize_only", "no_data_rs1_only",
                 "no_data_instr_only", "sim_then_memld_other_bank")
@@ -1099,7 +1104,12 @@ def as3_sim_during_memld(ctx: Context) -> None:
                      "no_data_rs1_only": [w_rs1], "no_data_instr_only": [w_instr]}.get(
                          variant, [w_wsize, w_rs1, w_instr])
             if variant == "memld_then_sim_same_bank":
-                t.p.seq(extra + sim)
+                if status_build:     # one instruction at a time: let the MEMLD end first
+                    t.p.seq(extra)
+                    t.p.poll(ctx.cfg.accel["base"] + t.a.status_offset(), 1, 0, 1000)
+                    t.p.seq(sim)
+                else:
+                    t.p.seq(extra + sim)
             else:
                 t.p.seq(sim + extra)
             t.p.delay_us(300)
@@ -1110,9 +1120,13 @@ def as3_sim_during_memld(ctx: Context) -> None:
             if r is None:
                 return
             got_load = gather(r, sl)
+            loaded = bool(np.array_equal(got_load, pkt))
+            untouched = bool(np.all(got_load == SENT))
+            # a build with STATUS rejects the MEMLD written while the SIM runs (one instruction
+            # at a time): its target stays untouched, which is correct too
+            refused_ok = status_build and variant.startswith("sim_then_memld") and untouched
             res[variant].append((int(gather(r, sc)[0]) - d,
-                                 bool(np.array_equal(got_load, pkt)) if with_data
-                                 else bool(np.all(got_load == SENT))))
+                                 (loaded or refused_ok) if with_data else untouched))
     err = {k: [e for e, _ in v] for k, v in res.items()}
     ctl = all(e == 0 for e in err["sim_alone"]) and all(e == 0 for e in
                                                         err["memld_then_sim_same_bank"])

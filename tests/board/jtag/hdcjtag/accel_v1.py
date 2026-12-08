@@ -151,7 +151,10 @@ class V1:
         self.rx_ptr = 0
         self.dma_us = cfg.timeouts.get("dma_us", 200000)
         self._nstore = 0
-        self.proto = make_protocol(cfg.protocol)
+        self.proto = self.make_protocol(cfg.protocol)
+
+    def make_protocol(self, spec: Dict):
+        return make_protocol(spec)
 
     # -- addresses ---------------------------------------------------------------------------
     def spm(self, bank: int, offset: int = 0) -> int:
@@ -365,13 +368,20 @@ class V1:
             rows = rows * 3
         return 5 + int(rows * 5 / 90.0) + 1
 
+    def hvclass_value(self, hvsize: int, hvclass: int = 0, classes: Optional[int] = None) -> int:
+        """Value of HVCLASS for a SEARCH: v1 takes the bytes of the class block. ``classes``
+        (a count) or ``hvclass`` (bytes, the v1 convention of the suites) may be given."""
+        return classes * hvsize if classes is not None else hvclass
+
     def execute(self, op: str, rd: int, rs1: int, rs2: int, hvsize: int, hvclass: int = 0,
-                settle_us: Optional[int] = None) -> None:
+                settle_us: Optional[int] = None, classes: Optional[int] = None) -> None:
         """One instruction under the protocol: its preamble (v1: guard if needed, GPIO reset),
-        HVSIZE (and HVCLASS), the issue, its wait (v1: settle delay)."""
+        HVSIZE (and HVCLASS), the issue, its wait (v1: settle delay). For SEARCH, ``hvclass`` is
+        the class block in bytes (v1 register) or ``classes`` the number of classes."""
         self.proto.pre_instr(self, op)
         self.set("HVSIZE", hvsize)
         if op == "SEARCH":
+            hvclass = self.hvclass_value(hvsize, hvclass, classes)
             self.set("HVCLASS", hvclass)
         self.issue(op, rd, rs1, rs2)
         self.proto.wait_instr(self, op, hvsize, hvclass, settle_us)

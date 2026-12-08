@@ -16,7 +16,7 @@
 #ifndef HDC_EXECUTOR_H
 #define HDC_EXECUTOR_H
 
-#define EXEC_VERSION 2u
+#define EXEC_VERSION 3u
 
 #define MBOX_ADDR 0x00100000u /* mailbox, 256 bytes, in DDR */
 
@@ -85,6 +85,8 @@
 #define OP_LDM 0x0Du      /* addr; sub = 2, 4 or 8: one LDM of sub words -> sub vals
                            * (a multi-beat read burst on the AXI port) */
 #define OP_STM 0x0Eu      /* addr; sub = 2, 4 or 8, then sub vals: one STM */
+#define OP_WRN 0x0Fu      /* addr val; sub = 1 (STRB) or 2 (STRH): a store narrower than a
+                           * word (WSTRB not 0b1111 on the AXI port) of the low bits of val */
 
 #define SEQ_MAX 256u
 

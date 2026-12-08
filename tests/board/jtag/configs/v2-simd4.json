@@ -1,0 +1,11 @@
+{
+  "extends": "v2.json",
+  "name": "v2-simd4",
+  "description": "v2 RTL at SIMD 4, CB 16, AW 16, SPM_NUM 4, profile v2, FCLK0 90.909 MHz; bitstream from P5.5 (make -C fpga/zybo-z7-20 all RTL=rtl SIMD=4)",
+  "xsa": "build/fpga/rtl-simd4-cb16-aw16/hdc_zybo.xsa",
+  "accel": {
+    "generics": {
+      "SIMD": 4
+    }
+  }
+}

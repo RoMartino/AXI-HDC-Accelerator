@@ -62,6 +62,11 @@ class Tally:
         self.batches = 0
         self.errors = []                  # type: List[str]
         self.stray = []                   # type: List[str]
+        # builds with STATUS (v2): instructions whose outcome (done, EXC_*, rejected, PERF
+        # growth, overflow) differs from the prediction, per (op, hvsize)
+        self.instr = defaultdict(list)    # (op, hvsize) -> [problems]
+        self.instr_checked = 0
+        self.perf_checked = 0
 
     def add(self, op: str, h: int, ok: bool, desc: Dict) -> None:
         self.cases[(op, h)] += 1
@@ -92,10 +97,29 @@ def run_batch(ctx: Context, t: Tally, op: str, h: int, a, prog, xs: List, dst: i
     if bad:
         t.errors.append("%s h=%d: transfer %s" % (op, h, bad))
         return
+    check_instructions(t, a, r, op, h)
     got = gather(r, st)
     if span > used and not np.all(got[used // 4:] == SENT):
         t.stray.append("%s h=%d: row after the last slot overwritten" % (op, h))
     check(got[:used // 4])
+
+
+def check_instructions(t: Tally, a, r, op: str, h: int) -> None:
+    """v2 driver: every instruction of the batch ended as hdcref.isa predicts (done, no
+    rejected), with the PERF_* growth of the cycle formula and the expected overflow flag."""
+    if not hasattr(a, "problems"):
+        return
+    for ins in a.log:
+        t.instr_checked += 1
+        t.perf_checked += ins.perf_prev is not None
+        for pr in a.problems(r, ins):
+            key = (ins.op, h) if ins.op in ("BIND", "BUNDLE", "CLIP", "PERM", "SIM",
+                                            "SEARCH") else (op, h)
+            t.instr[key].append("%s: %s" % (ins.label(), pr))
+
+
+def row_bytes(ctx: Context) -> int:
+    return 4 * ctx.cfg.generics["SIMD"]
 
 
 def batch_bind_sim(ctx: Context, op: str, h: int, n: int, t: Tally) -> None:
@@ -153,7 +177,10 @@ def batch_bundle(ctx: Context, h: int, n: int, t: Tally) -> None:
     xs = bulk_load(a, s1 * BANK, ACC.reshape(-1)) + bulk_load(a, s2 * BANK, HV.reshape(-1))
     xs += fill_sentinel(a, dst * BANK, BANK)
     for i in range(slots):
-        a.execute("BUNDLE", dst * BANK + i * c, s1 * BANK + i * c, s2 * BANK + int(p2[i]) * h, h)
+        ins = a.execute("BUNDLE", dst * BANK + i * c, s1 * BANK + i * c,
+                        s2 * BANK + int(p2[i]) * h, h)
+        if ins is not None:                  # v2: STATUS.overflow must say whether one wraps
+            ins.overflow = bool(ops.bundle(ACC[i], HV[p2[i]], cb, ctx.cfg.layout)[1])
 
     def check(got):
         for i in range(slots):
@@ -210,9 +237,12 @@ def batch_perm(ctx: Context, h: int, n: int, t: Tally) -> None:
     s1, s2, dst = _banks(rng)
     slots = min(n, (BANK - 64) // h)
     w = h // 4
-    R = h // 64
+    R = h // row_bytes(ctx)
     X = rand_words(rng, slots * w).reshape(slots, w)
-    ks = [int(rng.integers(0, R)) for _ in range(slots)]
+    # k >= R is legal (k mod R) unless the build declares the v1 defect A.7
+    wide = "A7.k_ge_r" not in ctx.cfg.defects
+    ks = [int(rng.integers(0, R)) if not wide or rng.random() < 0.6 else
+          int(rng.integers(0, 2**32)) for _ in range(slots)]
     xs = bulk_load(a, s1 * BANK, X.reshape(-1))
     xs += fill_sentinel(a, dst * BANK, BANK)
     for i in range(slots):
@@ -303,6 +333,7 @@ def batch_memld_memstr(ctx: Context, n: int, t: Tally) -> None:
     if r is None or not r.ok:
         t.errors.append("MEMLD/MEMSTR: %s" % (ctx.last_hang if r is None else r.describe()))
         return
+    check_instructions(t, a, r, "MEMLD+MEMSTR", 0)
     for bank, off, size, order, data, lx, sx in cases:
         key = 64 if size == 64 else (1024 if size <= 1024 else 65472)
         okx = lx.ok(r) and sx.ok(r)
@@ -316,17 +347,27 @@ SIZES_HV = [64, 128, 192, 256, 384, 512, 1024, 2048, 4096]
 SIZES_CNT = [64, 128, 256, 512, 1024, 2048, 4096]
 
 
+def sizes(ctx: Context, base: List[int]) -> List[int]:
+    """The sizes of the plan plus 1, 2 and 3 rows of the build (SIMD < 16: rows below 64 B)."""
+    row = row_bytes(ctx)
+    return sorted({h for h in base + [row, 2 * row, 3 * row] if h % row == 0})
+
+
 def record_row(ctx: Context, t: Tally, op: str, h: int) -> Tuple[int, bool]:
     """One verdict per (operation, HVSIZE); returns (failures, in a declared region)."""
     cases, fails = t.cases[(op, h)], t.fails[(op, h)]
     reg = region_for(ctx, op, h)
     head = "%d/%d cases exact (D=%d)" % (cases - len(fails), cases, 8 * h)
+    ibad = t.instr.get((op, h), [])
+    if ibad:
+        head += "; %d instructions not as predicted (STATUS/EXC/PERF): %s" % (len(ibad), ibad[0])
     if reg is None:
-        ctx.record("%s_h%d" % (op.lower(), h), "pass" if cases and not fails else "fail", head,
+        ctx.record("%s_h%d" % (op.lower(), h), "pass" if cases and not fails and not ibad
+                   else "fail", head,
                    hypothesis="%s matches hdcref (layout %s)" % (op, ctx.cfg.layout),
                    details={"op": op, "hvsize": h, "cases": cases, "failures": len(fails),
-                            "first_failures": fails[:5]})
-        return len(fails), False
+                            "first_failures": fails[:5], "instruction_problems": ibad[:5]})
+        return len(fails) + len(ibad), False
     sig = SIGNATURES[reg["defect"]]
     with_sig = sum(1 for f in fails if sig(f))
     if with_sig < len(fails):
@@ -354,10 +395,10 @@ def run(ctx: Context) -> None:
     per_op = ctx.n(2000)
     plan = []
     for op in ("BIND", "SIM", "PERM", "SEARCH"):
-        for h in SIZES_HV:
+        for h in sizes(ctx, SIZES_HV):
             plan.append((op, h, max(8, per_op // len(SIZES_HV))))
     for op in ("BUNDLE", "CLIP"):
-        for h in SIZES_CNT:
+        for h in sizes(ctx, SIZES_CNT):
             plan.append((op, h, max(4, per_op // len(SIZES_CNT))))
     outside = inside = cases_in = 0
     for op, h, total in plan:
@@ -395,10 +436,15 @@ def run(ctx: Context) -> None:
                    hypothesis="HVMEMLD then HVMEMSTR returns the data",
                    details={"first_failures": t.fails[key][:5]})
     total = sum(t.cases.values())
-    ok = outside == 0 and not t.errors and not t.stray
+    ninstr = sum(len(v) for v in t.instr.values())
+    ok = outside == 0 and not t.errors and not t.stray and ninstr == 0
     ctx.record("regression_total", "pass" if ok else "fail",
                "%d cases in %d batches: %d mismatches outside the declared regions (%d cases); "
-               "%d inside them (%d cases); %d batch/transfer errors; %d stray writes" % (
+               "%d inside them (%d cases); %d batch/transfer errors; %d stray writes%s" % (
                    total, t.batches, outside, total - cases_in, inside, cases_in,
-                   len(t.errors), len(t.stray)),
-               details={"errors": t.errors[:10], "stray": t.stray[:10]})
+                   len(t.errors), len(t.stray),
+                   "; %d instructions checked against STATUS/EXC_CODE/EXC_INFO (%d PERF growths "
+                   "against the cycle formula): %d not as predicted" % (
+                       t.instr_checked, t.perf_checked, ninstr) if t.instr_checked else ""),
+               details={"errors": t.errors[:10], "stray": t.stray[:10],
+                        "instruction_problems": [x for v in t.instr.values() for x in v][:10]})

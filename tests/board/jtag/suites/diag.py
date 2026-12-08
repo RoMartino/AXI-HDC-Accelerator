@@ -40,7 +40,7 @@ def fresh(a) -> None:
 def diag_a_clock(ctx: Context) -> None:
     b = ctx.board
     fclk = b.fclk0_hz
-    expected = ctx.cfg.fclk0.get("expected_hz") or 90909090
+    expected = ctx.cfg.fclk0.get("expected_hz")     # no default: a configuration must say it
     # global timer against the host clock: read the timer through the debug port 3 s apart
     from hdcjtag.board import Board  # noqa: F401  (for the type only)
     prog, a = ctx.new()
@@ -53,7 +53,7 @@ def diag_a_clock(ctx: Context) -> None:
         hi = b.mrd(0xF8F00204)
         h1 = time.monotonic()
         samples.append(((h0 + h1) / 2, (hi << 32) | lo, h1 - h0))
-        time.sleep(3.0)
+        getattr(b, "host_sleep", time.sleep)(3.0)
     timer_vs_host = (samples[1][1] - samples[0][1]) / b.timer_hz / (samples[1][0] - samples[0][0])
     wall = samples[1][0] - samples[0][0]
     over = max(s[2] for s in samples)
@@ -71,19 +71,19 @@ def diag_a_clock(ctx: Context) -> None:
     r2 = ctx.run(prog)
     mm2s_us = (r2.ts(t_b) - r2.ts(t_a)) / b.timer_hz * 1e6 if r2 else None
     bytes_per_cycle = a.max_xfer / (mm2s_us * 1e-6 * fclk) if mm2s_us else None
-    ok = abs(fclk - expected) / expected < 0.005
+    ok = expected is not None and abs(fclk - expected) / expected < 0.005
     ctx.record("a_clock", "pass" if ok else "fail",
                "FCLK0 = %.3f MHz from SLCR (FPGA0_CLK_CTRL %s), expected %s MHz "
                "(lib/inc/config.hpp of v1 assumes 110 MHz: audit B.M7); global timer/host clock "
-               "= %.4f; MM2S 65472 B in %.1f us = %.2f B per FCLK0 cycle (at most 8)"
+               "= %.4f; MM2S %d B in %.1f us = %.2f B per FCLK0 cycle (at most 8)"
                % (fclk / 1e6, b.info["fpga0_clk_ctrl"],
                   "%.3f" % (expected / 1e6) if expected else "? (fclk0.expected_hz not set)",
-                  timer_vs_host,
+                  timer_vs_host, a.max_xfer,
                   mm2s_us or -1, bytes_per_cycle or -1),
                hypothesis="the PS programs FCLK0 as the configuration expects (fclk0.expected_hz)",
                details={"fclk0_hz": fclk, "expected_hz": expected, "timer_hz": b.timer_hz,
                         "timer_vs_host": timer_vs_host, "host_wall_s": wall, "overhead_s": over,
-                        "mm2s_65472_us": mm2s_us, "bytes_per_fclk_cycle": bytes_per_cycle,
+                        "mm2s_us": mm2s_us, "mm2s_bytes": a.max_xfer, "bytes_per_fclk_cycle": bytes_per_cycle,
                         "mm2s": x.describe(r2) if r2 else None})
 
 
@@ -326,19 +326,29 @@ def diag_f_memstr_backpressure(ctx: Context) -> None:
     c1a = a.store(spm(A), rows * 64)                          # C1: S2MM first
     c2 = a.store(spm(A), 768 * 64, order="driver")            # C2: driver order, 48 KiB
     c3 = a.store(spm(B), rows * 64, order="driver")           # C3: driver order, 65472 B
-    # stress: two 48 KiB stores queued before any S2MM
-    a.gpio_reset()
-    a.memstr_issue(spm(A), 768 * 64)
+    # stress: two stores queued before any S2MM, the second one under back-pressure. V9: 48 KiB
+    # each into the 64-KiB FIFO, GPIO reset before each. v2 block design (the GPIO reset
+    # empties the FIFOs, gpio.flushes_stream): no reset, each store 3/4 of the FIFO, the second
+    # one written when the first has ended (STATUS.busy = 0; one instruction at a time)
+    flush = bool(ctx.cfg.gpio.get("flushes_stream"))
+    fifo_rows = ctx.cfg.generics["FIFO_BEATS"] * 4 * ctx.cfg.generics["SIMD"] // 64
+    srows = min(768, fifo_rows * 3 // 4) if flush else 768
+    if not flush:
+        a.gpio_reset()
+    a.memstr_issue(spm(A), srows * 64)
     prog.delay_us(100)
-    a.gpio_reset()
-    a.memstr_issue(spm(B), 768 * 64)
+    if flush:
+        prog.poll(a.reg("STATUS"), 1, 0, 2000)
+    else:
+        a.gpio_reset()
+    a.memstr_issue(spm(B), srows * 64)
     prog.delay_us(100)
-    d1, n1 = a.rx_alloc(768 * 64)
-    a.s2mm_start(d1, 768 * 64)
+    d1, n1 = a.rx_alloc(srows * 64)
+    a.s2mm_start(d1, srows * 64)
     x1 = a.s2mm_wait()
     x1.name = n1
-    d2, n2 = a.rx_alloc(768 * 64)
-    a.s2mm_start(d2, 768 * 64)
+    d2, n2 = a.rx_alloc(srows * 64)
+    a.s2mm_start(d2, srows * 64)
     x2 = a.s2mm_wait()
     x2.name = n2
     a.gpio_reset()
@@ -367,10 +377,11 @@ def diag_f_memstr_backpressure(ctx: Context) -> None:
     else:
         verdict = "inconclusive"
     ctx.record("f_memstr_backpressure", verdict,
-               "C1/C2/C3 wrong beats %s/%s/%s; stress packet 1: %s wrong; packet 2: %s wrong, "
-               "first at beat %s (FIFO estimate %s), row deltas %s" % (
+               "C1/C2/C3 wrong beats %s/%s/%s; stress (2 x %d B queued): packet 1: %s wrong; "
+               "packet 2: %s wrong, first at beat %s (FIFO estimate %s), row deltas %s" % (
                    res["C1"].get("wrong_beats"), res["C2"].get("wrong_beats"),
-                   res["C3"].get("wrong_beats"), res.get("stress_1", {}).get("wrong_beats"),
+                   res["C3"].get("wrong_beats"), srows * 64,
+                   res.get("stress_1", {}).get("wrong_beats"),
                    s2.get("wrong_beats"), s2.get("first_wrong"),
                    768 + s2["first_wrong"] if s2.get("first_wrong") is not None else None,
                    s2.get("row_deltas")),
@@ -404,7 +415,9 @@ def diag_g_back_to_back(ctx: Context) -> None:
                   (P.SEQ_WR, R("RS2"), spm(C)), (P.SEQ_WR, R("INSTR"), ctx.cfg.op("BUNDLE"))]
         bind = [(P.SEQ_WR, R("RD"), spm(C, 0x8000)), (P.SEQ_WR, R("RS1"), spm(A)),
                 (P.SEQ_WR, R("RS2"), spm(B)), (P.SEQ_WR, R("INSTR"), ctx.cfg.op("BIND"))]
-        drv = [(P.SEQ_WR, R("INTERRUPT"), 2), (P.SEQ_WR, R("INTERRUPT"), 1)]
+        # the v1 driver clears INTERRUPT after every instruction; v2 has no such register
+        drv = [(P.SEQ_WR, R("INTERRUPT"), 2), (P.SEQ_WR, R("INTERRUPT"), 1)] \
+            if "INTERRUPT" in ctx.cfg.accel["regs"] else []
         if kind == "control":
             prog.seq(bundle + drv)
             prog.delay_us(a.settle_us("BUNDLE", h))
@@ -414,6 +427,7 @@ def diag_g_back_to_back(ctx: Context) -> None:
         else:
             h_seq = prog.seq([(P.SEQ_TS, 0, 0)] + bundle + bind + [(P.SEQ_TS, 0, 0)])
         prog.delay_us(a.settle_us("BUNDLE", h) * 2)
+        st = a.status_read()           # v2: was the BIND rejected (STATUS.rejected)?
         s_cnt = bulk_store(a, spm(D), cw * 4)
         s_bind = a.store(spm(C, 0x8000), h)
         s_c = bulk_store(a, spm(C), cw * 4)
@@ -424,6 +438,8 @@ def diag_g_back_to_back(ctx: Context) -> None:
         seq = r[h_seq]
         return {"bind_ok": bool(np.array_equal(g_bind, ops.bind(av, bv))),
                 "bind_untouched": bool(np.all(g_bind == SENT)),
+                "rejected": bool(a.decode_status(r, st).get("rejected")) if st is not None
+                else None,
                 "bundle_ok": bool(np.array_equal(g_cnt, ref_bundle(cnt, x, cb, ctx.cfg.layout))),
                 "spm_c_intact": bool(np.array_equal(g_c, creg)),
                 "issue_ns": float((int(seq[-1]) - int(seq[0])) / ctx.board.timer_hz * 1e9)}
@@ -433,6 +449,8 @@ def diag_g_back_to_back(ctx: Context) -> None:
             return v["error"]
         if v["bind_ok"] and v["bundle_ok"] and v["spm_c_intact"]:
             return "both correct"
+        if v.get("rejected") and v["bind_untouched"] and v["bundle_ok"] and v["spm_c_intact"]:
+            return "bundle ok, bind REJECTED (STATUS.rejected)"
         s = "bind ok" if v["bind_ok"] else ("bind DROPPED" if v["bind_untouched"] else "bind WRONG")
         s += ", bundle ok" if v["bundle_ok"] else ", bundle WRONG"
         if not v["spm_c_intact"]:
@@ -440,7 +458,11 @@ def diag_g_back_to_back(ctx: Context) -> None:
         return s
 
     def good(v):
-        return v.get("bind_ok") and v.get("bundle_ok") and v.get("spm_c_intact")
+        """Both correct; or (a build with STATUS) the BUNDLE correct and the BIND written
+        while it ran rejected with STATUS.rejected and nothing written."""
+        if not (v.get("bundle_ok") and v.get("spm_c_intact")):
+            return False
+        return v.get("bind_ok") or (v.get("rejected") is True and v.get("bind_untouched"))
 
     v0 = variant("control", HV)
     v1 = variant("driver", HV)
