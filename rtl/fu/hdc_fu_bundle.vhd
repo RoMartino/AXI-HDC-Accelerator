@@ -5,7 +5,9 @@
 -- matching bit of the hypervector row (b_i), modulo 2**CB.
 --
 -- One hypervector row feeds CB consecutive counter rows: in step p (0 .. CB-1) counter k of
--- lane i takes bit p*CN*SIMD + i*CN + k of the hypervector row, CN = 32/CB counters per word.
+-- lane i takes bit p*CN*SIMD + i*CN + k of the hypervector row, CN = 32/CB counters per word:
+-- a CB:1 multiplexer per counter, driven by the step counter (P10; until P10 an integer bit
+-- offset per lane, which synthesis turned into a multiplexer over the whole row).
 -- The step counter restarts at 0 with every instruction (start_i, P4.2.4; v1 cleared it only
 -- with the reset, audit A.6); the sequencer counts the counter rows itself to step RS2.
 --
@@ -58,8 +60,9 @@ architecture rtl of hdc_fu_bundle is
   signal hv            : std_logic_vector(32*SIMD-1 downto 0);  -- hypervector operand
   signal counters_reg  : std_logic_vector(SIMD*CN*COUNTER_BITS-1 downto 0) := (others => '0');
   signal counters_next : std_logic_vector(SIMD*CN*COUNTER_BITS-1 downto 0) := (others => '0');
-  signal offset        : array_2d_int(SIMD-1 downto 0);        -- = CN*i + CN*SIMD*phase
-  signal phase         : integer := 0;
+  signal phase         : natural range 0 to COUNTER_BITS-1 := 0;
+  signal hv_bits       : std_logic_vector(SIMD*CN-1 downto 0);  -- bit of each counter (gated)
+  signal hv_bits_raw   : std_logic_vector(SIMD*CN-1 downto 0);  -- the same before the gate
   signal step          : boolean;
   signal valid_r       : std_logic := '0';
   signal wrap          : std_logic;                            -- a counter wraps in this step
@@ -73,6 +76,21 @@ begin
 
   step <= en_i = '1' and valid_i = '1';
 
+  -- The hypervector bit of each counter in this step: bit CN*SIMD*phase + CN*i + k of the row.
+  select_bits : process (all)
+  begin
+    hv_bits     <= (others => '0');
+    hv_bits_raw <= (others => '0');
+    for p in 0 to COUNTER_BITS-1 loop
+      if phase = p then
+        for j in 0 to SIMD*CN-1 loop
+          hv_bits(j)     <= hv(CN*SIMD*p + j);
+          hv_bits_raw(j) <= b_i(CN*SIMD*p + j);
+        end loop;
+      end if;
+    end loop;
+  end process;
+
   -- New counter values: the operand counter, plus one where the hypervector bit is set.
   adders : process (all)
     variable c : std_logic_vector(COUNTER_BITS-1 downto 0);
@@ -83,7 +101,7 @@ begin
         for k in 0 to CN-1 loop
           c := counters(32*i + COUNTER_BITS*(k+1) - 1 downto 32*i + COUNTER_BITS*k);
           counters_next((i*CN + k + 1)*COUNTER_BITS - 1 downto (i*CN + k)*COUNTER_BITS) <= c;
-          if hv(offset(i) + k) = '1' then
+          if hv_bits(i*CN + k) = '1' then
             counters_next((i*CN + k + 1)*COUNTER_BITS - 1 downto (i*CN + k)*COUNTER_BITS) <=
               std_logic_vector(unsigned(c) + 1);
           end if;
@@ -100,7 +118,7 @@ begin
     if step and sel_i = '1' then
       for i in 0 to SIMD-1 loop
         for k in 0 to CN-1 loop
-          if b_i(offset(i) + k) = '1' and
+          if hv_bits_raw(i*CN + k) = '1' and
              a_i(32*i + COUNTER_BITS*(k+1) - 1 downto 32*i + COUNTER_BITS*k) =
                (COUNTER_BITS-1 downto 0 => '1') then
             wrap <= '1';
@@ -129,30 +147,19 @@ begin
     end if;
   end process;
 
-  -- Step counter and bit offsets, restarted by every instruction.
+  -- Step counter, restarted by every instruction.
   phases : process (clk_i, rst_ni)
   begin
     if rst_ni = '0' then
       phase <= 0;
-      for i in 0 to SIMD-1 loop
-        offset(i) <= CN*i;
-      end loop;
     elsif rising_edge(clk_i) then
       if start_i = '1' then
         phase <= 0;
-        for i in 0 to SIMD-1 loop
-          offset(i) <= CN*i;
-        end loop;
       elsif step then
-        for i in 0 to SIMD-1 loop
-          offset(i) <= offset(i) + CN*SIMD;
-        end loop;
-        phase <= phase + 1;
         if phase = COUNTER_BITS - 1 then
           phase <= 0;
-          for i in 0 to SIMD-1 loop
-            offset(i) <= CN*i;
-          end loop;
+        else
+          phase <= phase + 1;
         end if;
       end if;
     end if;
