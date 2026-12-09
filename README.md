@@ -1,91 +1,98 @@
 # AXI HDC Accelerator
 
-An open-source FPGA accelerator for Hyperdimensional Computing (HDC) on Xilinx Zynq-7000 SoCs,
-controlled over AXI4-Lite and fed over AXI-Stream through an AXI DMA. The v2 rework aims to add
-a C++ library, an executable Python reference model and a scripted build flow for the Digilent
-Zybo Z7-20; these are being developed in separate work packages and are not all in the
-repository yet (see Status).
+An open-source FPGA accelerator for Hyperdimensional Computing (HDC) on Xilinx Zynq-7000 SoCs.
+It works on binary hypervectors (Binary Spatter Codes), is controlled over AXI4-Lite and is fed
+over AXI-Stream through an AXI DMA. The reference board is the Digilent Zybo Z7-20.
+
+![Internal architecture of the v2 accelerator](docs/img/architecture-v2.png)
+
+## Where to start
+
+| You want to... | Read |
+|---|---|
+| understand what changed from v1 and why, one section per change | [`docs/report/REPORT-v2.html`](docs/report/REPORT-v2.html) (open it in a browser) |
+| see how the RTL is organised | [`docs/microarchitecture.md`](docs/microarchitecture.md) |
+| program the accelerator (registers, instructions, errors) | [`docs/register-map.md`](docs/register-map.md) |
+| run the simulations | [`docs/verification.md`](docs/verification.md) |
+| build the bitstream for the Zybo | [`docs/hardware-build.md`](docs/hardware-build.md) |
+| test on a board over JTAG | [`docs/board-lab.md`](docs/board-lab.md) |
 
 ## Status
 
-This branch is the **v2.0.0 rework** of the project, in progress. Tag
-[`v1.0.0`](../../tree/v1.0.0) is the version that accompanies the publication cited
-[below](#related-publication). Sections marked *to be completed in v2.0.0* are placeholders:
-they are filled in only once the corresponding feature has been verified, and nothing in this
-README should be read as a verified claim until the section is complete.
+Branch `v2` is the rework of the project. Tag [`v1.0.0`](../../tree/v1.0.0) is the version that
+accompanies the publication cited [below](#related-publication). The v2 RTL in `rtl/` fixes the
+defects of v1 found by the audit and by tests on the board (the report lists every one) and keeps
+the BSC rules: bind is XOR, bundling is a majority over counters with the same bit order as
+clipping, permutation is a cyclic rotation, search returns the first minimum Hamming distance.
 
-| Configuration | Board | Status |
-|---|---|---|
-| (table of tested configurations: SIMD width, counter bits, clock, resources, results) | Zybo Z7-20 | to be completed in v2.0.0 |
+What has been checked, and where:
+
+| Check | Result |
+|---|---|
+| Simulation, SIMD {4, 8, 16, 32} x counter bits {4, 8, 16, 32} x address width {16, 20} | 4960 tests, 0 failed |
+| Zybo Z7-20, SIMD 4 / 8 / 16, counter bits 16, 90.909 MHz | all expected verdicts; Iris 90.0 %, equal to the Python model |
+| Zybo Z7-20, SIMD 4 / 8 / 16, counter bits 16, 100 MHz | same results; timing slack +0.504 / +0.416 / +0.100 ns |
+| xsim and post-synthesis netlist replay, 3 configurations | no differences |
+
+Not verified yet: Linux and the C++ library on the board with the v2 register map, SIMD 32 on
+silicon, more than one board, post-implementation simulation with delays. The SIMD 16 build has
+a small timing margin (+0.100 ns, set by the Xilinx DMA and interconnect, not by the accelerator).
 
 ## What it is
 
-The accelerator offloads the vector operations of HDC from the ARM processor of a Zynq SoC to
-programmable logic: binding, bundling with clipping, permutation, similarity (Hamming distance)
-and associative search over binary hypervectors, working on a local scratchpad memory. The
-processing system configures it through memory-mapped registers and moves hypervectors with an
-AXI DMA.
+The accelerator offloads the vector operations of HDC from the ARM processor to the programmable
+logic: bind, bundle with clip, permute, similarity (Hamming distance) and associative search,
+working on a local scratchpad memory. The processing system writes an instruction and its
+operands to registers, polls `STATUS` (or waits for the interrupt) and moves hypervectors with the
+AXI DMA. Parallelism (`SIMD`), counter width (`COUNTER_BITS`) and scratchpad size (`ADDR_WIDTH`,
+`SPM_NUM`) are generics.
 
-## Features
+## Repository layout
 
-The list below states the intended scope of v2.0.0; each item is checked against the test
-evidence before the release.
+```
+rtl/                  v2 VHDL-2008 sources: register file, issue, sequencer, functional units, memories
+sim/                  cocotb and xsim testbenches, lockstep bench against v1
+fpga/zybo-z7-20/      Vivado block design, constraints and build flow for the Zybo Z7-20
+ip/                   Vivado IP packaging script
+tests/board/jtag/     bare-metal board tests over JTAG (and a simulated board to test the tests)
+tests/vectors/        golden vectors shared by Python, C++ and RTL
+python/               hdcref: executable reference model of the accelerator
+sw/                   C++17 library, applications, examples
+datasets/             dataset preparation script and the Iris data
+scripts/              register-map generator, synthesis, board and release tools
+docs/                 documentation and the final report
+```
 
-* Operations: bind, bundle, clip, permute, similarity, search. *Exact semantics, with the
-  tests that prove them: to be completed in v2.0.0.*
-* Configurable parallelism (SIMD width), counter width and scratchpad address width. *Tested
-  combinations: to be completed in v2.0.0.*
-* AXI4-Lite register interface and AXI-Stream data path. *Register map: to be completed in
-  v2.0.0.*
-* C++17 library with a software backend and a hardware backend. *To be completed in v2.0.0.*
-* Python reference model (`hdcref`) and golden test vectors shared by Python, C++ and RTL.
-  *To be completed in v2.0.0.*
-* Example classification datasets with a reproducible preparation script
-  ([`datasets/`](datasets/README.md)).
+The register map is generated from one file, `rtl/regmap.yaml` (`scripts/gen_regmap.py`), into
+VHDL, C++, Python and the documentation.
+
+Legacy v1 directories, kept only until the migration is complete:
+`hdl/` (the v1 RTL, still used by the lockstep bench as the reference),
+`ip/HDC_ACCL_IP/`, `lib/`, `tb/`, `automation/`, `petalinux/`. New work does not go there.
 
 ## Quickstart
 
-*To be completed in v2.0.0.*
-
-1. Prebuilt images and bitstreams: *to be completed in v2.0.0.*
-2. Build from source (hardware flow, software library): *to be completed in v2.0.0.*
-3. Run a classification example on the board: *to be completed in v2.0.0.*
-
-What can be run today from a checkout: prepare the example datasets and run their tests.
-
 ```sh
+# simulation (GHDL 4 and cocotb): the fast suite, then the full v2 matrix
+make -C sim ci
+make -C sim -j3 matrix-v2 RTL=v2 CASES=1000
+
+# bitstream for the Zybo Z7-20 (Vivado 2022.1), SIMD 8, 90.909 MHz
+make -C fpga/zybo-z7-20 all SIMD=8 RTL=rtl
+# the same at 100 MHz (own build directory)
+make -C fpga/zybo-z7-20 all SIMD=8 RTL=rtl FCLK0_MHZ=100
+
+# board tests over JTAG (board connected, boot jumper on JTAG)
+tests/board/jtag/hdcboard.py all --config tests/board/jtag/configs/v2.json
+
+# example datasets
 python3 datasets/prepare.py iris
 python3 -m pytest datasets/tests
 ```
 
-## Repository layout
-
-Target layout of v2.0.0. Directories are added as the work packages land; legacy v1 directories
-(`hdl/`, `ip/HDC_ACCL_IP/`, `lib/`, `tb/`, `automation/`, `petalinux/`) remain only until the
-migration is complete and are not described here.
-
-```
-rtl/                  VHDL-2008 sources: register map, top level, AXI, core, functional units, memories
-sim/                  cocotb and xsim testbenches (unit, top level, wrappers)
-ip/                   Vivado IP packaging script
-fpga/zybo-z7-20/      Vivado block design, constraints and configurations for the Zybo Z7-20
-linux/                Linux image notes: SD layout, device tree, reserved memory
-sw/                   C++17 library: headers, sources, applications, examples, tests, CMake files
-python/               hdcref reference model and its tests
-datasets/             dataset preparation script, checksums, Iris data
-scripts/              register-map generator, board lab tools, release scripts
-tests/                golden vectors and board tests
-docs/                 documentation
-```
-
-## Documentation
-
-See the [documentation index](docs/README.md). Pages not yet written are marked as planned
-there. Contribution guidelines: [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Results
-
-*To be completed in v2.0.0.*
+See [`docs/verification.md`](docs/verification.md), [`docs/hardware-build.md`](docs/hardware-build.md)
+and [`docs/board-lab.md`](docs/board-lab.md) for options and prerequisites. Contribution
+guidelines: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
