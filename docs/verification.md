@@ -2,6 +2,11 @@
 <!-- Copyright (c) 2025-2026 Rocco Martino -->
 # Verification
 
+> **Since v2.0.0** the v1 RTL (`hdl/`), its unit tests (`sim/unit/<fu>/`, `sim/wrappers/`) and the
+> lockstep benches (`sim/lockstep/`) are no longer in the tree, and `make -C sim` runs the v2 RTL
+> only (`RTL=v2` is the default). The sections that use them are the record of how v2 was
+> verified against v1: they run from the tag `v1.0.0` (v1 alone) or from the commits they cite.
+
 **Status: draft (work packages P2 to P4.4).** This page describes the RTL simulation environment,
 what it shows about the v1 RTL in `hdl/` and about the v2 RTL in `rtl/` (sections 12 to 15: BSC
 algebra, control contract, configuration matrix, xsim). The sections on the C++ library and the

@@ -2,8 +2,8 @@
 
 `sw/` is a C++17 library for the v2 accelerator, five programs and an example. The same code
 runs in software (reference model), on a simulated accelerator (`--sim`, used by the tests) and
-on the Zybo Z7-20 under Linux (`--hw`). It replaces `lib/`, which drives the v1 register map and
-does not work on v2 hardware.
+on the Zybo Z7-20 under Linux (`--hw`). It replaces the v1 library `lib/` (tag `v1.0.0`), which
+drives the v1 register map and does not work on v2 hardware.
 
 ## Layers
 

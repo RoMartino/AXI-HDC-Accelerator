@@ -10,6 +10,7 @@ over AXI-Stream through an AXI DMA. The reference board is the Digilent Zybo Z7-
 
 | You want to... | Read |
 |---|---|
+| **use the accelerator on a Zybo Z7-20** without building anything: ready bitstreams, SD card files, programs | the [Releases](../../releases) page and [`docs/getting-started.md`](docs/getting-started.md) |
 | understand what changed from v1 and why, one section per change | [`docs/report/REPORT-v2.html`](docs/report/REPORT-v2.html) (open it in a browser) |
 | see how the RTL is organised | [`docs/microarchitecture.md`](docs/microarchitecture.md) |
 | program the accelerator (registers, instructions, errors) | [`docs/register-map.md`](docs/register-map.md) |
@@ -21,8 +22,10 @@ over AXI-Stream through an AXI DMA. The reference board is the Digilent Zybo Z7-
 
 ## Status
 
-Branch `v2` is the rework of the project. Tag [`v1.0.0`](../../tree/v1.0.0) is the version that
-accompanies the publication cited [below](#related-publication). The v2 RTL in `rtl/` fixes the
+This is version 2 of the accelerator (release `v2.0.0`). The first version (v1) is deprecated: it
+is no longer in the tree and stays at the tag [`v1.0.0`](../../tree/v1.0.0), the version that
+accompanies the publication cited [below](#related-publication); [`docs/migrating-from-v1.md`](docs/migrating-from-v1.md)
+lists what changed for its users. The v2 RTL in `rtl/` fixes the
 defects of v1 found by the audit and by tests on the board (the report lists every one) and keeps
 the BSC rules: bind is XOR, bundling is a majority over counters with the same bit order as
 clipping, permutation is a cyclic rotation, search returns the first minimum Hamming distance.
@@ -54,7 +57,7 @@ AXI DMA. Parallelism (`SIMD`), counter width (`COUNTER_BITS`) and scratchpad siz
 
 ```
 rtl/                  v2 VHDL-2008 sources: register file, issue, sequencer, functional units, memories
-sim/                  cocotb and xsim testbenches, lockstep bench against v1
+sim/                  cocotb and xsim testbenches
 fpga/zybo-z7-20/      Vivado block design, constraints and build flow for the Zybo Z7-20
 ip/                   Vivado IP packaging script
 tests/board/jtag/     bare-metal board tests over JTAG (and a simulated board to test the tests)
@@ -69,21 +72,29 @@ docs/                 documentation and the final report
 The register map is generated from one file, `rtl/regmap.yaml` (`scripts/gen_regmap.py`), into
 VHDL, C++, Python and the documentation.
 
-Legacy v1 directories, kept only until the migration is complete:
-`hdl/` (the v1 RTL, still used by the lockstep bench as the reference),
-`ip/HDC_ACCL_IP/`, `lib/`, `tb/`, `automation/`, `petalinux/`. New work does not go there.
+`petalinux/` holds the prebuilt PetaLinux 2022.1 boot files and root file system of the Zybo (the
+platform of the deployed V9 hardware, which v2 keeps); the FPGA flow uses its FSBL, U-Boot and
+device tree. Branches: `develop` for ongoing work, `main` for releases (see
+[CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Quickstart
 
+To run the accelerator on a board without building it, follow
+[`docs/getting-started.md`](docs/getting-started.md) with the files of the latest release. From the
+sources:
+
 ```sh
-# simulation (GHDL 4 and cocotb): the fast suite, then the full v2 matrix
+# simulation (GHDL 4 and cocotb): the fast suite, then the full matrix
 make -C sim ci
-make -C sim -j3 matrix-v2 RTL=v2 CASES=1000
+make -C sim -j3 matrix-v2 CASES=1000
 
 # bitstream for the Zybo Z7-20 (Vivado 2022.1), SIMD 8, 90.909 MHz
-make -C fpga/zybo-z7-20 all SIMD=8 RTL=rtl
+make -C fpga/zybo-z7-20 all SIMD=8
 # the same at 100 MHz (own build directory)
-make -C fpga/zybo-z7-20 all SIMD=8 RTL=rtl FCLK0_MHZ=100
+make -C fpga/zybo-z7-20 all SIMD=8 FCLK0_MHZ=100
+
+# C++ library and programs, on the PC and cross-compiled for the board (docs/software.md)
+cmake -S sw -B build/sw && cmake --build build/sw && ctest --test-dir build/sw
 
 # board tests over JTAG (board connected, boot jumper on JTAG)
 tests/board/jtag/hdcboard.py all --config tests/board/jtag/configs/v2.json

@@ -5,8 +5,9 @@
 How the Digilent Zybo Z7-20 (Zynq-7000 `xc7z020clg400-1`) is set up next to
 the PC, how it boots the prebuilt PetaLinux 2022.1 image in `petalinux/`, how
 the host talks to it, and how the hardware diagnostics are run. The tools live
-in `scripts/board/` (reusable for v2); the V1 diagnostics in
-`tests/board/v1_diagnostics/` (see its `README.md`).
+in `scripts/board/` (reusable for v2). The V1 diagnostics of section 8
+(`tests/board/v1_diagnostics/`) left the tree in v2.0.0 with the v1 accelerator; they are at the
+tag `v1.0.0`. For the v2 accelerator under Linux use `hdc-selftest` (`docs/software.md`).
 
 Everything that changes the host (network, SD card) is a script **you** run;
 the other tools are safe by default (dry runs unless `--yes`).
@@ -226,6 +227,8 @@ cycle recovers. A v2 with a different address map needs a device-tree overlay
 (`--dtbo`).
 
 ## 8. Running the V1 diagnostics
+
+*History: `tests/board/v1_diagnostics/` is at the tag `v1.0.0` (removed from the tree in v2.0.0).*
 
 ```sh
 tests/board/v1_diagnostics/collect.sh                    # cross-build, push, run as root, pull

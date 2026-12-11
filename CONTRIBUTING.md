@@ -3,8 +3,13 @@
 Thank you for your interest. This file explains how to build, test and submit changes.
 The repository language is English (code, comments, documentation, commit messages).
 
-Some build targets below belong to the v2.0.0 rework and are being added package by package;
-until a directory or target exists in your checkout, the corresponding step does not apply yet.
+## Branches and versions
+
+* `develop` is the working branch: changes and pull requests go there.
+* `main` holds the released versions; each release is a tag `vX.Y.Z` with its downloads on the
+  GitHub *Releases* page.
+* The first version of the accelerator (v1: `hdl/`, `lib/`) is at the tag `v1.0.0`; it is
+  deprecated and no longer in the tree.
 
 ## Layout
 
@@ -35,15 +40,16 @@ cmake -S sw -B build/sw -DCMAKE_BUILD_TYPE=Release
 cmake --build build/sw
 ctest --test-dir build/sw --output-on-failure
 
-# RTL unit and top-level simulations (cocotb + GHDL)
-make -C sim
+# RTL unit and top-level simulations (cocotb + GHDL): the CI-reduced suite
+make -C sim ci
 
-# Everything the CI runs
-make ci
+# FPGA flow, release and board tools (offline checks)
+python3 -m pytest fpga/zybo-z7-20/tests scripts/tests scripts/release/tests tests/board/jtag/tests
+
 ```
 
-A change is ready for review when the tests of the area you touched pass and `make ci` (once
-available) passes locally.
+A change is ready for review when the tests of the area you touched pass locally (there is no
+hosted CI yet).
 
 ## Coding style
 

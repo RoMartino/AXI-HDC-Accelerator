@@ -2,6 +2,9 @@
 <!-- Copyright (c) 2025-2026 Rocco Martino -->
 # Microarchitecture
 
+> **Since v2.0.0** the v1 RTL `hdl/` that sections 3, 4 and 6 describe and map is no longer in the
+> tree: it is at the tag `v1.0.0`. The v2 RTL is `rtl/`.
+
 **Status: P3 done (3 December 2026), review fixes 7 December 2026; P4.2 in progress (section
 11 lists the fixes so far, each with what it changed in the structure and the timing).** Up to
 P3 `rtl/` was the restructured RTL: one entity per file (section 2.2), with exactly the
