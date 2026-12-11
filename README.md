@@ -16,6 +16,7 @@ over AXI-Stream through an AXI DMA. The reference board is the Digilent Zybo Z7-
 | run the simulations | [`docs/verification.md`](docs/verification.md) |
 | build the bitstream for the Zybo | [`docs/hardware-build.md`](docs/hardware-build.md) |
 | test on a board over JTAG | [`docs/board-lab.md`](docs/board-lab.md) |
+| learn to use the accelerator, step by step, on the board | [`docs/tutorial/hdc_tutorial.py`](docs/tutorial/hdc_tutorial.py) (Python, in Italian, runs on the Zybo under Linux) |
 
 ## Status
 
