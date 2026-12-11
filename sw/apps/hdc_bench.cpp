@@ -43,9 +43,10 @@ int main(int argc, char** argv) {
     bool json = false;
     ArgParser p(
         "hdc-bench",
-        "Per operation: wall time of one call (driver, bus and accelerator: min, mean, max) and\n"
-        "the busy cycles from PERF_* with the time they take at --fclk-hz; then the bandwidth\n"
-        "of MEMLD and MEMSTR through the DMA for 64 B, 4 KiB and 64 KiB.");
+        "Per operation: wall time of one call (driver, bus and accelerator) as min, mean and\n"
+        "max over blocks of 16 calls, and the busy cycles from PERF_* with the time they take\n"
+        "at --fclk-hz; then the bandwidth of MEMLD and MEMSTR through the DMA for 64 B, 4 KiB\n"
+        "and 64 KiB (blocks of 4 transfers).");
     add_backend_options(p, choice);
     p.option("iterations", iterations, "N", "calls per operation (default 1000)");
     p.option("dim", dim, "D", "hypervector dimension (default 1024)");
@@ -71,6 +72,8 @@ int main(int argc, char** argv) {
     acc.load(A, w);
     acc.load(B, w);
     acc.load(D, std::vector<std::uint32_t>(static_cast<std::size_t>(hv) * cb / 4, 0u));
+    constexpr std::uint32_t kBlock = 16, kXferBlock = 4;
+    const std::uint32_t blocks = std::max(1u, iterations / kBlock);
     double clock_us = 0;
     {
       const auto c0 = std::chrono::steady_clock::now();
@@ -81,9 +84,11 @@ int main(int argc, char** argv) {
       std::cout << "{\"clock_read_us\":" << clock_us << "}\n";
     } else {
       std::cout << hw.to_string() << " (" << target_name(choice) << "), D=" << dim << ", "
-                << iterations << " calls per operation, cycle times at "
+                << blocks * kBlock << " calls per operation, cycle times at "
                 << static_cast<double>(fclk) / 1e6 << " MHz; one clock reading costs " << clock_us
                 << " us\n";
+      std::cout << "  per call, from blocks of " << kBlock << " calls (" << kXferBlock
+                << " transfers): min, mean and max over the blocks\n";
       std::cout << "  op        us/call min    mean     max   cycles  us(hw)  us(driver+bus)\n";
     }
     struct Op {
@@ -102,27 +107,25 @@ int main(int argc, char** argv) {
     for (const Op& op : ops) {
       op.run();  // warm-up: operand registers cached
       const hdc::PerfCounters before = hw.perf_counters ? acc.perf_counters() : hdc::PerfCounters{};
-      // mean from one timing of the whole loop (no clock read per call: on the Zynq-7000
-      // clock_gettime is a system call of about a microsecond); min and max from a second pass
-      // that times every call, minus the cost of one clock reading
-      const auto t_all = std::chrono::steady_clock::now();
-      for (std::uint32_t i = 0; i < iterations; ++i) op.run();
-      const double mean_us = us_since(t_all) / iterations;
+      // One method for min, mean and max: blocks of kBlock calls, one clock reading per block
+      // (on the Zynq-7000 clock_gettime is a system call of about a microsecond), its cost
+      // subtracted; the per-call time of a block is the block time / kBlock.
+      Stats s;
+      for (std::uint32_t blk = 0; blk < blocks; ++blk) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::uint32_t i = 0; i < kBlock; ++i) op.run();
+        s.add(std::max(0.0, us_since(t0) - clock_us) / kBlock);
+      }
+      const double mean_us = s.mean();
       double cycles = -1;
       if (hw.perf_counters) {
         const hdc::PerfCounters after = acc.perf_counters();
-        cycles = static_cast<double>(after.*(op.perf) - before.*(op.perf)) / iterations;
-      }
-      Stats s;
-      for (std::uint32_t i = 0; i < std::min(iterations, 1000u); ++i) {
-        const auto t0 = std::chrono::steady_clock::now();
-        op.run();
-        s.add(std::max(0.0, us_since(t0) - clock_us));
+        cycles = static_cast<double>(after.*(op.perf) - before.*(op.perf)) / (blocks * kBlock);
       }
       const double us_hw = cycles < 0 ? -1 : cycles * 1e6 / static_cast<double>(fclk);
       if (json) {
         std::cout << "{\"op\":\"" << op.name << "\",\"dim\":" << dim
-                  << ",\"iterations\":" << iterations << ",\"us_min\":" << s.min_us
+                  << ",\"iterations\":" << blocks * kBlock << ",\"us_min\":" << s.min_us
                   << ",\"us_mean\":" << mean_us << ",\"us_max\":" << s.max_us << ",\"cycles\":";
         if (cycles < 0)
           std::cout << "null,\"us_hw\":null";
@@ -147,15 +150,18 @@ int main(int argc, char** argv) {
       if (bytes > hw.bank_bytes() || bytes % hw.row_bytes() != 0) continue;
       std::vector<std::uint32_t> data(bytes / 4);
       for (auto& x : data) x = static_cast<std::uint32_t>(rng());
-      const std::uint32_t n = std::max(1u, std::min(iterations, bytes >= 65536 ? 100u : 1000u));
+      // the same method: blocks of kXferBlock transfers, per-transfer time = block time / size
+      const std::uint32_t nblk =
+          std::max(1u, std::min(iterations, bytes >= 65536 ? 100u : 1000u) / kXferBlock);
+      const std::uint32_t n = nblk * kXferBlock;
       Stats ld, st;
-      for (std::uint32_t i = 0; i < n; ++i) {
+      for (std::uint32_t blk = 0; blk < nblk; ++blk) {
         auto t0 = std::chrono::steady_clock::now();
-        acc.load(B, data);
-        ld.add(std::max(0.0, us_since(t0) - clock_us));
+        for (std::uint32_t i = 0; i < kXferBlock; ++i) acc.load(B, data);
+        ld.add(std::max(0.0, us_since(t0) - clock_us) / kXferBlock);
         t0 = std::chrono::steady_clock::now();
-        acc.store(B, data);
-        st.add(std::max(0.0, us_since(t0) - clock_us));
+        for (std::uint32_t i = 0; i < kXferBlock; ++i) acc.store(B, data);
+        st.add(std::max(0.0, us_since(t0) - clock_us) / kXferBlock);
       }
       for (int k = 0; k < 2; ++k) {
         const Stats& s = k == 0 ? ld : st;
