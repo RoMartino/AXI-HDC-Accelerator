@@ -57,6 +57,7 @@ SimAccelerator::SimAccelerator(hw::FakeBus& regs, const SimConfig& config)
   }
   banks_.assign(config.spm_num, std::vector<std::uint32_t>((1u << config.addr_width) / 4, 0));
   held_ = (config.gpio_initial & 1u) == 0;
+  faults_.busy_polls = config.busy_polls;
 
   // Generic handling of the map: reserved words read 0, writes to words without a writable field
   // are the SLVERR of the hardware (an exception here, so a driver bug cannot go unnoticed).

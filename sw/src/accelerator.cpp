@@ -246,10 +246,14 @@ struct Accelerator::Impl {
     regs().write32(r::status::kOffset, kSticky);
   }
 
-  void recover() {
-    log(LogLevel::Warning,
-        "recovering the stream path (DMA reset, GPIO reset, DMA reset); the scratchpad "
-        "contents are no longer reliable");
+  void recover(bool at_open = false) {
+    if (at_open) {
+      log(LogLevel::Info, "start-up: DMA reset, GPIO bit 0 low and high, DMA reset, soft reset");
+    } else {
+      log(LogLevel::Warning,
+          "recovering the stream path (DMA reset, GPIO reset, DMA reset); the scratchpad "
+          "contents are no longer reliable");
+    }
     try {
       dma->reset();
     } catch (const Error& e) {
@@ -501,7 +505,7 @@ Accelerator Accelerator::attach(hw::Platform platform, const AcceleratorOptions&
   impl->dma =
       std::make_unique<hw::AxiDma>(*impl->platform.dma, *impl->platform.clock, dopt, options.log);
   if (options.reset_on_open) {
-    impl->recover();
+    impl->recover(true);
   } else {
     const std::uint32_t st = impl->regs().read32(r::status::kOffset);
     if ((st & kSticky) != 0) impl->regs().write32(r::status::kOffset, st & kSticky);

@@ -120,8 +120,11 @@ std::uint32_t AxiDma::wait_for(DmaChannel ch, std::chrono::microseconds timeout)
   Channel& c = channel(ch);
   if (!c.in_flight)
     throw Error(Errc::Internal, std::string(r.name) + ": wait() without a started transfer");
-  const auto deadline = clock_.now() + timeout;
-  for (;;) {
+  // The clock is read only after a few polls: short transfers end before, and on the Zynq-7000
+  // a clock reading is a system call of about a microsecond (no vDSO for the global timer).
+  constexpr unsigned kPollsBeforeClock = 16;
+  std::chrono::nanoseconds deadline{0};
+  for (unsigned poll = 0;; ++poll) {
     const std::uint32_t sr = regs_.read32(r.sr);
     if ((sr & (kSrErrors | kSrErrIrq)) != 0) {
       c.in_flight = false;
@@ -138,7 +141,9 @@ std::uint32_t AxiDma::wait_for(DmaChannel ch, std::chrono::microseconds timeout)
       barrier_full();  // DMA completion before the CPU reads the buffer
       return ch == DmaChannel::S2mm ? regs_.read32(r.length) : c.requested;
     }
-    if (clock_.now() > deadline) {
+    if (poll == kPollsBeforeClock) {
+      deadline = clock_.now() + timeout;
+    } else if (poll > kPollsBeforeClock && clock_.now() > deadline) {
       c.in_flight = false;
       throw Error(Errc::Timeout, std::string(r.name) + ": transfer of " +
                                      std::to_string(c.requested) + " B did not complete within " +
