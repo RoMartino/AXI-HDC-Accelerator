@@ -84,6 +84,16 @@ TEST_SUITE("cli") {
     CHECK(hdc::testing::contains(
         hdc::testing::capture_error([&] { (void)hdc::app::accelerator_options(e); }).what(),
         "beyond 32-bit addressing"));
+    BackendChoice t;
+    t.timeout_us = 9223372036854775808ull;  // 2^63 us: overflowed std::chrono (review finding)
+    CHECK(hdc::testing::contains(
+        hdc::testing::capture_error([&] { (void)hdc::app::accelerator_options(t); }).what(),
+        "--timeout-us 9223372036854775808 outside"));
+    t.timeout_us = 0;
+    CHECK(hdc::testing::capture_error([&] { (void)hdc::app::accelerator_options(t); }).code() ==
+          hdc::Errc::InvalidArgument);
+    t.timeout_us = hdc::app::kMaxTimeoutUs;
+    CHECK(hdc::app::accelerator_options(t).timeout == std::chrono::hours(1));
     e.dma_buffers = "1";
     CHECK(hdc::testing::capture_error([&] { (void)hdc::app::accelerator_options(e); }).code() ==
           hdc::Errc::InvalidArgument);

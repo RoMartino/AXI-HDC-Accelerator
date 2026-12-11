@@ -184,7 +184,8 @@ void add_backend_options(ArgParser& p, BackendChoice& c) {
   p.flag("allow-system-ram", c.allow_system_ram,
          "accept DMA buffers in kernel RAM (/proc/iomem 'System RAM'): unsafe");
   p.flag("no-reset", c.no_reset, "do not reset the stream path and the core when opening");
-  p.option("timeout-us", c.timeout_us, "US", "bound of one instruction or transfer (default 1 s)");
+  p.option("timeout-us", c.timeout_us, "US",
+           "bound of one instruction or transfer (default 1 s, at most 1 h)");
   p.option("expect-simd", c.expect_simd, "N", "refuse an accelerator with another SIMD");
   p.option("expect-cb", c.expect_cb, "N", "refuse an accelerator with another COUNTER_BITS");
   p.option("expect-aw", c.expect_aw, "N", "refuse an accelerator with another ADDR_WIDTH");
@@ -203,7 +204,13 @@ std::string validate_choice(const BackendChoice& c) {
 AcceleratorOptions accelerator_options(const BackendChoice& c) {
   AcceleratorOptions o;
   o.max_dma_transfer_bytes = c.dma_max;
-  o.timeout = std::chrono::microseconds(c.timeout_us);
+  if (c.timeout_us == 0 ||
+      c.timeout_us > kMaxTimeoutUs) {  // beyond, steady_clock arithmetic overflows
+    throw Error(Errc::InvalidArgument, "--timeout-us " + std::to_string(c.timeout_us) +
+                                           " outside [1, " + std::to_string(kMaxTimeoutUs) +
+                                           "] (one hour)");
+  }
+  o.timeout = std::chrono::microseconds(static_cast<std::int64_t>(c.timeout_us));
   o.reset_on_open = !c.no_reset;
   if (c.expect_simd != 0) o.expect.simd = c.expect_simd;
   if (c.expect_cb != 0) o.expect.counter_bits = c.expect_cb;

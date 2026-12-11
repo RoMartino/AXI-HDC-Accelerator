@@ -513,6 +513,17 @@ Accelerator Accelerator::attach(hw::Platform platform, const AcceleratorOptions&
       platform.tx == nullptr || platform.rx == nullptr || platform.clock == nullptr) {
     throw Error(Errc::InvalidArgument, "Accelerator::attach: incomplete platform");
   }
+  // Waits compute now() + timeout in nanoseconds: bound them so that it cannot overflow.
+  const std::chrono::microseconds kMaxWait = std::chrono::hours(1);
+  for (const auto& t : {std::make_pair("timeout", options.timeout),
+                        std::make_pair("drain_timeout", options.drain_timeout),
+                        std::make_pair("gpio_reset_hold", options.gpio_reset_hold)}) {
+    if (t.second.count() <= 0 || t.second > kMaxWait) {
+      throw Error(Errc::InvalidArgument, std::string("Accelerator: ") + t.first + " of " +
+                                             std::to_string(t.second.count()) +
+                                             " us outside (0, 1 h]");
+    }
+  }
   auto impl = std::make_unique<Impl>();
   impl->platform = std::move(platform);
   impl->options = options;

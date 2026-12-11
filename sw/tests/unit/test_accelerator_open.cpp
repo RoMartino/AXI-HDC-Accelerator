@@ -166,6 +166,20 @@ TEST_SUITE("accelerator_open") {
           "HDC accelerator 2.0.0: SIMD=16 SPM_NUM=4 COUNTER_BITS=16 ADDR_WIDTH=16 perf=yes");
   }
 
+  TEST_CASE("attach_rejects_waits_that_would_overflow") {
+    auto sys = SimSystem::create();
+    hdc::AcceleratorOptions o = hdc::testing::test_options();
+    o.timeout = std::chrono::hours(2);
+    const auto e = capture_error([&] { (void)Accelerator::attach(sys->platform(), o); });
+    CHECK(e.code() == Errc::InvalidArgument);
+    CHECK(contains(e.what(), "timeout of 7200000000 us"));
+    o = hdc::testing::test_options();
+    o.drain_timeout = std::chrono::microseconds(0);
+    CHECK(capture_error([&] { (void)Accelerator::attach(sys->platform(), o); }).code() ==
+          Errc::InvalidArgument);
+    CHECK(no_writes(sys->accel_bus().trace()));
+  }
+
   TEST_CASE("open_missing_device_reports_path") {
     hdc::AcceleratorOptions o;
     o.devmem.device = "/nonexistent/devmem";

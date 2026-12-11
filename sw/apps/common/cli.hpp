@@ -21,6 +21,8 @@ namespace hdc::app {
 
 /// Exit codes (plan D2).
 inline constexpr int kExitOk = 0, kExitError = 1, kExitUsage = 2, kExitMismatch = 3;
+/// Largest --timeout-us: one hour (the deadline arithmetic in nanoseconds stays far from overflow).
+inline constexpr std::uint64_t kMaxTimeoutUs = 3600ull * 1000000ull;
 
 /// Minimal --long-option parser: "--name value" or "--name=value"; flags take no value; options
 /// declared with an optional value accept "--name" alone or "--name=value".
