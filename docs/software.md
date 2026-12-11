@@ -84,10 +84,10 @@ Exit codes: 0 success, 1 error (`error (<Errc>): <message>` on stderr), 2 wrong 
 | Program | Use |
 |---|---|
 | `hdc-info --hw` | identity and configuration; `--model F` prints a model header and its payload CRC (no hardware); `--layout F,L,K[,D]` prints the scratchpad plan |
-| `hdc-selftest --hw` | 16 sections: registers, load/store, the six operations against `hdc::ref`, PERM with k >= R, chains without stores, counter wrap, 24 illegal instructions (EXC_CODE, EXC_INFO and PERF against `isa::check`), a rejected INSTR, PERF against the cycle formulas, a load/store stress, the memory type of the DMA buffer. Options `--cases`, `--stress`, `--dims`, `--only`, `--seed` |
+| `hdc-selftest --hw` | 18 sections: registers, load/store, the six operations against `hdc::ref`, PERM with k >= R, chains without stores, counter wrap, 24 illegal instructions (EXC_CODE, EXC_INFO and PERF against `isa::check`), a rejected INSTR, the allowed aliases (BIND RD = RS1/RS2, SIM and SEARCH with RD at the base of a source), stale packets in the input stream (same length, longer, shorter: detection, TLAST_MISMATCH, recovery), PERF against the cycle formulas, a load/store stress, the memory type of the DMA buffer. Options `--cases`, `--stress`, `--dims`, `--only`, `--seed` |
 | `hdc-train --hw --train T.csv --model M.hdcm` | single-pass training; `--dim`, `--levels`, `--seed`, `--counter-bits` (ref only: on the accelerator it is the hardware's); `--compare-backends` also trains in software and compares counters and prototypes |
 | `hdc-predict --hw --model M.hdcm --test T.csv` | accuracy and confusion matrix; `--distances`; `--output P.csv` (`index,label,predicted,distance[,d0..]`); `--compare-backends` |
-| `hdc-bench --hw` | per operation: time per call and busy cycles; MEMLD/MEMSTR bandwidth; `--dim`, `--iterations`, `--fclk-hz` |
+| `hdc-bench --hw` | per operation: time per call (min, mean, max over blocks of 16 calls) and busy cycles; MEMLD/MEMSTR bandwidth; `--dim`, `--iterations`, `--fclk-hz` |
 
 JSON keys (one object per line): `hdc-selftest`: `section`, `cases`, `failures`,
 `first_failure`, `info`, `seconds`, then `{"summary":true,"target","cases","failures","seconds"}`;
@@ -98,7 +98,7 @@ JSON keys (one object per line): `hdc-selftest`: `section`, `cases`, `failures`,
 store); `hdc-info`: `version`, `simd`, `spm_num`, `counter_bits`, `addr_width`,
 `perf_counters` or the model fields.
 
-`examples/quickstart.cpp` (comments in Italian) shows the API in 60 lines: open, one BIND checked
+`examples/quickstart.cpp` (comments in Italian) is a short tour of the API: open, one BIND checked
 against `hdc::ref`, Iris trained and tested on the accelerator.
 
 ## Driver protocol
@@ -185,19 +185,23 @@ def read_hdcm(path):
 v2 bitstream SIMD 16, CB 16, 4 banks of 64 KiB, PL clock 100 MHz, Linux 5.15, programs
 cross-compiled in Release, buffers at `0x30000000`.
 
-* `hdc-selftest --hw`: 16/16 sections, 3598 cases (defaults) and 17626 cases (`--cases 1000
-  --stress 10000`, D from 512 to 32768), 0 failures. The DMA buffer is mapped as Normal memory
+* `hdc-selftest --hw`: 18/18 sections, 3651 cases (defaults) and 17879 cases (`--cases 1000
+  --stress 10000`, D from 512 to 32768), 0 failures, including the allowed aliases and three
+  stale packets detected and recovered by the driver. The DMA buffer is mapped as Normal memory
   (an unaligned load succeeds).
 * Iris (`datasets/iris`, D 1024, 10 levels, seed 20261203): **90.0 % (27/30)**, the same as
   hdcref; model payload identical to the software training (CRC `7daed4e6`), every per-sample
-  label and distance identical to the reference (`--compare-backends`). Training 6.1 ms,
-  prediction 1.5 ms (49-52 us per sample, 2.3 ms with the distances), loading the model 0.5 ms.
-  The same sequence through the Python tutorial (`docs/tutorial/hdc_tutorial.py`) takes 0.37-0.38 s.
-* One instruction at D = 1024 costs 2.3-3.2 us seen from C++ (BIND 2.3, BUNDLE 3.0, CLIP 2.5,
-  PERM 2.3, SIM 2.6, SEARCH 3.2), of which 0.06-0.37 us are accelerator cycles; the rest is the
-  AXI4-Lite round trips of INSTR, STATUS and the W1C. The Python tutorial needs 240-256 us.
-* MEMLD 64 KiB: 160 us (410 MB/s). MEMSTR 64 KiB: 985 us (67 MB/s): the copy out of the
-  uncached RX buffer with 32-bit volatile loads dominates.
+  label and distance identical to the reference (`--compare-backends`). Training 5.8-5.9 ms,
+  prediction 1.5 ms (51 us per sample, 2.3 ms with the distances), loading the model 0.5 ms.
+  The same sequence through the Python tutorial (`docs/tutorial/hdc_tutorial.py`) takes
+  0.36-0.38 s.
+* One instruction at D = 1024 costs 2.2-3.0 us seen from C++ (mean over blocks of 16 calls:
+  BIND 2.44, BUNDLE 2.82, CLIP 2.59, PERM 2.23, SIM 2.44, SEARCH 3.04), of which 0.06-0.37 us are
+  accelerator cycles; the rest is the AXI4-Lite round trips of INSTR, STATUS and the W1C. The
+  Python tutorial needs 234-252 us.
+* MEMLD 64 KiB: 158 us (415 MB/s). MEMSTR 64 KiB: 986 us (67 MB/s): the copy out of the
+  uncached RX buffer with 32-bit volatile loads dominates (Python, with one wide `mmap` copy,
+  needs 659 us).
 * `clock_gettime` costs about 1 us on this board (a system call: the Cortex-A9 global timer
   has no vDSO); the driver reads the clock only after 16 polls.
 

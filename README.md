@@ -35,7 +35,7 @@ What has been checked, and where:
 | Zybo Z7-20, SIMD 4 / 8 / 16, counter bits 16, 90.909 MHz | all expected verdicts; Iris 90.0 %, equal to the Python model |
 | Zybo Z7-20, SIMD 4 / 8 / 16, counter bits 16, 100 MHz | same results; timing slack +0.504 / +0.416 / +0.100 ns |
 | xsim and post-synthesis netlist replay, 3 configurations | no differences |
-| Zybo Z7-20 under Linux, SIMD 16, 100 MHz, C++ library (`sw/`, `hdc-selftest`, `hdc-train`, `hdc-predict`) | selftest 17626 cases, 0 failures; Iris 90.0 %, model identical to the software one |
+| Zybo Z7-20 under Linux, SIMD 16, 100 MHz, C++ library (`sw/`, `hdc-selftest`, `hdc-train`, `hdc-predict`) | selftest 17879 cases, 0 failures; Iris 90.0 %, model identical to the software one |
 
 Not verified yet: the C++ library on silicon with SIMD 4 / 8 or other counter widths, SIMD 32 on
 silicon, more than one board, post-implementation simulation with delays. The SIMD 16 build has

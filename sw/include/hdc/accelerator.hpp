@@ -110,18 +110,23 @@ class Accelerator {
   /// Word 0 of the row at `row` (one row is stored).
   std::uint32_t read_word(SpmAddr row);
 
-  /// BIND: rd = rs1 XOR rs2.
+  /// BIND: rd = rs1 XOR rs2. rd may be exactly rs1 or rs2 (in place); any other overlap with a
+  /// source is refused (WRITE_SAME_SCRATCHPAD), as is a pair of sources in one bank.
   void bind(SpmAddr rd, SpmAddr rs1, SpmAddr rs2);
-  /// BUNDLE: counter block rd = counters + hv. @return true if a counter wrapped (STATUS.overflow).
+  /// BUNDLE: counter block rd = counters + hv; rd may be exactly `counters` (accumulation in
+  /// place). @return true if a counter wrapped (STATUS.overflow).
   bool bundle(SpmAddr rd, SpmAddr counters, SpmAddr hv);
-  /// CLIP: rd = (counters > floor(n / 2)).
+  /// CLIP: rd = (counters > floor(n / 2)); rd must not overlap the counters.
   void clip(SpmAddr rd, SpmAddr counters, std::uint32_t n);
-  /// PERM: rd = src rotated by k rows; RS2 = k mod R.
+  /// PERM: rd = src rotated by k rows; RS2 = k mod R; rd must not overlap src (no PERM in place).
   void permute(SpmAddr rd, SpmAddr src, std::uint32_t k);
-  /// SIM: one word at rd = Hamming distance of a and b.
+  /// SIM: one word at rd = Hamming distance of a and b; the rest of the row at rd is not written.
+  /// rd may be the base address of a or b (an exact alias the ISA allows): word 0 of that source
+  /// is then overwritten with the distance, its other words are kept.
   void similarity(SpmAddr rd, SpmAddr a, SpmAddr b);
   /// SEARCH over `count` consecutive classes from `classes`; index and distance from SEARCH_IDX
-  /// and SEARCH_DIST (rd receives the index too).
+  /// and SEARCH_DIST (rd receives the index too, one word). rd may be the base address of the
+  /// query or of `classes`: word 0 of the query or of class 0 is then overwritten with the index.
   SearchResult search(SpmAddr rd, SpmAddr query, SpmAddr classes, std::uint32_t count);
 
   /// Outcome of a raw instruction (selftest): never throws for a hardware exception.
