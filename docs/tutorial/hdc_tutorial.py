@@ -46,7 +46,8 @@ import time
 ACCEL_BASE = 0x40000000   # registri AXI4-Lite dell'acceleratore
 DMA_BASE = 0x40400000     # AXI DMA (Xilinx) che sposta i dati fra la DDR e l'acceleratore
 GPIO_BASE = 0x41200000    # AXI GPIO: bit 0 = 1 -> acceleratore e FIFO fuori dal reset
-BUF_PHYS = 0x3FF00000     # buffer in DDR per il DMA (zona CMA, quasi mai usata da Linux)
+BUF_PHYS = 0x30000000     # buffer in DDR per il DMA: zona RISERVATA dal device tree
+                          # (reserved-memory 0x30000000-0x37FFFFFF), il kernel non la tocca
 BUF_SIZE = 0x100000       # 1 MiB: meta' per MEMLD, meta' per MEMSTR
 
 # Offset dei registri dell'acceleratore (byte)
