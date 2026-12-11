@@ -32,14 +32,15 @@ struct SimConfig {
   bool gpio_resets_stream_path = true;
   /// GPIO data at power-up. 0 = core held in reset, as the Linux GPIO driver leaves it.
   std::uint32_t gpio_initial = 0;
-  /// STATUS reads with busy = 1 after every accepted instruction (initial AccelFaults::busy_polls):
-  /// models an instruction that has not ended when the first STATUS read arrives.
+  /// STATUS reads with busy = 1 after every accepted instruction but MEMLD/MEMSTR (initial
+  /// AccelFaults::busy_polls): models an instruction not ended when the first STATUS read arrives.
   std::uint32_t busy_polls = 0;
 };
 
 /// Injectable faults of the accelerator.
 struct AccelFaults {
   std::uint32_t busy_polls = 0;  ///< STATUS reads with busy = 1 after every accepted instruction
+                                 ///< but MEMLD/MEMSTR (busy as long as the stream needs)
   bool stuck_busy = false;       ///< the next accepted instruction never ends (until a reset)
   std::optional<std::uint32_t> force_exception;  ///< the next instruction raises this code
   bool reject_next = false;                      ///< the next INSTR write is rejected

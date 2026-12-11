@@ -22,6 +22,7 @@ int main(int argc, char** argv) {
         "hdc-selftest",
         "Checks the accelerator against the software reference: registers, DMA load/store,\n"
         "the six operations, exception codes (against isa::check), rejected instructions,\n"
+        "the allowed aliases, stale packets and the stream-path recovery (TLAST_MISMATCH),\n"
         "performance counters, a load/store stress and the memory type of the DMA buffers.\n"
         "Exit 0 when every section passes, 3 at the first difference.");
     add_backend_options(p, choice);

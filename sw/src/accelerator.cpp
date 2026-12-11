@@ -688,5 +688,6 @@ void Accelerator::clear_perf_counters() {
 
 hw::RegisterBus& Accelerator::unsafe_registers() noexcept { return *impl_->platform.accel; }
 hw::MemoryWindow& Accelerator::unsafe_tx_buffer() noexcept { return *impl_->platform.tx; }
+hw::RegisterBus& Accelerator::unsafe_dma_registers() noexcept { return *impl_->platform.dma; }
 
 }  // namespace hdc

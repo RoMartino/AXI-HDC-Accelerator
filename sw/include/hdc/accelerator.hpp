@@ -148,6 +148,8 @@ class Accelerator {
   hw::RegisterBus& unsafe_registers() noexcept;
   /// The TX buffer (selftest probe of the memory type).
   hw::MemoryWindow& unsafe_tx_buffer() noexcept;
+  /// The AXI DMA registers, bypassing the driver (selftest: stale packets in the input stream).
+  hw::RegisterBus& unsafe_dma_registers() noexcept;
 
  private:
   struct Impl;

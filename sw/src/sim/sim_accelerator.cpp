@@ -219,7 +219,10 @@ void SimAccelerator::write_instr(std::uint32_t value) {
   }
   const isa::Instruction i{value, capture()};
   busy_ = true;
-  polls_left_ = faults_.busy_polls;
+  // MEMLD and MEMSTR are busy as long as the stream needs (a MEMLD that finds its beats already
+  // queued ends at once, as on the board); busy_polls delays the other instructions.
+  polls_left_ =
+      value == regmap::opcode::kMemld || value == regmap::opcode::kMemstr ? 0u : faults_.busy_polls;
   if (faults_.stuck_busy) {
     stuck_ = true;
     faults_.stuck_busy = false;

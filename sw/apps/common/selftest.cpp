@@ -12,6 +12,7 @@
 
 #include "common/cli.hpp"
 #include "hdc/error.hpp"
+#include "hdc/hw/dma.hpp"
 #include "hdc/ops.hpp"
 #include "hdc/regmap.hpp"
 
@@ -103,6 +104,8 @@ class Engine {
   void overflow(SectionResult& s);
   void exceptions(SectionResult& s);
   void rejected(SectionResult& s);
+  void aliases(SectionResult& s);
+  void tlast_recovery(SectionResult& s);
   void perf(SectionResult& s);
   void stress(SectionResult& s);
   void buffer_mapping(SectionResult& s);
@@ -526,6 +529,132 @@ void Engine::rejected(SectionResult& s) {
   s.info = "BUNDLE of " + std::to_string(hv / cfg_.row_bytes() * cb + 5) + " cycles";
 }
 
+void Engine::aliases(SectionResult& s) {
+  // The exact aliases the ISA allows (docs/register-map.md): BIND RD = RS1 or RS2; SIM and SEARCH
+  // with RD at the base of a source, which overwrites word 0 of that source.
+  std::uint32_t a = 0, b = 0, c = 0;
+  if (!banks(a, b, c)) {
+    s.info = "needs 3 banks";
+    return;
+  }
+  const auto rest_equal = [](const Hypervector& got, const Hypervector& was) {
+    for (std::size_t w = 1; w < got.words().size(); ++w)
+      if (got.words()[w] != was.words()[w]) return false;
+    return true;
+  };
+  cases(s, std::max(1u, o_.cases / 4), [&](std::uint32_t) {
+    banks(a, b, c);
+    const std::uint32_t dim = dim_for(1);
+    acc_.set_dimension(dim);
+    const std::uint32_t hv = dim / 8;
+    const std::string d = " D=" + std::to_string(dim);
+    const SpmAddr x = place(a, hv), y = place(b, hv);
+    const Hypervector X = load_hv(x, dim), Y = load_hv(y, dim);
+    acc_.bind(x, x, y);  // RD = RS1
+    if (store_hv(x, dim) != ref::bind(X, Y)) fail(s, "BIND RD=RS1" + d);
+    acc_.load(x, X.words());
+    acc_.bind(y, x, y);  // RD = RS2
+    if (store_hv(y, dim) != ref::bind(X, Y)) fail(s, "BIND RD=RS2" + d);
+    acc_.load(y, Y.words());
+    const std::uint32_t dist = ref::hamming(X, Y);
+    acc_.similarity(x, x, y);  // RD = base of RS1: word 0 of x becomes the distance
+    Hypervector got = store_hv(x, dim);
+    if (got.words()[0] != dist || !rest_equal(got, X)) fail(s, "SIM RD=RS1" + d);
+    acc_.load(x, X.words());
+    acc_.similarity(y, x, y);  // RD = base of RS2
+    got = store_hv(y, dim);
+    if (got.words()[0] != dist || !rest_equal(got, Y)) fail(s, "SIM RD=RS2" + d);
+    // SEARCH over k classes, RD at the query and at class 0
+    const std::uint32_t k = 1 + pick(std::max(1u, std::min(8u, bank_bytes() / hv)));
+    const SpmAddr q = place(a, hv), cls = place(b, std::uint64_t{k} * hv);
+    std::vector<Hypervector> classes;
+    Words all;
+    for (std::uint32_t i = 0; i < k; ++i) {
+      classes.push_back(Hypervector::from_words(dim, random_words(dim / 32)));
+      all.insert(all.end(), classes.back().words().begin(), classes.back().words().end());
+    }
+    Hypervector Q = classes[pick(k)];
+    for (std::uint32_t i = 0, n = pick(dim / 4 + 1); i < n; ++i) Q.flip_bit(pick(dim));
+    const SearchResult want = ref::search(Q, classes);
+    acc_.load(cls, all);
+    acc_.load(q, Q.words());
+    SearchResult r1 = acc_.search(q, q, cls, k);
+    got = store_hv(q, dim);
+    if (r1.index != want.index || r1.distance != want.distance || got.words()[0] != want.index ||
+        !rest_equal(got, Q))
+      fail(s, "SEARCH RD=RS1 (query)" + d + " classes=" + std::to_string(k));
+    acc_.load(q, Q.words());
+    r1 = acc_.search(cls, q, cls, k);
+    got = store_hv(cls, dim);
+    if (r1.index != want.index || r1.distance != want.distance || got.words()[0] != want.index ||
+        !rest_equal(got, classes[0]))
+      fail(s, "SEARCH RD=RS2 (class 0)" + d + " classes=" + std::to_string(k));
+  });
+}
+
+void Engine::tlast_recovery(SectionResult& s) {
+  // Stale packets in the input stream, as an aborted transfer leaves them: a packet is sent by the
+  // DMA with no MEMLD waiting, then a normal load() must report it and recover the stream path,
+  // and the next load must be exact. Cases: same length (the MEMLD ends with done before the DMA
+  // starts), longer and shorter than WSIZE (TLAST_MISMATCH).
+  namespace ax = hw::axidma;
+  hw::RegisterBus& dma = acc_.unsafe_dma_registers();
+  hw::MemoryWindow& tx = acc_.unsafe_tx_buffer();
+  const std::uint32_t row = cfg_.row_bytes();
+  if (tx.size() < 2u * row) return;
+  struct Case {
+    const char* name;
+    std::uint32_t stale_rows, load_rows;
+    Errc code;
+    std::uint32_t hw_code;
+  };
+  const Case list[] = {
+      {"stale packet of WSIZE", 1, 1, Errc::DmaError, 0},
+      {"stale packet longer than WSIZE", 2, 1, Errc::HardwareException,
+       regmap::exc_code::kTlastMismatch},
+      {"stale packet shorter than WSIZE", 1, 2, Errc::HardwareException,
+       regmap::exc_code::kTlastMismatch},
+  };
+  std::uint32_t idle = 0;
+  for (const Case& c : list) {
+    ++s.cases;
+    const SpmAddr dst(pick(cfg_.spm_num) << cfg_.addr_width);
+    const std::uint64_t gen = acc_.generation();
+    // 1. the stale packet: TX buffer, then MM2S started by hand
+    tx.write_words(0, Words(static_cast<std::size_t>(c.stale_rows) * row / 4, 0x0BAD0BADu));
+    tx.sync_for_device();
+    if ((dma.read32(ax::kMm2sDmasr) & ax::kSrHalted) != 0)
+      dma.write32(ax::kMm2sDmacr, ax::kCrRunStop);
+    dma.write32(ax::kMm2sDmasr, ax::kSrIrqs);
+    dma.write32(ax::kMm2sSa, static_cast<std::uint32_t>(tx.phys_addr()));
+    dma.write32(ax::kMm2sLength, c.stale_rows * row);
+    const double t0 = now_seconds();
+    while ((dma.read32(ax::kMm2sDmasr) & ax::kSrIdle) == 0 && now_seconds() - t0 < 0.01) {
+    }
+    idle += (dma.read32(ax::kMm2sDmasr) & ax::kSrIdle) != 0 ? 1u : 0u;
+    // 2. a normal load must see it and recover
+    const Words fresh = random_words(static_cast<std::size_t>(c.load_rows) * row / 4);
+    try {
+      acc_.load(dst, fresh);
+      fail(s, std::string(c.name) + ": load() returned normally");
+    } catch (const Error& e) {
+      const std::string what = e.what();
+      if (e.code() != c.code || e.hw_code() != c.hw_code ||
+          what.find("stream path recovered") == std::string::npos || acc_.generation() == gen) {
+        fail(s, std::string(c.name) + ": " + to_string(e.code()) + " " + what);
+      }
+    }
+    // 3. the next transfer is exact
+    const Words next = random_words(static_cast<std::size_t>(c.load_rows) * row / 4);
+    acc_.load(dst, next);
+    Words back(next.size());
+    acc_.store(dst, back);
+    if (back != next) fail(s, std::string(c.name) + ": the load after the recovery differs");
+  }
+  s.info =
+      "stale packet fully sent by the DMA before the load in " + std::to_string(idle) + "/3 cases";
+}
+
 void Engine::perf(SectionResult& s) {
   if (!info_.perf_counters) {
     s.info = "no performance counters (CONFIG.perf_counters=0)";
@@ -653,6 +782,10 @@ SectionResult Engine::run(const std::string& name) {
       exceptions(s);
     else if (name == "rejected")
       rejected(s);
+    else if (name == "aliases")
+      aliases(s);
+    else if (name == "tlast_recovery")
+      tlast_recovery(s);
     else if (name == "perf")
       perf(s);
     else if (name == "stress_load_store")
@@ -674,10 +807,10 @@ SectionResult Engine::run(const std::string& name) {
 
 const std::vector<std::string>& selftest_sections() {
   static const std::vector<std::string> names{
-      "registers",     "load_store", "bind",     "bundle",   "clip",
-      "permute",       "similarity", "search",   "perm_raw", "back_to_back",
-      "overflow",      "exceptions", "rejected", "perf",     "stress_load_store",
-      "buffer_mapping"};
+      "registers", "load_store",        "bind",          "bundle",   "clip",
+      "permute",   "similarity",        "search",        "perm_raw", "back_to_back",
+      "overflow",  "exceptions",        "rejected",      "aliases",  "tlast_recovery",
+      "perf",      "stress_load_store", "buffer_mapping"};
   return names;
 }
 
