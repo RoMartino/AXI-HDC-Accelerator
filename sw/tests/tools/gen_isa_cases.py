@@ -24,8 +24,10 @@ from hdcref import isa  # noqa: E402
 from hdcref.regmap import Opcode  # noqa: E402
 
 OUT = os.path.join(ROOT, "sw", "tests", "data", "isa_cases.txt")
+# ADDR_WIDTH = 32 (one bank covers the whole address space) checks the 64-bit shifts of the C++
+# checker; the last two configurations were added after the review of 11/12/2026.
 CONFIGS = [(4, 4, 16, 16), (16, 4, 16, 16), (8, 2, 4, 12), (32, 3, 8, 20), (1, 15, 32, 10),
-           (16, 1, 16, 16)]
+           (16, 1, 16, 16), (4, 2, 16, 32), (32, 1, 8, 32)]
 CASES_PER_CONFIG = 500
 SEED = 20261211
 
@@ -85,6 +87,7 @@ def make_case(rng, cfg):
         regs["RD"] = (regs["RS1"] + row * rng.randint(1, 4)) & 0xFFFFFFFF
     elif alias < 0.34:
         regs["RS2"] = (regs["RS1"] + row * rng.randint(0, 4)) & 0xFFFFFFFF
+    regs = {k: v & 0xFFFFFFFF for k, v in regs.items()}  # 32-bit registers (a bank of 4 GiB)
     exc = isa.check(instr, regs, isa.Config(simd=simd, spm_num=spm, cb=cb, aw=aw))
     code, operand = (0, 0) if exc is None else (int(exc.code), int(exc.operand))
     return [simd, spm, cb, aw, instr, regs["HVSIZE"], regs["RS1"], regs["RS2"], regs["RD"],

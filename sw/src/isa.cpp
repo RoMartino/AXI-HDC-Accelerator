@@ -201,7 +201,10 @@ CheckResult check(std::uint32_t instr, const Registers& r, const Config& c) {
       {{Operand::Rs1, u.rs1}, {Operand::Rs2, u.rs2}, {Operand::Rd, u.rd}}};
   const std::uint64_t bank = c.bank_bytes();
   const std::uint32_t row = c.row_bytes();
-  const auto bank_of = [&](std::uint32_t a) -> std::uint64_t { return a >> c.addr_width; };
+  // 64-bit shift: ADDR_WIDTH may be 32 (one bank of 4 GiB), where a 32-bit shift is undefined.
+  const auto bank_of = [&](std::uint32_t a) -> std::uint64_t {
+    return static_cast<std::uint64_t>(a) >> c.addr_width;
+  };
   const auto offset_of = [&](std::uint32_t a) -> std::uint64_t { return a & (bank - 1); };
 
   const std::uint32_t size = reg_value(u.size, r);

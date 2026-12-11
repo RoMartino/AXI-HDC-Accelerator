@@ -257,6 +257,22 @@ TEST_SUITE("isa") {
     CHECK(cyc(Opcode::MemLoad, legal(Opcode::MemLoad)) == 0);
   }
 
+  TEST_CASE("isa_check_with_addr_width_32") {
+    // one bank covering the 32-bit address space: every address is in bank 0 (hdcref: >> 32 = 0)
+    const Config c32{4, 2, 16, 32};
+    Registers g = legal(Opcode::Bind);
+    g.rs1 = 0x00000000;
+    g.rs2 = 0x80000000;
+    g.rd = 0xC0000000;
+    const auto r = hdc::isa::check(static_cast<std::uint32_t>(Opcode::Bind), g, c32);
+    CHECK(r.code == ExcCode::ReadSameScratchpad);
+    CHECK(r.operand == Operand::Rs2);
+    g.hvsize = 0xFFFFFFF0u;  // a legal size in a 4 GiB bank, but RD + size crosses its end
+    const auto p = hdc::isa::check(static_cast<std::uint32_t>(Opcode::Permute), g, c32);
+    CHECK(p.code == ExcCode::ScratchpadOverflow);  // as hdcref.isa.check
+    CHECK(p.operand == Operand::Rd);
+  }
+
   TEST_CASE("golden_isa_check_matches_hdcref_isa") {
     const std::string path = std::string(HDC_TEST_DATA_DIR) + "/isa_cases.txt";
     std::ifstream in(path);
@@ -285,6 +301,6 @@ TEST_SUITE("isa") {
       }
     }
     CHECK(failures == 0);
-    CHECK(cases >= 3000);
+    CHECK(cases >= 4000);
   }
 }
