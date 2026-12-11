@@ -6,6 +6,7 @@
 // ISOLET and UCI HAR and on every simulated configuration; plus the Iris dataset end to end.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <fstream>
 #include <random>
 
@@ -39,9 +40,12 @@ struct Problem {
   std::vector<Sample> train, test;
 };
 
-Problem make_problem(std::uint32_t dim, std::uint32_t cb, std::uint32_t features,
-                     std::uint32_t levels, std::uint32_t classes, std::uint32_t train_per_class,
-                     std::uint32_t test_per_class, std::uint64_t seed) {
+/// `train_counts[k]` training samples of class k (in an interleaved order), `test_per_class` test
+/// samples of every class.
+Problem make_problem_counts(std::uint32_t dim, std::uint32_t cb, std::uint32_t features,
+                            std::uint32_t levels, const std::vector<std::uint32_t>& train_counts,
+                            std::uint32_t test_per_class, std::uint64_t seed) {
+  const auto classes = static_cast<std::uint32_t>(train_counts.size());
   Encoder enc = Encoder::generate(EncoderConfig{dim, cb, features, levels, seed},
                                   Quantizer::unit(levels, features));
   std::mt19937_64 rng(seed);
@@ -59,11 +63,21 @@ Problem make_problem(std::uint32_t dim, std::uint32_t cb, std::uint32_t features
     return s;
   };
   Problem p{std::move(enc), classes, {}, {}};
-  for (std::uint32_t i = 0; i < train_per_class; ++i)
-    for (std::uint32_t k = 0; k < classes; ++k) p.train.push_back(sample(k));
+  const std::uint32_t most = *std::max_element(train_counts.begin(), train_counts.end());
+  for (std::uint32_t i = 0; i < most; ++i)
+    for (std::uint32_t k = 0; k < classes; ++k)
+      if (i < train_counts[k]) p.train.push_back(sample(k));
   for (std::uint32_t i = 0; i < test_per_class; ++i)
     for (std::uint32_t k = 0; k < classes; ++k) p.test.push_back(sample(k));
   return p;
+}
+
+Problem make_problem(std::uint32_t dim, std::uint32_t cb, std::uint32_t features,
+                     std::uint32_t levels, std::uint32_t classes, std::uint32_t train_per_class,
+                     std::uint32_t test_per_class, std::uint64_t seed) {
+  return make_problem_counts(dim, cb, features, levels,
+                             std::vector<std::uint32_t>(classes, train_per_class), test_per_class,
+                             seed);
 }
 
 struct Outcome {
@@ -113,6 +127,24 @@ TEST_SUITE("accel_backend") {
     AccelBackend acc(b.acc);
     check_identical(run(ref, p), run(acc, p));
     CHECK(acc.can_train());
+  }
+
+  TEST_CASE("accel_backend_matches_ref_with_unbalanced_classes") {
+    // Different counts per class (and an empty class): finalize must clip class k with its own
+    // count, which balanced problems cannot tell apart (review: a surviving mutant).
+    const Problem p = make_problem_counts(1024, 16, 6, 10, {1, 9, 0, 15, 4}, 2, 11);
+    auto b = make_sim_board();
+    RefBackend ref;
+    AccelBackend acc(b.acc);
+    const Outcome r = run(ref, p), a = run(acc, p);
+    check_identical(r, a);
+    CHECK(r.prototypes[2].popcount() == 0);  // the empty class gives the zero prototype
+    // CB 4: a class with 15 samples is the largest count a 4-bit CLIP operand holds
+    const Problem q = make_problem_counts(1024, 4, 7, 10, {15, 2, 7}, 2, 12);
+    auto b4 = make_sim_board(SimConfig{16, 4, 4, 16});
+    RefBackend ref4;
+    AccelBackend acc4(b4.acc);
+    check_identical(run(ref4, q), run(acc4, q));
   }
 
   TEST_CASE("accel_backend_matches_ref_isolet_shape") {

@@ -287,6 +287,14 @@ TEST_SUITE("mmio") {
     CHECK(contains(e.what(), "0x38000000-0x3fffffff"));
     config.allow_system_ram_buffers = true;
     CHECK_NOTHROW((void)hdc::hw::open_devmem_platform(config));
+    // a buffer that starts in the reserved region and runs into System RAM is refused too
+    config.allow_system_ram_buffers = false;
+    config.tx_phys = 0x30000000;
+    config.rx_phys = 0x37000000;
+    config.buffer_bytes = 32u << 20;  // RX 0x37000000-0x38ffffff crosses into 0x38000000
+    const auto e2 = capture_error([&] { (void)hdc::hw::open_devmem_platform(config); });
+    CHECK(e2.code() == Errc::InvalidArgument);
+    CHECK(contains(e2.what(), "RX DMA buffer 0x37000000-0x38ffffff overlaps System RAM"));
   }
 
   TEST_CASE("devmem_platform_skips_hidden_iomem_and_rejects_overlapping_buffers") {
