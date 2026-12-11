@@ -63,6 +63,7 @@ hdc::hw::DevMemConfig fake_config(const TempDir& dir, const std::string& device)
   c.device = device;
   c.lock_path = dir.file("lock");
   c.fpga_state_path = dir.file("no-such-state-file");
+  c.iomem_path = dir.file("no-such-iomem");  // the host's /proc/iomem must not decide a unit test
   return c;
 }
 
@@ -261,5 +262,47 @@ TEST_SUITE("mmio") {
     const hdc::hw::DevMemConfig config = fake_config(dir, fake_devmem(dir, 0xF8F03000ull));
     { const hdc::hw::Platform first = hdc::hw::open_devmem_platform(config); }
     CHECK_NOTHROW((void)hdc::hw::open_devmem_platform(config));
+  }
+
+  // The Zybo image of 11/12 (repo petalinux/) reserves 0x30000000-0x37ffffff (no-map) and leaves
+  // 0x38000000-0x3fffffff to the kernel: the 0x3FF00000 buffer of the first Linux campaign lies in
+  // free kernel pages there. These iomem lines are the board's.
+  TEST_CASE("devmem_platform_refuses_buffers_in_system_ram") {
+    TempDir dir;
+    {
+      std::ofstream(dir.file("iomem")) << "00000000-2fffffff : System RAM\n"
+                                          "  00008000-00afffff : Kernel code\n"
+                                          "38000000-3fffffff : System RAM\n"
+                                          "40400000-4040ffff : 40400000.dma dma@40400000\n";
+    }
+    hdc::hw::DevMemConfig config = fake_config(dir, fake_devmem(dir, 0xF8F03000ull));
+    config.iomem_path = dir.file("iomem");
+    CHECK_NOTHROW((void)hdc::hw::open_devmem_platform(config));  // 0x30000000/0x34000000: reserved
+    config.tx_phys = 0x3FF00000;
+    config.rx_phys = 0x3FF80000;
+    config.buffer_bytes = 0x80000;
+    const auto e = capture_error([&] { (void)hdc::hw::open_devmem_platform(config); });
+    CHECK(e.code() == Errc::InvalidArgument);
+    CHECK(contains(e.what(), "TX DMA buffer 0x3ff00000-0x3ff7ffff overlaps System RAM"));
+    CHECK(contains(e.what(), "0x38000000-0x3fffffff"));
+    config.allow_system_ram_buffers = true;
+    CHECK_NOTHROW((void)hdc::hw::open_devmem_platform(config));
+  }
+
+  TEST_CASE("devmem_platform_skips_hidden_iomem_and_rejects_overlapping_buffers") {
+    TempDir dir;
+    {  // what a process without CAP_SYS_ADMIN reads: every range at 0
+      std::ofstream(dir.file("iomem")) << "00000000-00000000 : System RAM\n";
+    }
+    hdc::hw::DevMemConfig config = fake_config(dir, fake_devmem(dir, 0xF8F03000ull));
+    config.iomem_path = dir.file("iomem");
+    config.tx_phys = 0x3FF00000;
+    config.rx_phys = 0x3FF80000;
+    config.buffer_bytes = 0x80000;
+    CHECK_NOTHROW((void)hdc::hw::open_devmem_platform(config));
+    config.rx_phys = 0x3FF40000;
+    const auto e = capture_error([&] { (void)hdc::hw::open_devmem_platform(config); });
+    CHECK(e.code() == Errc::InvalidArgument);
+    CHECK(contains(e.what(), "DMA buffers overlap"));
   }
 }
