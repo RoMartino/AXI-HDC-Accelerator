@@ -182,8 +182,6 @@ void add_backend_options(ArgParser& p, BackendChoice& c) {
            "physical DMA buffers (default 0x30000000,0x34000000,4194304)");
   p.flag("allow-system-ram", c.allow_system_ram,
          "accept DMA buffers in kernel RAM (/proc/iomem 'System RAM'): unsafe");
-  p.flag("gpio-core-only", c.gpio_core_only,
-         "the GPIO resets only the core (not the stream FIFOs): drain on recovery");
   p.flag("no-reset", c.no_reset, "do not reset the stream path and the core when opening");
   p.option("timeout-us", c.timeout_us, "US", "bound of one instruction or transfer (default 1 s)");
   p.option("expect-simd", c.expect_simd, "N", "refuse an accelerator with another SIMD");
@@ -204,7 +202,6 @@ std::string validate_choice(const BackendChoice& c) {
 AcceleratorOptions accelerator_options(const BackendChoice& c) {
   AcceleratorOptions o;
   o.max_dma_transfer_bytes = c.dma_max;
-  o.gpio_resets_stream_path = !c.gpio_core_only;
   o.timeout = std::chrono::microseconds(c.timeout_us);
   o.reset_on_open = !c.no_reset;
   if (c.expect_simd != 0) o.expect.simd = c.expect_simd;
@@ -244,7 +241,6 @@ Accelerator open_accelerator(const BackendChoice& c) {
     sc.counter_bits = static_cast<std::uint32_t>(v[2]);
     sc.addr_width = static_cast<std::uint32_t>(v[3]);
   }
-  sc.gpio_resets_stream_path = !c.gpio_core_only;
   sc.busy_polls = 1;  // instructions are seen busy once, as on the board after INSTR
   auto sys = sim::SimSystem::create(sc);
   sys->set_recording(false);

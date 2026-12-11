@@ -73,7 +73,7 @@ reads `operating`), root (for `/dev/mem`).
 Common options: `--sim[=SIMD,SPM_NUM,CB,AW]` (simulated accelerator, default `16,4,16,16`) or
 `--hw` (the board), `--backend ref|accel` (default: `accel` with `--sim`/`--hw`, `ref`
 otherwise), `--dma-max BYTES` (largest DMA transfer, default 65535; the v2 block design accepts
-8388607), `--dma-buffers`, `--allow-system-ram`, `--gpio-core-only`, `--no-reset`,
+8388607), `--dma-buffers`, `--allow-system-ram`, `--no-reset`,
 `--timeout-us`, `--expect-simd/--expect-cb/--expect-aw/--expect-spm`, `--verbose` (one log line
 per instruction on stderr), `--json`, `--help`.
 
@@ -126,8 +126,13 @@ DMA chunk WSIZE, RS1, `INSTR = MEMLD`, MM2S start, MM2S wait, STATUS wait. MEMST
 first, then RSIZE, RS1, `INSTR = MEMSTR`, S2MM wait (it must return exactly the bytes asked),
 STATUS wait, `sync_for_cpu`, copy of the requested words only. Chunks never exceed `--dma-max`
 and keep the 64-byte alignment the DMA needs. A DMA error, a DMA timeout or `TLAST_MISMATCH`
-recovers the stream path (the start-up sequence; with `--gpio-core-only` also an S2MM drain),
-increments `generation()` and reports that the scratchpad contents are no longer reliable.
+recovers the stream path (the start-up sequence), increments `generation()` and reports that
+the scratchpad contents are no longer reliable. Before starting MM2S the driver reads STATUS once:
+a MEMLD that already ended (done or error) took beats left in the input FIFO by an earlier
+aborted transfer, and is reported as stale stream data (then recovered) instead of letting the
+new packet wait in the FIFO for the next MEMLD. The library option
+`gpio_resets_stream_path = false` is for a block design whose GPIO resets only the core (no v2
+design does): its recovery drains the output side but cannot empty the input FIFO.
 
 **Rules the planner and the checks enforce** (docs/register-map.md): the two sources of BIND,
 BUNDLE, SIM and SEARCH in different banks; RD may share a bank with a source but not overlap it,

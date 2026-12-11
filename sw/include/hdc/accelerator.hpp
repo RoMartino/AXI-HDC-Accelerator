@@ -37,8 +37,10 @@ struct AcceleratorOptions {
   std::uint32_t max_dma_transfer_bytes = 0xFFFF;
   /// Buffer alignment the DMA needs (no realignment engine; stream of 4*SIMD bytes).
   std::uint32_t dma_alignment = 64;
-  /// v2 block design: GPIO bit 0 resets the core and both AXI-Stream FIFOs. false: the core only
-  /// (recovery then also drains S2MM).
+  /// v2 block design: GPIO bit 0 resets the core and both AXI-Stream FIFOs. false: a design whose
+  /// GPIO resets the core only (no v2 block design does that): the recovery then drains the S2MM
+  /// side, but it cannot empty the INPUT FIFO; stale input beats make every later MEMLD fail with
+  /// "stale data in the input stream" until the FIFO is reset by other means.
   bool gpio_resets_stream_path = true;
   std::chrono::microseconds drain_timeout{1000};
   /// How long GPIO bit 0 is held at 0 during a recovery.
@@ -99,7 +101,9 @@ class Accelerator {
 
   /// MEMLD: copies `words` to the scratchpad at `dst` (one bank, whole rows), in DMA chunks.
   /// @throws hdc::Error (InvalidArgument) size or address the hardware would reject (hw_code =
-  /// its exception code; nothing touched), (DmaError, Timeout) after recovering the stream path.
+  /// its exception code; nothing touched); after recovering the stream path: (DmaError) DMA error
+  /// or stale data in the input stream (the MEMLD ended before the DMA started),
+  /// (HardwareException) TLAST_MISMATCH, (Timeout).
   void load(SpmAddr dst, Span<const std::uint32_t> words);
   /// MEMSTR: copies words.size() words from the scratchpad at `src` (whole rows).
   void store(SpmAddr src, Span<std::uint32_t> words);

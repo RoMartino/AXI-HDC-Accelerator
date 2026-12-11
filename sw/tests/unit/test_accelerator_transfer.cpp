@@ -268,6 +268,52 @@ TEST_SUITE("accelerator_transfer") {
     CHECK(back == std::vector<std::uint32_t>(16, 4u));
   }
 
+  TEST_CASE("memld_detects_a_stale_complete_packet_before_starting_the_dma") {
+    // 16 beats with TLAST waiting in the input FIFO (an earlier aborted transfer): without the
+    // check the MEMLD takes them, ends with done, and the new packet stays for the next MEMLD.
+    auto b = make_sim_board();
+    b.sim().push(std::vector<std::uint32_t>(16, 0xBADu), true);
+    b.sys->clear_events();
+    const auto e =
+        capture_error([&] { b.acc.load(SpmAddr(0), std::vector<std::uint32_t>(16, 4u)); });
+    CHECK(e.code() == Errc::DmaError);
+    CHECK(contains(e.what(), "stale data in the input stream"));
+    CHECK(contains(e.what(), "stream path recovered"));
+    for (const SimEvent& x : b.sys->events()) {  // the DMA was never started
+      CHECK_FALSE((x.kind == SimEvent::Kind::DmaWrite && x.offset == ax::kMm2sLength));
+    }
+    CHECK(b.acc.generation() == 1);
+    CHECK(b.sim().queued_input_words() == 0);
+    std::vector<std::uint32_t> back(16);
+    b.acc.load(SpmAddr(0), std::vector<std::uint32_t>(16, 4u));
+    b.acc.store(SpmAddr(0), back);
+    CHECK(back == std::vector<std::uint32_t>(16, 4u));
+    b.acc.load(SpmAddr(64), std::vector<std::uint32_t>(16, 7u));
+    b.acc.store(SpmAddr(64), back);
+    CHECK(back == std::vector<std::uint32_t>(16, 7u));
+  }
+
+  TEST_CASE("memld_long_packet_after_the_dma_started_is_recovered") {
+    // Half a row of stale beats without TLAST: the MEMLD is still busy when the DMA starts, then
+    // takes 8 stale and 8 new words and ends without TLAST (a longer packet): TLAST_MISMATCH
+    // after the DMA, recovery, and the 8 words left in the FIFO are gone.
+    auto b = make_sim_board();
+    b.sim().push(std::vector<std::uint32_t>(8, 0xBADu), false);
+    const auto e =
+        capture_error([&] { b.acc.load(SpmAddr(0), std::vector<std::uint32_t>(16, 5u)); });
+    CHECK(e.code() == Errc::HardwareException);
+    CHECK(e.hw_code() == hdc::regmap::exc_code::kTlastMismatch);
+    CHECK(contains(e.what(), "stream path recovered"));
+    CHECK(b.sim().history().back().instr == hdc::regmap::opcode::kMemld);
+    CHECK(b.sys->dma().transfers(DmaChannel::Mm2s) == 1);  // the DMA did start
+    CHECK(b.acc.generation() == 1);
+    CHECK(b.sim().queued_input_words() == 0);
+    std::vector<std::uint32_t> back(16);
+    b.acc.load(SpmAddr(0), std::vector<std::uint32_t>(16, 6u));
+    b.acc.store(SpmAddr(0), back);
+    CHECK(back == std::vector<std::uint32_t>(16, 6u));
+  }
+
   TEST_CASE("store_copies_only_requested_bytes") {
     auto b = make_sim_board();
     std::mt19937_64 rng(5);

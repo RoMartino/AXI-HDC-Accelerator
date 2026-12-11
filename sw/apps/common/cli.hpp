@@ -61,7 +61,6 @@ struct BackendChoice {
   std::string sim_config;
   bool hw = false;  ///< --hw: the board through /dev/mem
   std::uint32_t dma_max = 0xFFFF;
-  bool gpio_core_only = false;
   std::uint64_t timeout_us = 1000000;
   std::uint32_t expect_simd = 0, expect_cb = 0, expect_aw = 0, expect_spm = 0;  ///< 0 = any
   std::string dma_buffers;  ///< --dma-buffers TX,RX[,BYTES] (hex or decimal)

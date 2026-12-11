@@ -309,6 +309,24 @@ struct Accelerator::Impl {
     }
   }
 
+  /// Before the DMA starts, an accepted MEMLD has no data and must be busy. A MEMLD that already
+  /// ended (done, or error) consumed beats that were waiting in the input stream: stale data of
+  /// an earlier aborted transfer. That is reported (the caller recovers the stream path) instead
+  /// of starting the DMA, whose packet would otherwise stay in the FIFO for the next MEMLD.
+  void check_memld_waits() {
+    std::uint32_t st = 0;
+    // STATUS = 0 (not busy, no flag) can only mean that the INSTR write is not visible yet: the
+    // register file guarantees busy or the outcome to a read that follows the write response.
+    for (int i = 0; i < 8 && (st = regs().read32(r::status::kOffset)) == 0; ++i) {
+    }
+    if ((st & kBusy) != 0) return;
+    const Status s = conclude(st);
+    raise_if_failed("MEMLD", s);  // error (e.g. TLAST_MISMATCH on stale beats) or rejected
+    throw Error(Errc::DmaError,
+                "stale data in the input stream: the MEMLD ended before the DMA started (STATUS=" +
+                    hex(st) + "), with beats left by an earlier transfer");
+  }
+
   /// A failure in the middle of a transfer: recover the stream path, then report.
   [[noreturn]] void transfer_failed(const char* what, const Error& e) {
     try {
@@ -341,9 +359,7 @@ struct Accelerator::Impl {
         write_operand(kRs1, at);
         regs().write32(r::instr::kOffset, regmap::opcode::kMemld);
         try {
-          // An exception at issue (only possible with a stale core) shows up before the DMA starts.
-          const std::uint32_t early = regs().read32(r::status::kOffset);
-          if ((early & (kError | kRejected)) != 0) raise_if_failed("MEMLD", conclude(early));
+          check_memld_waits();
           dma->start(hw::DmaChannel::Mm2s, tx.phys_addr() + c.offset, c.bytes);
           dma->wait(hw::DmaChannel::Mm2s);
           const Status s = conclude(wait_end("MEMLD"));
