@@ -80,6 +80,10 @@ TEST_SUITE("cli") {
     CHECK(o.devmem.tx_phys == 0x3FF00000u);
     CHECK(o.devmem.rx_phys == 0x3FF80000u);
     CHECK(o.devmem.buffer_bytes == 0x80000u);
+    e.dma_buffers = "0x30000000,0x34000000,0x100000000";  // would be truncated by a 32-bit size_t
+    CHECK(hdc::testing::contains(
+        hdc::testing::capture_error([&] { (void)hdc::app::accelerator_options(e); }).what(),
+        "beyond 32-bit addressing"));
     e.dma_buffers = "1";
     CHECK(hdc::testing::capture_error([&] { (void)hdc::app::accelerator_options(e); }).code() ==
           hdc::Errc::InvalidArgument);

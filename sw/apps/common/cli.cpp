@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <sstream>
 
 #include "hdc/error.hpp"
@@ -214,7 +215,14 @@ AcceleratorOptions accelerator_options(const BackendChoice& c) {
       throw Error(Errc::InvalidArgument, "--dma-buffers wants TX,RX[,BYTES]");
     o.devmem.tx_phys = v[0];
     o.devmem.rx_phys = v[1];
-    if (v.size() == 3) o.devmem.buffer_bytes = static_cast<std::size_t>(v[2]);
+    if (v.size() == 3) {
+      // size_t is 32 bits on the board: a larger value would be truncated silently
+      if (v[2] > std::numeric_limits<std::size_t>::max() || v[2] > 0xFFFFFFFFull) {
+        throw Error(Errc::InvalidArgument,
+                    "--dma-buffers: " + std::to_string(v[2]) + " B is beyond 32-bit addressing");
+      }
+      o.devmem.buffer_bytes = static_cast<std::size_t>(v[2]);
+    }
   }
   o.devmem.allow_system_ram_buffers = c.allow_system_ram;
   if (c.verbose) {

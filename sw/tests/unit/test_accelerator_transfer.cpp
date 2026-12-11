@@ -314,6 +314,45 @@ TEST_SUITE("accelerator_transfer") {
     CHECK(back == std::vector<std::uint32_t>(16, 6u));
   }
 
+  TEST_CASE("attach_rejects_dma_buffers_smaller_than_a_granule_or_partial_rows") {
+    // A 32-byte TX buffer once made load() loop forever on zero-byte pieces (review finding).
+    auto sys = hdc::sim::SimSystem::create();
+    hdc::hw::Platform p = sys->platform();
+    hdc::hw::HostMemory small(0x30000000, 32);
+    p.tx = &small;
+    const auto e =
+        capture_error([&] { (void)hdc::Accelerator::attach(p, hdc::testing::test_options()); });
+    CHECK(e.code() == Errc::InvalidArgument);
+    CHECK(contains(e.what(), "TX DMA buffer of 32 B"));
+    hdc::hw::HostMemory partial(0x34000000, 4096 + 16);  // not a whole number of 64-byte rows
+    p = sys->platform();
+    p.rx = &partial;
+    CHECK(contains(capture_error([&] {
+                     (void)hdc::Accelerator::attach(p, hdc::testing::test_options());
+                   }).what(),
+                   "RX DMA buffer of 4112 B"));
+  }
+
+  TEST_CASE("one_granule_buffers_split_a_transfer_into_pieces") {
+    auto sys = hdc::sim::SimSystem::create();
+    hdc::hw::Platform p = sys->platform();
+    hdc::hw::HostMemory tx(hdc::sim::SimSystem::kTxPhys, 64), rx(hdc::sim::SimSystem::kRxPhys, 64);
+    p.tx = &tx;
+    p.rx = &rx;
+    // the simulated DMA moves data through the system's own buffers, not these: check only that the
+    // transfer is cut into 64-byte pieces and ends
+    hdc::Accelerator acc = hdc::Accelerator::attach(p, hdc::testing::test_options());
+    sys->clear_events();
+    acc.load(SpmAddr(0), std::vector<std::uint32_t>(64, 1u));  // 256 B in 4 pieces
+    const std::vector<std::uint32_t> pieces{0, 64, 128, 192};
+    CHECK(written(sys->events(), r::wsize::kOffset) == std::vector<std::uint32_t>{64});  // cached
+    CHECK(written(sys->events(), r::rs1::kOffset) == pieces);
+    sys->clear_events();
+    std::vector<std::uint32_t> back(64);
+    acc.store(SpmAddr(0), back);
+    CHECK(written(sys->events(), r::rs1::kOffset) == pieces);
+  }
+
   TEST_CASE("store_copies_only_requested_bytes") {
     auto b = make_sim_board();
     std::mt19937_64 rng(5);

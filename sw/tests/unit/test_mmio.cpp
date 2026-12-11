@@ -305,4 +305,18 @@ TEST_SUITE("mmio") {
     CHECK(e.code() == Errc::InvalidArgument);
     CHECK(contains(e.what(), "DMA buffers overlap"));
   }
+
+  TEST_CASE("devmem_platform_rejects_buffers_beyond_32_bits_or_of_odd_size") {
+    TempDir dir;
+    hdc::hw::DevMemConfig config = fake_config(dir, fake_devmem(dir, 0xF8F03000ull));
+    config.rx_phys = 0xFFFFF000;  // 4 MiB from here cross 4 GiB
+    auto e = capture_error([&] { (void)hdc::hw::open_devmem_platform(config); });
+    CHECK(e.code() == Errc::InvalidArgument);
+    CHECK(contains(e.what(), "RX DMA buffer 0xfffff000"));
+    config = fake_config(dir, fake_devmem(dir, 0xF8F03000ull));
+    config.buffer_bytes = 4096 + 2;
+    e = capture_error([&] { (void)hdc::hw::open_devmem_platform(config); });
+    CHECK(e.code() == Errc::InvalidArgument);
+    CHECK(contains(e.what(), "multiple of 4"));
+  }
 }

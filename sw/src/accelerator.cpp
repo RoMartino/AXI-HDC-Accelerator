@@ -348,6 +348,8 @@ struct Accelerator::Impl {
     const std::uint32_t granule = std::max(cfg.row_bytes(), options.dma_alignment);
     hw::MemoryWindow& tx = *platform.tx;
     const std::size_t piece_max = tx.size() / granule * granule;
+    if (piece_max == 0)
+      throw Error(Errc::Internal, "MEMLD: TX buffer smaller than one DMA granule");
     const std::size_t total = words.size() * 4u;
     for (std::size_t piece = 0; piece < total; piece += piece_max) {
       const auto piece_bytes = static_cast<std::uint32_t>(std::min(piece_max, total - piece));
@@ -379,6 +381,8 @@ struct Accelerator::Impl {
     const std::uint32_t granule = std::max(cfg.row_bytes(), options.dma_alignment);
     hw::MemoryWindow& rx = *platform.rx;
     const std::size_t piece_max = rx.size() / granule * granule;
+    if (piece_max == 0)
+      throw Error(Errc::Internal, "MEMSTR: RX buffer smaller than one DMA granule");
     const std::size_t total = words.size() * 4u;
     for (std::size_t piece = 0; piece < total; piece += piece_max) {
       const auto piece_bytes = static_cast<std::uint32_t>(std::min(piece_max, total - piece));
@@ -514,6 +518,21 @@ Accelerator Accelerator::attach(hw::Platform platform, const AcceleratorOptions&
   impl->options = options;
   check_identity(*impl->platform.accel, options.expect, impl->info);
   impl->cfg = isa::Config::from(impl->info);
+  // The DMA moves whole rows from 64-byte aligned buffer offsets: a buffer must hold at least one
+  // such granule and a whole number of rows (a smaller one would split a transfer into zero-byte
+  // pieces).
+  const std::uint32_t granule = std::max(impl->cfg.row_bytes(), options.dma_alignment);
+  for (const auto& b :
+       {std::make_pair("TX", impl->platform.tx), std::make_pair("RX", impl->platform.rx)}) {
+    const std::size_t size = b.second->size();
+    if (size < granule || size % impl->cfg.row_bytes() != 0) {
+      throw Error(Errc::InvalidArgument, std::string(b.first) + " DMA buffer of " +
+                                             std::to_string(size) + " B: it must hold at least " +
+                                             std::to_string(granule) + " B (a row of " +
+                                             std::to_string(impl->cfg.row_bytes()) +
+                                             " B at the DMA alignment) and a whole number of rows");
+    }
+  }
   hw::DmaOptions dopt;
   dopt.max_transfer_bytes = options.max_dma_transfer_bytes;
   dopt.address_alignment = options.dma_alignment;

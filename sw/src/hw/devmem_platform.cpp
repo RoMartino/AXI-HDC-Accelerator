@@ -10,6 +10,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "hdc/error.hpp"
@@ -83,7 +84,17 @@ std::vector<Range> system_ram(const std::string& path) {
 
 void check_buffers(const DevMemConfig& c) {
   const std::uint64_t n = c.buffer_bytes;
-  if (n == 0) throw Error(Errc::InvalidArgument, "DMA buffers of 0 bytes");
+  if (n == 0 || n % 4 != 0) {
+    throw Error(Errc::InvalidArgument, "DMA buffers of " + std::to_string(n) +
+                                           " B: the size must be a positive multiple of 4");
+  }
+  for (const auto& b : {std::make_pair("TX", c.tx_phys), std::make_pair("RX", c.rx_phys)}) {
+    if (b.second > (1ull << 32) || n > (1ull << 32) - b.second) {
+      throw Error(Errc::InvalidArgument, std::string(b.first) + " DMA buffer " + hex(b.second) +
+                                             " + " + std::to_string(n) +
+                                             " B goes beyond the 32-bit addresses of the AXI DMA");
+    }
+  }
   if (c.tx_phys < c.rx_phys + n && c.rx_phys < c.tx_phys + n) {
     throw Error(Errc::InvalidArgument, "DMA buffers overlap: TX " + hex(c.tx_phys) + " and RX " +
                                            hex(c.rx_phys) + ", " + std::to_string(n) + " B each");
