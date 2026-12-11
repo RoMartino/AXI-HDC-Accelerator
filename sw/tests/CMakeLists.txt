@@ -117,3 +117,90 @@ if(HDC_PYTHON3_OK)
 else()
   message(STATUS "hdc: no python3 with yaml and numpy, lint.regmap/isa_cases_up_to_date skipped")
 endif()
+
+# --- programs and example (plan 6.5): unit suites of the CLI and selftest engine, then the
+# executables run by CTest on the simulator -----------------------------------------------------
+if(TARGET hdc_apps_common)
+  target_sources(hdc_unit_tests PRIVATE unit/test_cli.cpp unit/test_selftest.cpp)
+  target_link_libraries(hdc_unit_tests PRIVATE hdc_apps_common)
+  hdc_add_suite(cli)
+  hdc_add_suite(selftest)
+
+  set(HDC_TINY ${CMAKE_CURRENT_SOURCE_DIR}/data)
+  set(HDC_IRIS ${PROJECT_SOURCE_DIR}/../datasets/iris)
+  set(HDC_OUT ${CMAKE_CURRENT_BINARY_DIR}/app-out)
+  file(MAKE_DIRECTORY ${HDC_OUT})
+  file(WRITE ${HDC_OUT}/one_based.csv "# features=2 classes=2\n1,0.5,0.5\n2,0.25,0.75\n")
+
+  foreach(prog info selftest train predict bench)
+    add_test(NAME app.help_${prog} COMMAND hdc-${prog} --help)
+  endforeach()
+  add_test(NAME app.info_sim COMMAND hdc-info --sim)
+  set_tests_properties(app.info_sim PROPERTIES PASS_REGULAR_EXPRESSION "SIMD=16 SPM_NUM=4")
+  add_test(NAME app.info_sim_config_mismatch COMMAND hdc-info --sim=8,4,16,16 --expect-simd 16)
+  set_tests_properties(app.info_sim_config_mismatch PROPERTIES
+                       PASS_REGULAR_EXPRESSION "ConfigMismatch.*SIMD=8, expected 16")
+  add_test(NAME app.info_layout_isolet COMMAND hdc-info --sim --layout 617,10,26)
+  set_tests_properties(app.info_layout_isolet PROPERTIES PASS_REGULAR_EXPRESSION "base_vectors")
+  add_test(NAME app.selftest_sim COMMAND hdc-selftest --sim --cases 30 --stress 100 --json)
+  set_tests_properties(app.selftest_sim PROPERTIES
+                       PASS_REGULAR_EXPRESSION "\"summary\":true[^\n]*\"failures\":0")
+  add_test(NAME app.selftest_sim_simd4_cb8 COMMAND hdc-selftest --sim=4,4,8,16 --cases 20 --stress 50)
+  add_test(NAME app.selftest_sim_simd32_aw20 COMMAND hdc-selftest --sim=32,4,16,20 --cases 20 --stress 50)
+  add_test(NAME app.bench_sim_smoke COMMAND hdc-bench --sim --iterations 20 --json)
+  set_tests_properties(app.bench_sim_smoke PROPERTIES PASS_REGULAR_EXPRESSION "\"op\":\"bind\"")
+
+  add_test(NAME app.train_ref COMMAND hdc-train --train ${HDC_TINY}/tiny_train.csv
+                                      --model ${HDC_OUT}/tiny_ref.hdcm)
+  add_test(NAME app.train_compare_backends_sim
+           COMMAND hdc-train --sim --compare-backends --train ${HDC_TINY}/tiny_train.csv
+                   --model ${HDC_OUT}/tiny_sim.hdcm)
+  add_test(NAME app.train_cb8_ref COMMAND hdc-train --counter-bits 8 --train ${HDC_TINY}/tiny_train.csv
+                                          --model ${HDC_OUT}/tiny_cb8.hdcm)
+  set_tests_properties(app.train_ref PROPERTIES FIXTURES_SETUP tiny_ref)
+  set_tests_properties(app.train_compare_backends_sim PROPERTIES FIXTURES_SETUP tiny_sim
+                       PASS_REGULAR_EXPRESSION "compare-backends: identical")
+  set_tests_properties(app.train_cb8_ref PROPERTIES FIXTURES_SETUP tiny_cb8)
+  add_test(NAME app.predict_ref COMMAND hdc-predict --model ${HDC_OUT}/tiny_ref.hdcm --distances
+                                        --test ${HDC_TINY}/tiny_test.csv --output ${HDC_OUT}/pred_ref.csv)
+  set_tests_properties(app.predict_ref PROPERTIES FIXTURES_REQUIRED tiny_ref FIXTURES_SETUP pred_ref
+                       PASS_REGULAR_EXPRESSION "accuracy")
+  add_test(NAME app.predict_compare_backends_sim
+           COMMAND hdc-predict --sim --compare-backends --model ${HDC_OUT}/tiny_sim.hdcm
+                   --test ${HDC_TINY}/tiny_test.csv --output ${HDC_OUT}/pred_sim.csv)
+  set_tests_properties(app.predict_compare_backends_sim PROPERTIES FIXTURES_REQUIRED tiny_sim
+                       FIXTURES_SETUP pred_sim PASS_REGULAR_EXPRESSION "compare-backends: identical")
+  add_test(NAME app.predict_output_identical_ref_vs_sim
+           COMMAND ${CMAKE_COMMAND} -E compare_files ${HDC_OUT}/pred_ref.csv ${HDC_OUT}/pred_sim.csv)
+  set_tests_properties(app.predict_output_identical_ref_vs_sim PROPERTIES
+                       FIXTURES_REQUIRED "pred_ref;pred_sim")
+  add_test(NAME app.models_identical_ref_vs_sim
+           COMMAND ${CMAKE_COMMAND} -DINFO=$<TARGET_FILE:hdc-info> -DA=${HDC_OUT}/tiny_ref.hdcm
+                   -DB=${HDC_OUT}/tiny_sim.hdcm -P ${PROJECT_SOURCE_DIR}/cmake/compare_model_crc.cmake)
+  set_tests_properties(app.models_identical_ref_vs_sim PROPERTIES FIXTURES_REQUIRED "tiny_ref;tiny_sim")
+  add_test(NAME app.predict_rejects_other_config_model
+           COMMAND hdc-predict --sim --model ${HDC_OUT}/tiny_cb8.hdcm --test ${HDC_TINY}/tiny_test.csv)
+  set_tests_properties(app.predict_rejects_other_config_model PROPERTIES FIXTURES_REQUIRED tiny_cb8
+                       PASS_REGULAR_EXPRESSION "ModelMismatch.*COUNTER_BITS=16")
+  add_test(NAME app.train_rejects_one_based_labels
+           COMMAND hdc-train --train ${HDC_OUT}/one_based.csv --model ${HDC_OUT}/never.hdcm)
+  set_tests_properties(app.train_rejects_one_based_labels PROPERTIES
+                       PASS_REGULAR_EXPRESSION "FileFormat.*0-based")
+  if(EXISTS ${HDC_IRIS}/train.csv)
+    # the board flow of the Linux campaign: D 1024, seed 20261203 -> 90.0 % as hdcref
+    add_test(NAME app.iris_train_sim
+             COMMAND hdc-train --sim --seed 20261203 --train ${HDC_IRIS}/train.csv
+                     --model ${HDC_OUT}/iris_sim.hdcm)
+    set_tests_properties(app.iris_train_sim PROPERTIES FIXTURES_SETUP iris_sim)
+    add_test(NAME app.iris_predict_sim_90_percent
+             COMMAND hdc-predict --sim --model ${HDC_OUT}/iris_sim.hdcm --test ${HDC_IRIS}/test.csv)
+    set_tests_properties(app.iris_predict_sim_90_percent PROPERTIES FIXTURES_REQUIRED iris_sim
+                         PASS_REGULAR_EXPRESSION "accuracy 90.0 % \\(27/30\\)")
+  endif()
+endif()
+if(TARGET hdc-example-quickstart AND EXISTS ${PROJECT_SOURCE_DIR}/../datasets/iris/train.csv)
+  add_test(NAME example.quickstart_sim
+           COMMAND hdc-example-quickstart --sim ${PROJECT_SOURCE_DIR}/../datasets/iris)
+  set_tests_properties(example.quickstart_sim PROPERTIES PASS_REGULAR_EXPRESSION
+                       "= hdc::ref::bind.*accuratezza 90 % \\(27/30\\)")
+endif()
