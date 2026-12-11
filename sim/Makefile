@@ -5,22 +5,24 @@
 #
 #   make -C sim smoke                  AXI-Lite smoke test (register 0x2C reads SIMD)
 #   make -C sim char                   characterisation suite on one configuration
-#   make -C sim bugs                   audit bug reproductions (strict expected failures on v1)
-#   make -C sim unit                   unit tests of the v1 functional units (through wrappers)
+#   make -C sim bugs                   reproductions of the audit bugs of v1 (all fixed in v2)
+#   make -C sim unit                   unit tests of the functional units of rtl/fu/
 #   make -C sim golden                 hdcref golden vectors (tests/vectors) through the RTL
 #   make -C sim ci                     CI-reduced suite (< 10 minutes)
 #   make -C sim -j4 full               every suite on every configuration of the matrix
 #   make -C sim report                 summary of every JUnit file in build/sim/results
 #   make -C sim bsc                    BSC algebra of the operations (sim/unit/v2/test_bsc_algebra.py)
-#   make -C sim contract RTL=v2        the v2 control contract (sim/top/test_contract.py)
-#   make -C sim cycles RTL=v2          cycles per instruction = docs/microarchitecture.md section 12
-#   make -C sim -j3 matrix-v2 RTL=v2   every v2 suite on SIMD {4,8,16,32} x CB {4,8,16,32} x AW {16,20}
-#   make -C sim xsim RTL=v2            smoke + bsc recorded on GHDL, replayed on xsim (rtl/)
-#   make -C sim xsim-netlist RTL=v2    the same on the post-synthesis functional netlist
+#   make -C sim contract               the v2 control contract (sim/top/test_contract.py)
+#   make -C sim cycles                 cycles per instruction = docs/microarchitecture.md section 12
+#   make -C sim -j3 matrix-v2          every suite on SIMD {4,8,16,32} x CB {4,8,16,32} x AW {16,20}
+#   make -C sim xsim                   smoke + bsc recorded on GHDL, replayed on xsim (rtl/)
+#   make -C sim xsim-netlist           the same on the post-synthesis functional netlist
 #
-# Parameters: SIMD CB AW SPM_NUM SEED CASES RTL (v1 = hdl/) PERF (performance counters),
-# TESTCASE (one test), HDC_RUN_FATAL=1 (also run the bug tests that stop the simulator on v1),
-# TRACE=1 (v2: record the pins into build/sim/trace/<run>.trc for the xsim replay).
+# Parameters: SIMD CB AW SPM_NUM SEED CASES PERF (performance counters), TESTCASE (one test),
+# TRACE=1 (record the pins into build/sim/trace/<run>.trc for the xsim replay).
+# RTL=v2 is the only RTL: the v1 RTL (hdl/), its unit tests and the lockstep benches were removed
+# in v2.0.0 and stay at the tag v1.0.0 (and, for the benches, at the commits cited in
+# docs/verification.md).
 # Results: JUnit XML in build/sim/results/, cycle counts in build/sim/cycles_<RTL>.json.
 # Requires `source ~/opt/hdl-tools.env` (GHDL 4.1 mcode, cocotb 1.9.2, cocotbext-axi 0.1.28).
 
@@ -34,7 +36,7 @@ AW      ?= 16
 SPM_NUM ?= 4
 SEED    ?= 1
 CASES   ?= 200
-RTL     ?= v1
+RTL     ?= v2
 PERF    ?= true
 # The two configurations of every gate (a small one and the Zybo one).
 GATE_MATRIX ?= s4_cb4_aw16 s16_cb16_aw16
@@ -45,27 +47,9 @@ CHECK   := $(PYTHON) $(SIM_DIR)/scripts/check_results.py
 # --- RTL under test ---------------------------------------------------------------------------
 # Sources of rtl/, in the order of rtl/sources.f.
 RTL_SOURCES := $(addprefix $(REPO)/rtl/, $(shell grep -E '^[A-Za-z]' $(REPO)/rtl/sources.f))
-# v1 = the legacy RTL in hdl/ (characterisation baseline). The restructured RTL of P3 adds its
-# own block here (sources, top level, protocol) and is selected with RTL=v2 (the name P2 gave
-# it; the FPGA flow of P5 calls the same sources RTL=rtl).
-ifeq ($(RTL),v1)
-V1_HDL := $(REPO)/hdl
-TOP_SOURCES := $(addprefix $(V1_HDL)/, Packages/HDC_PKG.vhd \
-  Controllers/mappings.vhd Controllers/axi_regs.vhd Controllers/exec_ctrl.vhd \
-  Controllers/exception_ctrl.vhd Controllers/pipeline_ctrl.vhd \
-  FUs/binding_unit.vhd FUs/bundling_unit.vhd FUs/clipping_unit.vhd \
-  FUs/similarity_unit.vhd FUs/search_unit.vhd \
-  HDC_Scratchpad_Memory.vhd HDC_Scratchpad_Memory_Interface.vhd \
-  HDC_HW_Accelerator_v1_0_S00_AXI.vhd HDC_HW_Accelerator_v1_0.vhd \
-  HDC_HW_Accelerator_v1_0_wrapper.vhd)
-TOP_LEVEL    := hdc_hw_accelerator_v1_0_wrapper
-TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
-                -gPERFORMANCE_COUNTER=$(PERF)
-PROTOCOL     ?= v1safe
-LAYOUT       ?= v1
-else ifeq ($(RTL),v2)
-# v2 = the RTL in rtl/ (P3: same behaviour as v1; P4.2: the fixes). Driven with the STATUS
-# protocol of v2 from P4.2.5 (PROTOCOL=v1safe still works: the v1 driver sequences).
+# v2 = the RTL in rtl/, driven with the STATUS protocol of v2 (PROTOCOL=v1safe still works: the
+# instruction sequences of the v1 driver, kept for the bug reproductions).
+ifeq ($(RTL),v2)
 TOP_SOURCES  := $(RTL_SOURCES)
 TOP_LEVEL    := hdc_accel_top
 TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM=$(SPM_NUM) \
@@ -73,7 +57,7 @@ TOP_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gSPM_NUM
 PROTOCOL     ?= v2
 LAYOUT       ?= v2
 else
-$(error RTL=$(RTL) is not defined; use v1 (hdl/) or v2 (rtl/))
+$(error RTL=$(RTL): only RTL=v2 (rtl/) exists; the v1 RTL (hdl/) is at the tag v1.0.0)
 endif
 
 CFG := s$(SIMD)_cb$(CB)_aw$(AW)
@@ -102,8 +86,7 @@ define cocotb_run
 endef
 
 .PHONY: help smoke char bugs golden bsc unit ci full report cycles cycles-merge clean lint generics structure \
-        e2e hdl-unchanged contract regs matrix-v2 xsim xsim-netlist xsim-ghdl xsim-traces \
-        unit-binding unit-bundling unit-clipping unit-similarity unit-search
+        e2e contract regs matrix-v2 xsim xsim-netlist xsim-ghdl xsim-traces
 
 help:
 	@sed -n '4,20p' $(SIM_DIR)/Makefile | sed 's/^# \{0,1\}//'
@@ -147,52 +130,13 @@ e2e:
 regs:
 	$(call cocotb_run,regs,hdc_axil_regs,test_regs_v2,$(SIM_DIR)/unit/v2,$(REPO)/rtl/hdc_regmap_pkg.vhd $(REPO)/rtl/axi/hdc_axil_regs.vhd,-gSIMD=$(SIMD) -gSPM_NUM=$(SPM_NUM) -gCOUNTER_BITS=$(CB) -gADDR_WIDTH=$(AW) -gPERFORMANCE_COUNTER=$(PERF))
 
-# --- results-only lockstep of P4.2 (retired) -------------------------------------------------
-# The harness that compared hdl/ and rtl/ on their results (sim/lockstep/hdc_lockstep_results.vhd,
-# RTL=lockres, docs/verification.md section 10.4) was the reference of P4.2.1 to P4.2.5. From
-# P4.2.6 rtl/ keeps its counters in the natural layout and v1 in the pi layout, so the harness
-# has no reference left: its targets (lockres, lockres-selftest, gate-p4) run at commit
-# c03edc1, the last commit before that fix. The files stay until P9.3 removes hdl/.
-
-# --- cycle-by-cycle lockstep of P3 (retired) -----------------------------------------------
-# The harness that compared hdl/ and rtl/ at every clock edge (sim/lockstep/hdc_lockstep.vhd,
-# with its register fuzzer, fuzz_batch.sh and mutate.py) proved the P3 restructuring. From
-# P4.2.1 rtl/ differs from v1 on purpose and that harness no longer elaborates against it; its
-# targets (fuzz, lockstep, gate, fuzz-batch, mutants, lockstep-full) run at commit d9bbd04, the
-# last commit before the first fix. The files stay until P9.3 removes hdl/.
-
-# The lockstep reference must be the released v1: hdl/ identical to the tag v1.0.0, with no
-# file that git does not track (untracked or ignored files are listed by ls-files -o).
-hdl-unchanged:
-	@git -C $(REPO) diff --quiet v1.0.0 -- hdl/ && \
-	  test -z "$$(git -C $(REPO) ls-files -o -- hdl/)" && echo "hdl/ identical to v1.0.0" || \
-	  { echo "hdl/ differs from v1.0.0 or has untracked files: the lockstep reference is not v1"; \
-	    git -C $(REPO) ls-files -o -- hdl/; exit 1; }
-
-# --- unit tests of the v1 functional units (P2.5) ----------------------------------------------
-V1_PKG := $(REPO)/hdl/Packages/HDC_PKG.vhd
-UNIT_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB)
-
-ifeq ($(RTL),v2)
+# --- unit tests of the functional units --------------------------------------------------------
 # The functional units of rtl/fu/ share one interface: one test module drives any of them.
+UNIT_GENERICS := -gSIMD=$(SIMD) -gCOUNTER_BITS=$(CB)
 unit: unit-v2-bind unit-v2-bundle unit-v2-clip unit-v2-sim unit-v2-search
 unit-v2-%: EXTRA_ENV = HDC_FU=$*
 unit-v2-%:
 	$(call cocotb_run,fu_$*,hdc_fu_$*,test_fu_v2,$(SIM_DIR)/unit/v2,$(REPO)/rtl/hdc_pkg.vhd $(REPO)/rtl/fu/hdc_fu_$*.vhd,$(UNIT_GENERICS))
-else
-unit: unit-binding unit-bundling unit-clipping unit-similarity unit-search
-endif
-
-unit-binding:
-	$(call cocotb_run,unit_binding,hdc_v1_binding_wrap,test_binding_v1,$(SIM_DIR)/unit/binding,$(V1_PKG) $(REPO)/hdl/FUs/binding_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_binding_wrap.vhd,$(UNIT_GENERICS))
-unit-bundling:
-	$(call cocotb_run,unit_bundling,hdc_v1_bundling_wrap,test_bundling_v1,$(SIM_DIR)/unit/bundling,$(V1_PKG) $(REPO)/hdl/FUs/bundling_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_bundling_wrap.vhd,$(UNIT_GENERICS))
-unit-clipping:
-	$(call cocotb_run,unit_clipping,hdc_v1_clipping_wrap,test_clipping_v1,$(SIM_DIR)/unit/clipping,$(V1_PKG) $(REPO)/hdl/FUs/clipping_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_clipping_wrap.vhd,$(UNIT_GENERICS))
-unit-similarity:
-	$(call cocotb_run,unit_similarity,hdc_v1_similarity_wrap,test_similarity_v1,$(SIM_DIR)/unit/similarity,$(V1_PKG) $(REPO)/hdl/FUs/similarity_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_similarity_wrap.vhd,$(UNIT_GENERICS))
-unit-search:
-	$(call cocotb_run,unit_search,hdc_v1_search_wrap,test_search_v1,$(SIM_DIR)/unit/search,$(V1_PKG) $(REPO)/hdl/FUs/search_unit.vhd $(SIM_DIR)/wrappers/hdc_v1_search_wrap.vhd,$(UNIT_GENERICS))
 
 # --- lint: GHDL -Wall on rtl/, any warning is an error ------------------------------------------
 LINT_DIR := $(BUILD)/lint

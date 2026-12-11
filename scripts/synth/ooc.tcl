@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025-2026 Rocco Martino
 #
-# Out-of-context synthesis of the accelerator, to compare two RTL trees (hdl/ and rtl/) on
+# Out-of-context synthesis of the accelerator (rtl/; the v1 tree hdl/ is at the tag v1.0.0), on
 # resources and estimated timing. Used by scripts/synth/run_ooc.sh:
 #
 #   vivado -mode batch -source ooc.tcl -tclargs <out_dir> <top> <period_ns> <generics> <files...>

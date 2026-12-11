@@ -6,9 +6,8 @@
 # copies), so the IP always matches the checked-out RTL.
 #
 # Usage:
-#   vivado -mode batch -source ip/package_ip.tcl -tclargs RTL=hdl|rtl VLNV=<v:l:n:v> OUT=<dir>
+#   vivado -mode batch -source ip/package_ip.tcl -tclargs RTL=rtl VLNV=<v:l:n:v> OUT=<dir>
 #
-#   RTL=hdl  legacy RTL (hdl/), top HDC_HW_Accelerator_v1_0_wrapper.
 #   RTL=rtl  v2 RTL (rtl/), top hdc_accel_top.
 #   VLNV     vendor:library:name:version of the IP.  The values used by the
 #            board flow live in fpga/zybo-z7-20/configs/<profile>.tcl (IP_VLNV);
@@ -36,24 +35,17 @@ set rtl [dict get $args RTL]
 set out [file normalize [dict get $args OUT]]
 
 switch -- $rtl {
-  hdl {
-    set top      HDC_HW_Accelerator_v1_0_wrapper
-    set display  "HDC HW Accelerator (legacy RTL)"
-    # The legacy top wrapper was packaged as VHDL-93 in V9; the rest is VHDL-2008.
-    set vhdl93   [list HDC_HW_Accelerator_v1_0_wrapper.vhd]
-    set cb_values {4 8 16 32}
-  }
   rtl {
     set top      hdc_accel_top
     set display  "HDC accelerator v2"
     # The packager does not fully support a VHDL-2008 top file (critical
     # warning IP_Flow 19-5655).  hdc_accel_top.vhd uses no VHDL-2008 feature:
-    # it is packaged as VHDL-93, like the legacy wrapper; the rest stays 2008.
+    # it is packaged as VHDL-93 (as the v1 top wrapper was); the rest stays 2008.
     set vhdl93   [list hdc_accel_top.vhd]
     # COUNTER_BITS 32 is rejected by the elaboration checks of hdc_accel_top.
     set cb_values {4 8 16}
   }
-  default { error "RTL must be hdl or rtl (got '$rtl')" }
+  default { error "RTL must be rtl (got '$rtl'; the v1 RTL hdl/ is at the tag v1.0.0)" }
 }
 set vlnv [dict get $args VLNV]
 if {[llength [split $vlnv :]] != 4} { error "VLNV must be vendor:library:name:version (got '$vlnv')" }

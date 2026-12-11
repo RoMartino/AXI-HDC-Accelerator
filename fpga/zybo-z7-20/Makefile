@@ -3,10 +3,10 @@
 #
 # Hardware build for the Digilent Zybo Z7-20 with Vivado 2022.1.
 #
-#   make -C fpga/zybo-z7-20 bitstream SIMD=16 RTL=hdl     # rebuild V9 from hdl/
-#   make -C fpga/zybo-z7-20 all       SIMD=16 RTL=hdl     # + xsa, reports, checks, boot files
-#   make -C fpga/zybo-z7-20 all       SIMD=8  RTL=rtl     # the v2 RTL on the v2 platform
-#   make -C fpga/zybo-z7-20 bd-check  RTL=hdl STREAM_RESET=gpio CONFIG=x   # block design only
+#   make -C fpga/zybo-z7-20 bitstream SIMD=16                     # bitstream only
+#   make -C fpga/zybo-z7-20 all       SIMD=8 FCLK0_MHZ=100       # + xsa, reports, checks, boot files
+#   make -C fpga/zybo-z7-20 bd-check  CONFIG=x                    # block design only
+# The RTL is rtl/ (RTL=rtl, the only one since v2.0.0; the v1 RTL hdl/ is at the tag v1.0.0).
 #   make -C fpga/zybo-z7-20 index                         # build/INDEX.md of all builds
 #
 # Outputs in build/fpga/<CONFIG>/ (CONFIG = <RTL>-simd<SIMD>-cb<CB>-aw<AW>).
@@ -27,21 +27,24 @@ REPO      := $(abspath $(BOARD_DIR)/../..)
 BUILD     ?= $(REPO)/build
 
 # ---- Configuration ----------------------------------------------------------
-RTL     ?= hdl
+RTL     ?= rtl
+ifneq ($(RTL),rtl)
+$(error RTL=$(RTL): only RTL=rtl exists since v2.0.0; the v1 RTL (hdl/) is at the tag v1.0.0)
+endif
 SIMD    ?= 16
 CB      ?= 16
 AW      ?= 16
-PROFILE ?= $(if $(filter hdl,$(RTL)),v9,v2)
+PROFILE ?= v2
 # A profile other than the default of the RTL tree gets its own directory, and
 # so does a FCLK0 frequency other than the V9 one (FCLK0_MHZ=100: suffix -100mhz).
-CONFIG  ?= $(RTL)-simd$(SIMD)-cb$(CB)-aw$(AW)$(if $(filter-out $(if $(filter hdl,$(RTL)),v9,v2),$(PROFILE)),-$(PROFILE))$(if $(filter-out v9,$(FCLK0_MHZ)),-$(FCLK0_MHZ)mhz)
+CONFIG  ?= $(RTL)-simd$(SIMD)-cb$(CB)-aw$(AW)$(if $(filter-out v2,$(PROFILE)),-$(PROFILE))$(if $(filter-out v9,$(FCLK0_MHZ)),-$(FCLK0_MHZ)mhz)
 
 # Run settings (no effect on the design; changing them reruns from impl on).
 THREADS             ?= 4
 # Strategy of impl_1: "default" (Vivado Implementation Defaults) or a Vivado
 # strategy name without spaces, e.g. Performance_Explore.
 IMPL_STRATEGY       ?= default
-# 1: run phys_opt_design after route_design (the legacy RTL needs it at 90.909 MHz).
+# 1: run phys_opt_design after route_design (needed by the v1 RTL at 90.909 MHz; kept on).
 POST_ROUTE_PHYS_OPT ?= 1
 # 1: build the bitstream and boot files even if WNS, WHS or WPWS < 0 (they are
 # then marked with TIMING_NOT_MET.txt).

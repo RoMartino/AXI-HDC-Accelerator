@@ -22,8 +22,6 @@
 #     stream_rst_and (gpio_io_o[0] AND peripheral_aresetn)
 #   The accelerator IP must have the interfaces S00_AXI, S_AXIS, M_AXIS and the
 #   ports of its RTL tree (error otherwise):
-#     RTL=hdl  clk_i, s00_axi_aclk, s00_axi_aresetn, rst_ni (legacy wrapper,
-#              two clock inputs, both on FCLK_CLK0)
 #     RTL=rtl  s00_axi_aclk (the only clock), s00_axi_aresetn, rst_ni; no clk_i.
 #              Outputs: irq_o (level, ACCEL_IRQ of profile v2), busy_o and
 #              load_store_busy_o (unconnected, like the legacy done/busy ports)
@@ -47,9 +45,8 @@ proc hdc_create_bd {name cfg} {
   }
   # Clock inputs of the accelerator, all driven by FCLK_CLK0.
   switch -- $RTL {
-    hdl     { set hdc_clocks {s00_axi_aclk clk_i} }
     rtl     { set hdc_clocks {s00_axi_aclk} }
-    default { error "RTL must be hdl or rtl (got $RTL)" }
+    default { error "RTL must be rtl (got $RTL; the v1 RTL hdl/ is at the tag v1.0.0)" }
   }
   if {$SIMD < 1 || $SIMD > 32 || ($SIMD & ($SIMD - 1)) != 0} {
     error "SIMD must be a power of two in 1..32 (got $SIMD)"

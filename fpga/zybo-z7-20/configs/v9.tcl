@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025-2026 Rocco Martino
 #
-# Profile "v9": rebuild the deployed V9 hardware from the legacy RTL (hdl/).
-# Values from petalinux/hw/ZYNQ_HDC_HW_ACCL_V9.xsa (design_1.hwh).
+# Profile "v9": the deployed V9 hardware, the reference the checks of every build compare
+# against (each key that differs from it needs a file in expected/). Values from
+# petalinux/hw/ZYNQ_HDC_HW_ACCL_V9.xsa (design_1.hwh). RTL hdl records that V9 was built from the
+# v1 RTL, which left the tree in v2.0.0 (tag v1.0.0): the Makefile always builds RTL=rtl, so a
+# build with PROFILE=v9 is the V9 platform around the v2 RTL (difference RTL, expected/rtl.txt).
 # Any key can be overridden from make (KEY=VALUE); SIMD, CB, AW and RTL always
 # come from the Makefile.
 #
-#   RTL            hdl | rtl       RTL tree packaged by ip/package_ip.tcl
+#   RTL            hdl (V9) | rtl  RTL tree packaged by ip/package_ip.tcl (builds: rtl only)
 #   SIMD CB AW     accelerator generics SIMD, COUNTER_BITS, ADDR_WIDTH
 #   SPM_NUM        number of scratchpad banks (generic SPM_NUM)
 #   PERF           generic PERFORMANCE_COUNTER (true | false)
