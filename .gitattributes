@@ -31,3 +31,23 @@ python/hdcref/regmap.py linguist-generated=true
 docs/register-map.md linguist-generated=true
 tests/vectors/** linguist-generated=true
 scripts/tests/golden/** linguist-generated=true
+
+# Release archives (git archive and the "Source code" downloads of a GitHub release) carry what is
+# needed to use and rebuild the accelerator: RTL, IP packaging, FPGA flow, C++ library and
+# programs, reference model, datasets and documentation. The testbenches, test suites, golden
+# vectors, lab tools and the 79 MB root file system (an asset of the release) stay in the
+# repository only. Patterns start with "/" so that they match only these paths (a bare "sim/"
+# would also drop sw/src/sim).
+/sim export-ignore
+/tests export-ignore
+/sw/tests export-ignore
+/sw/third_party export-ignore
+/python/tests export-ignore
+/datasets/tests export-ignore
+/scripts/tests export-ignore
+/scripts/release/tests export-ignore
+/scripts/board export-ignore
+/scripts/synth export-ignore
+/fpga/zybo-z7-20/tests export-ignore
+/petalinux/rootfs export-ignore
+/.editorconfig export-ignore

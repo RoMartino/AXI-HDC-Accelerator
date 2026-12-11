@@ -116,6 +116,11 @@ if(HDC_BUILD_EXAMPLES)
   hdc_target_flags(hdc-example-quickstart)
 endif()
 
+# The release archives leave the tests out (.gitattributes, export-ignore): build without them.
+if(HDC_BUILD_TESTS AND NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt)
+  message(STATUS "hdc: sw/tests is not in this source tree (release archive): tests not built")
+  set(HDC_BUILD_TESTS OFF)
+endif()
 if(HDC_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
