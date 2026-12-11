@@ -29,6 +29,8 @@ add_executable(hdc_unit_tests
   unit/test_model_file.cpp
   unit/test_dataset.cpp
   unit/test_classifier.cpp
+  unit/test_regmap.cpp
+  unit/test_isa.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
   golden/golden_encoder.cpp
@@ -71,6 +73,8 @@ hdc_add_suite(encoder)
 hdc_add_suite(model_file)
 hdc_add_suite(dataset)
 hdc_add_suite(classifier)
+hdc_add_suite(regmap)
+hdc_add_suite(isa)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()
@@ -80,3 +84,23 @@ file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/no-vectors)
 add_test(NAME unit.golden_auto_without_vectors COMMAND hdc_unit_tests -ts=golden)
 set_tests_properties(unit.golden_auto_without_vectors PROPERTIES
   ENVIRONMENT "HDC_VECTORS_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-vectors;HDC_GOLDEN_REQUIRED=0")
+
+# Generated files must match their sources: needs a python3 with PyYAML and numpy (the repository's
+# Python tools); skipped without one.
+find_program(HDC_PYTHON3 NAMES python3)
+set(HDC_PYTHON3_OK FALSE)
+if(HDC_PYTHON3)
+  execute_process(COMMAND ${HDC_PYTHON3} -c "import yaml, numpy" RESULT_VARIABLE _hdc_py_rc
+                  OUTPUT_QUIET ERROR_QUIET)
+  if(_hdc_py_rc EQUAL 0)
+    set(HDC_PYTHON3_OK TRUE)
+  endif()
+endif()
+if(HDC_PYTHON3_OK)
+  add_test(NAME lint.regmap_up_to_date
+           COMMAND ${HDC_PYTHON3} ${PROJECT_SOURCE_DIR}/../scripts/gen_regmap.py --check)
+  add_test(NAME lint.isa_cases_up_to_date
+           COMMAND ${HDC_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_isa_cases.py --check)
+else()
+  message(STATUS "hdc: no python3 with yaml and numpy, lint.regmap/isa_cases_up_to_date skipped")
+endif()

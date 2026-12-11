@@ -54,6 +54,7 @@ add_library(hdc
   src/hardware.cpp
   src/model_file.cpp
   src/hypervector.cpp
+  src/isa.cpp
   src/ops.cpp
   src/ref_backend.cpp
   src/rng.cpp
