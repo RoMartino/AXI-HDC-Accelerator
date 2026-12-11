@@ -65,6 +65,8 @@ class FakeBus final : public RegisterBus {
 
   const std::vector<Access>& trace() const noexcept { return trace_; }
   void clear_trace() noexcept { trace_.clear(); }
+  /// Turns the access trace on (default) or off; long simulated runs turn it off to bound memory.
+  void set_tracing(bool on) noexcept { tracing_ = on; }
 
  private:
   std::size_t index(std::uint32_t offset) const;
@@ -72,6 +74,7 @@ class FakeBus final : public RegisterBus {
   std::map<std::uint32_t, std::vector<ReadHook>> read_hooks_;
   std::map<std::uint32_t, std::vector<WriteHook>> write_hooks_;
   std::vector<Access> trace_;
+  bool tracing_ = true;
 };
 
 namespace detail {

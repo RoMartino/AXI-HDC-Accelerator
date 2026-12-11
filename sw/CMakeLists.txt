@@ -46,6 +46,8 @@ include(cmake/HdcSanitizers.cmake)
 
 # --- library ------------------------------------------------------------------------------------
 add_library(hdc
+  src/accel_backend.cpp
+  src/accelerator.cpp
   src/classifier.cpp
   src/crc32.cpp
   src/dataset.cpp
@@ -54,6 +56,7 @@ add_library(hdc
   src/hardware.cpp
   src/model_file.cpp
   src/hypervector.cpp
+  src/isa.cpp
   src/ops.cpp
   src/ref_backend.cpp
   src/rng.cpp
@@ -76,17 +79,41 @@ hdc_target_flags(hdc)
 hdc_target_tidy(hdc)
 
 # --- simulated accelerator and DMA (tests, programs with --sim) ------------------------------------
-if(HDC_BUILD_TESTS AND NOT HDC_WITH_SIM)
-  message(STATUS "hdc: HDC_WITH_SIM=OFF ignored, the unit tests need hdc::sim")
+if((HDC_BUILD_TESTS OR HDC_BUILD_APPS OR HDC_BUILD_EXAMPLES) AND NOT HDC_WITH_SIM)
+  message(STATUS "hdc: HDC_WITH_SIM=OFF ignored, the tests, programs and examples need hdc::sim (--sim)")
 endif()
-if(HDC_WITH_SIM OR HDC_BUILD_TESTS)
+if(HDC_WITH_SIM OR HDC_BUILD_TESTS OR HDC_BUILD_APPS OR HDC_BUILD_EXAMPLES)
 add_library(hdc_sim
+  src/sim/sim_accelerator.cpp
   src/sim/sim_dma.cpp
+  src/sim/sim_system.cpp
 )
 add_library(hdc::sim ALIAS hdc_sim)
 target_link_libraries(hdc_sim PUBLIC hdc)
 target_include_directories(hdc_sim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 hdc_target_flags(hdc_sim)
+endif()
+
+# --- programs (plan 6.5) -------------------------------------------------------------------------
+if(HDC_BUILD_APPS)
+  add_library(hdc_apps_common STATIC apps/common/cli.cpp apps/common/selftest.cpp)
+  target_include_directories(hdc_apps_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps)
+  target_link_libraries(hdc_apps_common PUBLIC hdc hdc_sim)
+  hdc_target_flags(hdc_apps_common)
+  hdc_target_tidy(hdc_apps_common)
+  foreach(prog info selftest train predict bench)
+    add_executable(hdc-${prog} apps/hdc_${prog}.cpp)
+    target_link_libraries(hdc-${prog} PRIVATE hdc_apps_common)
+    hdc_target_flags(hdc-${prog})
+    hdc_target_tidy(hdc-${prog})
+  endforeach()
+endif()
+
+# --- examples ------------------------------------------------------------------------------------
+if(HDC_BUILD_EXAMPLES)
+  add_executable(hdc-example-quickstart examples/quickstart.cpp)
+  target_link_libraries(hdc-example-quickstart PRIVATE hdc hdc_sim)
+  hdc_target_flags(hdc-example-quickstart)
 endif()
 
 if(HDC_BUILD_TESTS)

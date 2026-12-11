@@ -33,13 +33,13 @@ std::uint32_t FakeBus::read32(std::uint32_t offset) {
   if (it != read_hooks_.end()) {
     for (const ReadHook& hook : it->second) value = hook(offset, value);
   }
-  trace_.push_back(Access{false, offset, value});
+  if (tracing_) trace_.push_back(Access{false, offset, value});
   return value;
 }
 
 void FakeBus::write32(std::uint32_t offset, std::uint32_t value) {
   regs_[index(offset)] = value;
-  trace_.push_back(Access{true, offset, value});
+  if (tracing_) trace_.push_back(Access{true, offset, value});
   const auto it = write_hooks_.find(offset);
   if (it != write_hooks_.end()) {
     for (const WriteHook& hook : it->second) hook(offset, value);

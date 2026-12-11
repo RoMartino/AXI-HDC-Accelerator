@@ -5,6 +5,7 @@
 | [report/REPORT-v2.html](report/REPORT-v2.html) | The v2 report: every change, with diagrams, a numeric example, the code before and after, and the test that proves it. Open it in a browser. |
 | [microarchitecture](microarchitecture.md) | How the RTL is organised: blocks, signals, cycles per instruction, the timing changes for 100 MHz, the map from the v1 files |
 | [register-map](register-map.md) | AXI4-Lite register map and the control contract (STATUS, errors, interrupt). Generated from `rtl/regmap.yaml` |
+| [software](software.md) | The C++ library and programs in `sw/`: build (host and cross), running on the Zybo, driver protocol, formats, measured times |
 | [verification](verification.md) | Test strategy, how to run every simulation, the lockstep bench, the matrix, xsim |
 | [hardware-build](hardware-build.md) | Vivado 2022.1 flow for the Zybo Z7-20: IP packaging, block design, timing gates, boot files |
 | [board-lab](board-lab.md) | Board-level test tooling over JTAG |
@@ -16,5 +17,4 @@ Other documents:
 * [`../datasets/README.md`](../datasets/README.md): example datasets, sources and licences
 * [`../CONTRIBUTING.md`](../CONTRIBUTING.md): how to build, test and contribute
 
-Not written yet: a user guide for Linux and the C++ library with the v2 register map, and a
-`migrating-from-v1` page (the report covers the differences in the meantime).
+Not written yet: a `migrating-from-v1` page (the report covers the differences in the meantime).

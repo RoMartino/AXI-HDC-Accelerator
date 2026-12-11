@@ -17,6 +17,7 @@ over AXI-Stream through an AXI DMA. The reference board is the Digilent Zybo Z7-
 | build the bitstream for the Zybo | [`docs/hardware-build.md`](docs/hardware-build.md) |
 | test on a board over JTAG | [`docs/board-lab.md`](docs/board-lab.md) |
 | learn to use the accelerator, step by step, on the board | [`docs/tutorial/hdc_tutorial.py`](docs/tutorial/hdc_tutorial.py) (Python, in Italian, runs on the Zybo under Linux) |
+| use the C++ library and the programs (selftest, train, predict) on the board or on the simulator | [`docs/software.md`](docs/software.md) |
 
 ## Status
 
@@ -34,8 +35,9 @@ What has been checked, and where:
 | Zybo Z7-20, SIMD 4 / 8 / 16, counter bits 16, 90.909 MHz | all expected verdicts; Iris 90.0 %, equal to the Python model |
 | Zybo Z7-20, SIMD 4 / 8 / 16, counter bits 16, 100 MHz | same results; timing slack +0.504 / +0.416 / +0.100 ns |
 | xsim and post-synthesis netlist replay, 3 configurations | no differences |
+| Zybo Z7-20 under Linux, SIMD 16, 100 MHz, C++ library (`sw/`, `hdc-selftest`, `hdc-train`, `hdc-predict`) | selftest 17879 cases, 0 failures; Iris 90.0 %, model identical to the software one |
 
-Not verified yet: Linux and the C++ library on the board with the v2 register map, SIMD 32 on
+Not verified yet: the C++ library on silicon with SIMD 4 / 8 or other counter widths, SIMD 32 on
 silicon, more than one board, post-implementation simulation with delays. The SIMD 16 build has
 a small timing margin (+0.100 ns, set by the Xilinx DMA and interconnect, not by the accelerator).
 

@@ -70,6 +70,9 @@ class MemoryWindow {
   virtual void sync_for_device() = 0;
   /// Makes the DMA's writes visible to the CPU (after S2MM completes).
   virtual void sync_for_cpu() = 0;
+  /// CPU address of the mapping for diagnostics (hdc-selftest buffer_mapping probe); 0 for
+  /// memory that is not a device mapping.
+  virtual std::uintptr_t cpu_address() const noexcept { return 0; }
 };
 
 /// MemoryWindow backed by host memory, with a fake physical address (tests and hdc::sim).
@@ -119,6 +122,7 @@ class MmioMemory final : public MemoryWindow {
   void read_words(std::size_t byte_offset, Span<std::uint32_t> words) override;
   void sync_for_device() override;
   void sync_for_cpu() override;
+  std::uintptr_t cpu_address() const noexcept override;
 
  private:
   volatile std::uint32_t* at(std::size_t byte_offset, std::size_t words) const;

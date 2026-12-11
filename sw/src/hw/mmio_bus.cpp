@@ -181,4 +181,8 @@ void MmioMemory::sync_for_device() {
 
 void MmioMemory::sync_for_cpu() { barrier_full(); }
 
+std::uintptr_t MmioMemory::cpu_address() const noexcept {
+  return map_ ? reinterpret_cast<std::uintptr_t>(map_->base()) : 0u;  // NOLINT: diagnostics only
+}
+
 }  // namespace hdc::hw

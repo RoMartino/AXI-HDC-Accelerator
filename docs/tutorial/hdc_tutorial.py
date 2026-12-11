@@ -33,6 +33,7 @@ Idee chiave dell'HDC (Binary Spatter Codes) che servono per leggere lo script:
   * SIM   = distanza di Hamming (quanti bit differiscono): piccola = vettori simili;
   * SEARCH= fra tante classi, quella con distanza minima.
 """
+import fcntl
 import mmap
 import os
 import random
@@ -49,6 +50,7 @@ GPIO_BASE = 0x41200000    # AXI GPIO: bit 0 = 1 -> acceleratore e FIFO fuori dal
 BUF_PHYS = 0x30000000     # buffer in DDR per il DMA: zona RISERVATA dal device tree
                           # (reserved-memory 0x30000000-0x37FFFFFF), il kernel non la tocca
 BUF_SIZE = 0x100000       # 1 MiB: meta' per MEMLD, meta' per MEMSTR
+LOCK_PATH = "/run/lock/hdc-accelerator.lock"   # lo stesso lock della libreria C++ (sw/)
 
 # Offset dei registri dell'acceleratore (byte)
 HVSIZE, RS1, RS2, RD, INSTR = 0x00, 0x08, 0x0C, 0x10, 0x14
@@ -131,6 +133,16 @@ class Finestra(object):
 
 class Acceleratore(object):
     def __init__(self):
+        # Un solo programma alla volta deve usare l'acceleratore: prendiamo lo stesso lock (flock)
+        # dei programmi C++ (hdc-selftest, hdc-train...). O_NOFOLLOW: /run/lock e' scrivibile da
+        # tutti, un link simbolico messo li' non va seguito.
+        self.lock = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
+                            0o644)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(self.lock)
+            raise RuntimeError("l'acceleratore e' in uso da un altro processo (lock %s)" % LOCK_PATH)
         fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
         self.acc = Finestra(fd, ACCEL_BASE, 0x1000)
         self.dma = Finestra(fd, DMA_BASE, 0x1000)

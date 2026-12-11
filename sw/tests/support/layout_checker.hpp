@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "hdc/isa.hpp"
 #include "hdc/spm_layout.hpp"
 
 namespace hdc::testing {
@@ -28,6 +29,13 @@ bool disjoint(const std::vector<std::uint32_t>& a, const std::vector<std::uint32
 std::optional<std::string> brute_force_fits(
     const SpmGeometry& geometry, const std::vector<SpmRequest>& requests,
     const std::vector<std::pair<std::string, std::string>>& separate);
+
+/// Checks an instruction of a model layout independently of isa::check: every address operand is
+/// the start of an element of a layout array, the two sources of BIND/BUNDLE/SIM/SEARCH lie in
+/// different banks, and RD never overlaps a source except BUNDLE in place (rd == rs1). Returns the
+/// violations (empty = valid).
+std::vector<std::string> check_instruction(const isa::Instruction& instruction,
+                                           const SpmLayout& layout, std::uint32_t counter_bits);
 
 }  // namespace hdc::testing
 
