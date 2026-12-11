@@ -6,10 +6,11 @@ add_library(hdc_testsupport STATIC
   support/fixtures.cpp
   support/hdcvec.cpp
   support/layout_checker.cpp
+  support/sim_fixtures.cpp
 )
 target_include_directories(hdc_testsupport PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(hdc_testsupport SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party)
-target_link_libraries(hdc_testsupport PUBLIC hdc)
+target_link_libraries(hdc_testsupport PUBLIC hdc hdc_sim)
 hdc_target_flags(hdc_testsupport)
 
 add_executable(hdc_unit_tests
@@ -31,6 +32,11 @@ add_executable(hdc_unit_tests
   unit/test_classifier.cpp
   unit/test_regmap.cpp
   unit/test_isa.cpp
+  unit/test_sim_accelerator.cpp
+  unit/test_accelerator_open.cpp
+  unit/test_accelerator_transfer.cpp
+  unit/test_accelerator_ops.cpp
+  unit/test_accelerator_random.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
   golden/golden_encoder.cpp
@@ -75,6 +81,11 @@ hdc_add_suite(dataset)
 hdc_add_suite(classifier)
 hdc_add_suite(regmap)
 hdc_add_suite(isa)
+hdc_add_suite(sim_accelerator)
+hdc_add_suite(accelerator_open)
+hdc_add_suite(accelerator_transfer)
+hdc_add_suite(accelerator_ops)
+hdc_add_suite(accelerator_random)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()

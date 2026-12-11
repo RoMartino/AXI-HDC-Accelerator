@@ -46,6 +46,7 @@ include(cmake/HdcSanitizers.cmake)
 
 # --- library ------------------------------------------------------------------------------------
 add_library(hdc
+  src/accelerator.cpp
   src/classifier.cpp
   src/crc32.cpp
   src/dataset.cpp
@@ -82,7 +83,9 @@ if(HDC_BUILD_TESTS AND NOT HDC_WITH_SIM)
 endif()
 if(HDC_WITH_SIM OR HDC_BUILD_TESTS)
 add_library(hdc_sim
+  src/sim/sim_accelerator.cpp
   src/sim/sim_dma.cpp
+  src/sim/sim_system.cpp
 )
 add_library(hdc::sim ALIAS hdc_sim)
 target_link_libraries(hdc_sim PUBLIC hdc)
