@@ -13,11 +13,13 @@
 #include <string>
 #include <vector>
 
+#include "hdc/accelerator.hpp"
 #include "hdc/dataset.hpp"
 #include "hdc/encoder.hpp"
 #include "hdc/hypervector.hpp"
 #include "hdc/model_file.hpp"
 #include "hdc/span.hpp"
+#include "hdc/spm_layout.hpp"
 
 namespace hdc {
 
@@ -87,6 +89,51 @@ class RefBackend final : public Backend {
   std::optional<Encoder> encoder_;
   std::vector<CounterVector> counters_;
   std::vector<Hypervector> prototypes_;
+};
+
+struct AccelBackendOptions {
+  /// After every load of base, level and prototype vectors, store them back and compare.
+  bool verify_loads = false;
+};
+
+/// Hardware backend: every operation runs on the accelerator, with the instruction sequences of
+/// plan D8 on a ModelSpmLayout. Results are identical to RefBackend (tests on hdc::sim, selftest
+/// and --compare-backends on the board). The accelerator must outlive the backend.
+class AccelBackend final : public Backend {
+ public:
+  explicit AccelBackend(Accelerator& accelerator, AccelBackendOptions options = {});
+  std::string name() const override { return "accel"; }
+  /// Plans the scratchpad (training layout; if it does not fit, an inference-only layout without
+  /// class counters) before any bus access, then loads base, level and zero vectors.
+  /// @throws hdc::Error (ModelMismatch) counter_bits differs from the hardware's COUNTER_BITS,
+  /// (LayoutDoesNotFit) the problem does not fit even for inference, (InvalidArgument) the
+  /// dimension is not a whole number of rows, and the errors of Accelerator.
+  void setup(const Encoder& encoder, std::uint32_t classes) override;
+  Hypervector encode(Span<const std::uint32_t> levels) override;
+  /// @throws hdc::Error (Unsupported) with an inference-only layout.
+  void accumulate(Span<const std::uint32_t> levels, std::uint32_t label) override;
+  std::vector<CounterVector> class_counters() override;
+  std::vector<Hypervector> finalize(Span<const std::uint32_t> counts) override;
+  void set_prototypes(const std::vector<Hypervector>& prototypes) override;
+  Prediction predict(Span<const std::uint32_t> levels, bool with_distances) override;
+  /// The plan; valid after setup(). @throws hdc::Error (InvalidArgument) before setup().
+  const ModelSpmLayout& layout() const;
+  /// True if setup() found room for the class counters (training possible).
+  bool can_train() const noexcept { return layout_ && layout_->shape().training; }
+
+ private:
+  void check_ready(const char* what) const;
+  void encode_to_query(Span<const std::uint32_t> levels);
+  void load_array(const SpmArray& array, const std::vector<std::uint32_t>& words);
+  std::vector<std::uint32_t> store_array(const SpmArray& array);
+
+  Accelerator* acc_;
+  AccelBackendOptions options_;
+  std::optional<Encoder> encoder_;
+  std::optional<ModelSpmLayout> layout_;
+  std::uint32_t classes_ = 0;
+  std::uint64_t generation_ = 0;
+  bool have_prototypes_ = false;
 };
 
 /// Accuracy and confusion matrix of an evaluation.

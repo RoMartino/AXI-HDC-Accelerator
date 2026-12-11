@@ -46,6 +46,7 @@ include(cmake/HdcSanitizers.cmake)
 
 # --- library ------------------------------------------------------------------------------------
 add_library(hdc
+  src/accel_backend.cpp
   src/accelerator.cpp
   src/classifier.cpp
   src/crc32.cpp

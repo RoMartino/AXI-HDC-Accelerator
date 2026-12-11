@@ -116,4 +116,52 @@ std::optional<std::string> brute_force_fits(
   return out;
 }
 
+std::vector<std::string> check_instruction(const isa::Instruction& in, const SpmLayout& layout,
+                                           std::uint32_t counter_bits) {
+  std::vector<std::string> out;
+  const std::uint32_t aw = layout.geometry().addr_width;
+  const auto element_of = [&](std::uint32_t addr) -> const SpmArray* {
+    for (const SpmArray& a : layout.arrays()) {
+      for (std::uint32_t i = 0; i < a.count; ++i) {
+        if (a.element(i).value() == addr) return &a;
+      }
+    }
+    return nullptr;
+  };
+  const std::optional<isa::Opcode> op = isa::decode_opcode(in.instr);
+  if (!op) return {"not an opcode"};
+  const isa::Registers& g = in.regs;
+  const bool two_sources = *op == isa::Opcode::Bind || *op == isa::Opcode::Bundle ||
+                           *op == isa::Opcode::Similarity || *op == isa::Opcode::Search;
+  const bool counters_src = *op == isa::Opcode::Bundle || *op == isa::Opcode::Clip;
+  struct Range {
+    std::uint32_t addr;
+    std::uint64_t len;
+  };
+  std::vector<Range> sources;
+  sources.push_back({g.rs1, counters_src ? std::uint64_t{g.hvsize} * counter_bits : g.hvsize});
+  if (two_sources) {
+    sources.push_back(
+        {g.rs2, *op == isa::Opcode::Search ? std::uint64_t{g.hvclass} * g.hvsize : g.hvsize});
+  }
+  for (const Range& r : sources) {
+    if (element_of(r.addr) == nullptr) out.push_back("source not at an element start");
+  }
+  if (element_of(g.rd) == nullptr) out.push_back("RD not at an element start");
+  if (two_sources && (sources[0].addr >> aw) == (sources[1].addr >> aw))
+    out.push_back("sources in the same bank");
+  const std::uint64_t rd_len = *op == isa::Opcode::Bundle ? std::uint64_t{g.hvsize} * counter_bits
+                               : (*op == isa::Opcode::Similarity || *op == isa::Opcode::Search)
+                                   ? 4u
+                                   : g.hvsize;
+  for (std::size_t k = 0; k < sources.size(); ++k) {
+    const Range& r = sources[k];
+    const bool same_bank = (r.addr >> aw) == (g.rd >> aw);
+    const bool overlap = same_bank && g.rd < r.addr + r.len && r.addr < g.rd + rd_len;
+    const bool in_place = *op == isa::Opcode::Bundle && k == 0 && g.rd == r.addr;
+    if (overlap && !in_place) out.push_back("RD overlaps a source");
+  }
+  return out;
+}
+
 }  // namespace hdc::testing

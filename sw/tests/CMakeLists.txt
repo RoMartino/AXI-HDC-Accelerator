@@ -37,6 +37,7 @@ add_executable(hdc_unit_tests
   unit/test_accelerator_transfer.cpp
   unit/test_accelerator_ops.cpp
   unit/test_accelerator_random.cpp
+  unit/test_accel_backend.cpp
   golden/test_golden.cpp
   golden/golden_ops.cpp
   golden/golden_encoder.cpp
@@ -86,6 +87,7 @@ hdc_add_suite(accelerator_open)
 hdc_add_suite(accelerator_transfer)
 hdc_add_suite(accelerator_ops)
 hdc_add_suite(accelerator_random)
+hdc_add_suite(accel_backend)
 if(NOT HDC_GOLDEN_MODE STREQUAL "OFF")
   hdc_add_suite(golden)
 endif()
