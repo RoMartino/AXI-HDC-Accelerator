@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 Rocco Martino
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -119,8 +120,20 @@ class Lock {
  public:
   explicit Lock(const std::string& path) {
     if (path.empty()) return;
-    fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    if (fd_ < 0) throw Error::system("lock " + path, errno);
+    // The lock directory (/run/lock) is world-writable and sticky: never follow a symbolic link
+    // planted there, and accept only a regular file owned by this user.
+    fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd_ < 0)
+      throw Error::system("lock " + path + (errno == ELOOP ? " (a symbolic link)" : ""), errno);
+    struct stat st {};
+    if (::fstat(fd_, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+      const int err = errno;
+      ::close(fd_);
+      fd_ = -1;
+      throw Error(Errc::SystemError, "lock " + path + " is not a regular file owned by uid " +
+                                         std::to_string(::geteuid()) + " (errno " +
+                                         std::to_string(err) + ")");
+    }
     if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
       const int err = errno;
       ::close(fd_);

@@ -327,4 +327,16 @@ TEST_SUITE("mmio") {
     CHECK(e.code() == Errc::InvalidArgument);
     CHECK(contains(e.what(), "multiple of 4"));
   }
+
+  TEST_CASE("devmem_platform_lock_refuses_symbolic_links") {
+    TempDir dir;
+    hdc::hw::DevMemConfig config = fake_config(dir, fake_devmem(dir, 0xF8F03000ull));
+    { std::ofstream(dir.file("target")) << ""; }
+    REQUIRE(::symlink(dir.file("target").c_str(), dir.file("link").c_str()) == 0);
+    config.lock_path = dir.file("link");
+    const auto e = capture_error([&] { (void)hdc::hw::open_devmem_platform(config); });
+    CHECK(e.code() == Errc::SystemError);
+    CHECK(contains(e.what(), "symbolic link"));
+    CHECK(hdc::hw::DevMemConfig{}.lock_path == "/run/lock/hdc-accelerator.lock");
+  }
 }

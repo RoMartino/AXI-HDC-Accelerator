@@ -19,7 +19,8 @@ does not work on v2 hardware.
 
 The library never prints; errors are `hdc::Error` with a category (`hdc::Errc`) and a message
 that names the values involved. `Accelerator` is not thread-safe: one object per process, and
-`Accelerator::open()` takes an exclusive lock (`/tmp/hdc-accelerator.lock`).
+`Accelerator::open()` takes an exclusive lock (`flock` on `/run/lock/hdc-accelerator.lock`,
+opened without following symbolic links; the Python tutorial takes the same lock).
 
 ## Build
 

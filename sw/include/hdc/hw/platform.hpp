@@ -48,7 +48,10 @@ struct DevMemConfig {
   std::string iomem_path = "/proc/iomem";
   bool allow_system_ram_buffers = false;
   std::string device = "/dev/mem";
-  std::string lock_path = "/tmp/hdc-accelerator.lock";                  ///< "" = no lock
+  /// Exclusive flock taken by open_devmem_platform (and by docs/tutorial/hdc_tutorial.py): one
+  /// user of the accelerator at a time. Opened without following symbolic links; it must be a
+  /// regular file owned by the caller. "" = no lock.
+  std::string lock_path = "/run/lock/hdc-accelerator.lock";
   std::string fpga_state_path = "/sys/class/fpga_manager/fpga0/state";  ///< "" = no check
 };
 
